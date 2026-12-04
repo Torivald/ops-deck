@@ -1,0 +1,29 @@
+# Plan v0.0.1 Init
+
+## Principles
+- Embed the real `claude` CLI; no custom API client.
+- No secrets, hosts or personal data in the code or repo. User data lives in a local profile.
+- Windows and Linux from the start: no hard-coded paths, direct process launch, per-OS terminal profiles, OS secret storage.
+- Everything is a module that the user enables in a first-run wizard and in Settings.
+
+## Modules
+1. Terminals: claude profiles per project/provider, docker, WSL, ansible.
+2. SSH: tabs, search, keys + ssh-agent, manual password entry, ProxyJump, SFTP, tunnels, macros. Later: session logs, broadcast.
+3. Inventory: groups from ansible inventories, tags (prod/dev/personal), managed `~/.ssh/config.d/` file included from `~/.ssh/config`, refresh button.
+4. Host access broker: Claude gets no keys. The user grants access per host/group (read-only or read-write); revocable; read-only is an allow-list of commands.
+5. Claude manager: browse/search/install MCP, plugins, skills, hooks; edit CLAUDE.md/AGENTS.md with diff and backup; show context cost. Installs always need explicit confirmation.
+6. Workday: worklog drafts for Jira (write only after approval, local journal for rollback), handoff queue, usage dashboard.
+7. Settings and profiles: module toggles, export/import of a profile without secrets.
+8. Updates: check GitHub releases, show changes, install on click, verify checksum.
+
+## Order
+1. Launchers, provider cleanup, hooks, secrets plan.
+2. Slim CLAUDE.md / AGENTS.md (AGENTS.md as the single source).
+3. Personal plugin with shared agents and skills and a handoff command.
+4. Worklog skill.
+5. App: mockups and design system first, then MVP-1 (inventory, SSH, claude tabs, Claude manager, broker).
+6. App MVP-2 (dashboards, worklog panel, handoff queue, web tabs).
+7. Cleanup of plugins/skills and connectors.
+
+## Design
+Mockups and a design system before code; dark and light themes; prod hosts clearly highlighted; accessibility checked.

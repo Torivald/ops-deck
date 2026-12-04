@@ -1,0 +1,11 @@
+# User data and secrets must never be committed
+profile/
+*.profile.json
+inventory.local.json
+worklog-journal/
+.env
+*.token
+*.pem
+*.key
+node_modules/
+dist/
