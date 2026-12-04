@@ -3,6 +3,15 @@
 // and places hosts into one top-level folder per inventory (source).
 
 // Collect hosts of all groups reachable from `all`; returns [{alias, vars, groups[]}]
+// Values that still contain a Jinja template ("{{ ... }}") cannot be used as is.
+const clean = (x) => (x === undefined || x === null || (typeof x === 'string' && /\{\{|\{%/.test(x)) ? undefined : x);
+// ProxyJump out of ansible_ssh_common_args: "-o ProxyJump=jump" or "-J jump".
+function sshProxy(args) {
+  if (typeof args !== 'string') return '';
+  const m = /ProxyJump[=\s]+(\S+)/i.exec(args) || /(?:^|\s)-J\s*(\S+)/.exec(args);
+  const v = m ? m[1].replace(/^["']|["']$/g, '') : '';
+  return /\{\{/.test(v) ? '' : v;
+}
 function fromAnsibleJson(json) {
   const hostvars = (json._meta && json._meta.hostvars) || {};
   const groupsOf = {};
@@ -13,11 +22,13 @@ function fromAnsibleJson(json) {
   const names = new Set([...Object.keys(hostvars), ...Object.keys(groupsOf)]);
   return [...names].map((alias) => {
     const v = hostvars[alias] || {};
+    const pj = sshProxy(v.ansible_ssh_common_args) || sshProxy(v.ansible_ssh_extra_args);
     return {
       alias,
-      hostName: v.ansible_host || undefined,
-      user: v.ansible_user || undefined,
-      port: v.ansible_port || undefined,
+      hostName: clean(v.ansible_host || v.ansible_ssh_host),
+      user: clean(v.ansible_user || v.ansible_ssh_user),
+      port: clean(v.ansible_port || v.ansible_ssh_port),
+      proxyJump: pj || undefined,
       groups: (groupsOf[alias] || []).filter((g) => g !== 'all' && g !== 'ungrouped'),
     };
   });
@@ -117,7 +128,7 @@ function parseIniInventory(text) {
     if (!line || line[0] === '#' || line[0] === ';') continue;
     let m = /^\[([^\]:]+)(?::(children|vars))?\]$/.exec(line);
     if (m) { group = m[1]; mode = m[2] || 'hosts'; ensure(group); continue; }
-    if (mode === 'vars') continue;
+    if (mode === 'vars') { const kv = kvVars([line.replace(/\s*=\s*/, '=')]); const gv = ((json._meta.groupVars = json._meta.groupVars || {})[group] = json._meta.groupVars[group] || {}); Object.assign(gv, kv); continue; }
     if (mode === 'children') { ensure(group).children.push(line); ensure(line); continue; }
     const parts = line.split(/\s+/);
     for (const h of expandRange(parts[0])) { ensure(group).hosts.push(h); json._meta.hostvars[h] = { ...(json._meta.hostvars[h] || {}), ...kvVars(parts.slice(1)) }; }
@@ -129,6 +140,7 @@ function parseYamlInventory(doc) {
   const walk = (name, node) => {
     const g = (json[name] = json[name] || { hosts: [], children: [] });
     if (!node || typeof node !== 'object') return;
+    if (node.vars && typeof node.vars === 'object') { json._meta.groupVars = json._meta.groupVars || {}; json._meta.groupVars[name] = { ...(json._meta.groupVars[name] || {}), ...node.vars }; }
     for (const [h, vars] of Object.entries(node.hosts || {})) { for (const x of expandRange(h)) { g.hosts.push(x); json._meta.hostvars[x] = { ...(json._meta.hostvars[x] || {}), ...(vars || {}) }; } }
     for (const [cn, cdef] of Object.entries(node.children || {})) { g.children.push(cn); walk(cn, cdef); }
   };
@@ -141,9 +153,37 @@ function mergeInventoryJson(list) {
   const out = { _meta: { hostvars: {} } };
   for (const j of list) {
     Object.assign(out._meta.hostvars, j._meta && j._meta.hostvars);
+    for (const [g, v] of Object.entries((j._meta && j._meta.groupVars) || {})) { out._meta.groupVars = out._meta.groupVars || {}; out._meta.groupVars[g] = { ...(out._meta.groupVars[g] || {}), ...v }; }
     for (const [g, d] of Object.entries(j)) if (g !== '_meta') { out[g] = out[g] || { hosts: [], children: [] }; out[g].hosts.push(...(d.hosts || [])); out[g].children.push(...(d.children || [])); }
   }
   return out;
 }
 
-module.exports = { fromAnsibleJson, applyRules, merge, placeIntoTree, classifyFolder, baseName, stripExt, parseIniInventory, parseYamlInventory, mergeInventoryJson };
+// Resolve effective host variables the way ansible does it (simplified): all < parent groups < child groups < host.
+// extraGroup / extraHost come from group_vars/ and host_vars/ files. {{ inventory_hostname }} is substituted.
+function applyGroupVars(json, extraGroup = {}, extraHost = {}) {
+  const meta = json._meta || {};
+  const gv = { ...(meta.groupVars || {}) };
+  for (const [g, v] of Object.entries(extraGroup)) gv[g] = { ...(gv[g] || {}), ...v };
+  const parents = {};
+  for (const [g, d] of Object.entries(json)) if (g !== '_meta' && d && d.children) for (const c of d.children) (parents[c] = parents[c] || []).push(g);
+  const ancestors = (g, seen = new Set()) => { for (const p of parents[g] || []) if (!seen.has(p)) { seen.add(p); ancestors(p, seen); } return seen; };
+  const depth = (g) => ancestors(g).size;
+  const groupsOf = {};
+  for (const [g, d] of Object.entries(json)) if (g !== '_meta' && d && d.hosts) for (const h of d.hosts) (groupsOf[h] = groupsOf[h] || []).push(g);
+  const names = new Set([...Object.keys(meta.hostvars || {}), ...Object.keys(groupsOf)]);
+  const hostvars = {};
+  for (const h of names) {
+    const chain = new Set();
+    for (const g of groupsOf[h] || []) { chain.add(g); for (const a of ancestors(g)) chain.add(a); }
+    const ordered = [...chain].sort((a, b) => depth(a) - depth(b));
+    let v = { ...(gv.all || {}) };
+    for (const g of ordered) v = { ...v, ...(gv[g] || {}) };
+    v = { ...v, ...((meta.hostvars || {})[h] || {}), ...(extraHost[h] || {}) };
+    for (const k of Object.keys(v)) if (typeof v[k] === 'string') v[k] = v[k].replace(/\{\{\s*inventory_hostname\s*\}\}/g, h).replace(/\{\{\s*inventory_hostname_short\s*\}\}/g, h.split('.')[0]);
+    hostvars[h] = v;
+  }
+  return { ...json, _meta: { ...meta, hostvars } };
+}
+
+module.exports = { applyGroupVars, sshProxy, fromAnsibleJson, applyRules, merge, placeIntoTree, classifyFolder, baseName, stripExt, parseIniInventory, parseYamlInventory, mergeInventoryJson };

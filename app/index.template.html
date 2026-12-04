@@ -47,7 +47,13 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .tab{border:1px solid var(--line);border-bottom:0;border-radius:6px 6px 0 0;padding:6px 10px;background:var(--panel);color:var(--muted);font-size:12px;display:flex;gap:8px;align-items:center;white-space:nowrap}
 .tab.on{background:#0b0d11;color:var(--text)}
 .tab .x{border:0;background:none;color:var(--muted);padding:0 2px}
-#terms{flex:1;position:relative;background:#0b0d11;min-height:0}
+#stage{flex:1;display:flex;min-height:0}
+#terms{flex:1;position:relative;background:#0b0d11;min-height:0;min-width:0}
+#dock{display:none;width:42%;min-width:340px;flex-direction:column;border-left:1px solid var(--line);background:var(--panel)}
+#dock.on{display:flex}
+#dockbar{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line);font-size:12px;flex-wrap:wrap}
+#dockbody{flex:1;position:relative;background:#0b0d11;min-height:0}
+.btngrp{display:inline-flex}.btngrp .btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0}.btngrp .btn:last-child{border-top-left-radius:0;border-bottom-left-radius:0;border-left:0;padding-left:8px;padding-right:8px}
 .term{position:absolute;inset:8px;display:none}
 .term.on{display:block}
 #empty{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:12px;color:var(--muted);text-align:center;padding:24px}
@@ -81,16 +87,12 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 <div id="app">
  <div id="top">
   <div class="logo"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="1" width="20" height="20" rx="5" fill="#4cc9b0"/><path d="M6 8l4 3-4 3M12 15h4" stroke="#0d0f13" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Ops Deck</div>
-  <button class="btn" id="b-claude">+ claude</button>
-  <button class="btn" id="b-nau">+ nauclaude</button>
-  <button class="btn" id="b-mgr" title="MCP, skills, плагины, CLAUDE.md">Менеджер</button>
-  <button class="btn" id="b-loc" title="Ollama: локальные модели, видеокарта, маршрутизация">Локальные</button>
-  <button class="btn" id="b-prov" title="Провайдеры: свои endpoint'ы Anthropic API">Провайдеры</button>
+  <span class="btngrp"><button class="btn" id="b-claude">+ claude</button><button class="btn" id="b-claude-more" title="Другой провайдер или проект" aria-label="Выбрать провайдера">▾</button></span>
   <button class="btn" id="b-shell">+ терминал</button>
   <span style="flex:1"></span>
-  <button class="btn" id="b-shot" title="Вставить скриншот из буфера (или Ctrl+V в терминале)">📷 Скриншот</button>
-  <button class="btn" id="b-file" title="Прикрепить файл (или перетащите в терминал)">📎 Файл</button>
-  <button class="btn" id="b-set">Настройки</button>
+  <button class="btn" id="b-shot" title="Вставить скриншот из буфера (или Ctrl+V в терминале)" aria-label="Скриншот из буфера">📷</button>
+  <button class="btn" id="b-file" title="Прикрепить файл (или перетащите в терминал)" aria-label="Прикрепить файл">📎</button>
+  <button class="btn" id="b-menu">Меню ▾</button>
   <button class="btn" id="b-k">Поиск · Ctrl+K</button>
  </div>
  <div id="main">
@@ -99,7 +101,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
    <div id="hostpane" style="display:contents">
    <input id="q" placeholder="Быстрый поиск хоста  ( / )" aria-label="Быстрый поиск по хостам">
    <div id="chips"></div>
-   <div id="meta"><span id="count"></span><span><button class="btn" id="b-new" style="padding:2px 8px">+ папка</button> <button class="btn" id="b-imp" style="padding:2px 8px">Импорт ssh</button> <button class="btn" id="b-ans" style="padding:2px 8px">ansible</button> <button class="btn" id="b-rules" style="padding:2px 8px">SSH-правила</button> <button class="btn" id="b-crt" style="padding:2px 8px">SecureCRT</button> <button class="btn" id="b-acc" style="padding:2px 8px">Доступ Claude</button></span></div>
+   <div id="meta"><span id="count"></span><span><button class="btn" id="b-hostmenu" style="padding:2px 8px">Хосты ▾</button></span></div>
    <div id="tree" role="tree"></div>
    </div>
    <div id="claudepane" style="display:none;flex:1;min-height:0;flex-direction:column;gap:8px">
@@ -109,7 +111,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
     <div id="slist" style="flex:1;overflow:auto;min-height:0"></div>
    </div>
   </div>
-  <div id="work"><div id="tabs"></div><div id="terms"><div id="empty"><div style="font-size:16px;color:var(--text)">Откройте хост слева или запустите claude</div><div>Двойной клик по хосту открывает SSH. Ctrl+K — поиск по всему.</div></div></div></div>
+  <div id="work"><div id="tabs"></div><div id="stage"><div id="terms"><div id="empty"><div style="font-size:16px;color:var(--text)">Откройте хост слева или запустите claude</div><div>Двойной клик по хосту открывает SSH. Ctrl+K — поиск по всему.</div></div></div><div id="dock"><div id="dockbar"></div><div id="dockbody"></div></div></div></div>
  </div>
  <div id="status"><span id="st1"></span><span style="flex:1"></span><span>Ops Deck 0.1 · срез 1: хосты, SSH, claude</span></div>
 </div>

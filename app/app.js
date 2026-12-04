@@ -9,7 +9,8 @@ let state = T.emptyState();
 let filter = { q: '', tags: [], fav: false };
 let isWin = false;
 let saveTimer = null;
-const tabs = [];
+const tabs = []; window.__tabs = tabs;
+let dockTab = null;
 let activeTab = null;
 let selProj = null; // selected project key in the Claude pane; null = all projects
 let noteTimer = null;
@@ -328,13 +329,14 @@ function shellCandidates() {
     : [{ file: 'bash', args: ['-i'], kind: 'sh' }, { file: '/bin/bash', args: ['-i'], kind: 'sh' }, { file: '/bin/sh', args: [], kind: 'sh' }];
 }
 // lineFor(kind) -> text typed into the shell after it starts (optional)
-function addTab(title, kind, candidates, cwd, lineFor) {
+function addTab(title, kind, candidates, cwd, lineFor, opts) {
   const host = el('div', 'term'); $('terms').appendChild(host);
   const term = new Terminal({ fontFamily: "'JetBrains Mono', monospace", fontSize: 13, cursorBlink: true, scrollback: 5000, theme: { background: '#0b0d11', foreground: '#d3d8e2', cursor: '#4cc9b0' } });
   const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(host);
   const tab = { id: Math.random().toString(36).slice(2), title, kind, host, term, fit, pty: null, alive: true, got: false };
   tab.projKey = kind === 'claude' ? S.projectKey(cwd) : null; tab.projDir = cwd || '';
-  tabs.push(tab); activate(tab);
+  tabs.push(tab);
+  if (opts && opts.dock) { tab.docked = true; dockTab = tab; $('dockbody').appendChild(host); state.ui.dockOn = true; syncDock(); } else activate(tab);
   try { fit.fit(); } catch (e) { /* ignore */ }
   term.attachCustomKeyEventHandler((ev) => {
     if (ev.type !== 'keydown' || !ev.ctrlKey) return true;
@@ -387,11 +389,13 @@ function addTab(title, kind, candidates, cwd, lineFor) {
 }
 // Tabs belong to a workspace: ssh/shell tabs to "hosts", claude tabs to their project. Hidden tabs keep running.
 function visibleTabs() {
+  const tabs = window.__tabs.filter((t) => !t.docked);
   return state.ui.mode === 'claude' ? tabs.filter((t) => t.kind === 'claude' && (selProj === null || t.projKey === selProj)) : tabs.filter((t) => t.kind !== 'claude');
 }
 function showTab(tab) {
   activeTab = tab;
-  for (const t of tabs) t.host.classList.toggle('on', t === tab);
+  for (const t of tabs) if (!t.docked) t.host.classList.toggle('on', t === tab);
+  syncDock();
   $('empty').style.display = tab ? 'none' : 'flex';
   renderTabs();
   if (tab) setTimeout(() => { try { tab.fit.fit(); tab.term.focus(); } catch (e) { /* hidden */ } }, 30);
@@ -410,9 +414,47 @@ function closeTab(tab) {
   if (tab.alive && tab.pty) tab.pty.kill().catch(() => {});
   tab.term.dispose(); tab.host.remove();
   tabs.splice(tabs.indexOf(tab), 1);
+  if (dockTab === tab) { dockTab = null; syncDock(); }
   if (activeTab === tab) activeTab = null;
   pickVisible(); if (state.ui.mode === 'claude') renderSessions();
 }
+/* ---------- Claude docked next to a host terminal ---------- */
+function hostOfTab(t) { const m = t && t.kind === 'ssh' ? /^ssh · (.+)$/.exec(t.title) : null; return m ? m[1] : null; }
+function syncDock() {
+  const show = !!dockTab && state.ui.dockOn && state.ui.mode === 'hosts' && !!activeTab && !activeTab.docked;
+  $('dock').classList.toggle('on', show);
+  if (dockTab) dockTab.host.classList.toggle('on', show);
+  const bar = $('dockbar'); bar.textContent = '';
+  if (show) {
+    const host = hostOfTab(activeTab);
+    bar.appendChild(el('b', '', 'Claude')).style.fontWeight = '600';
+    if (host) {
+      const g = BRK.findGrant(grants(), host, Date.now());
+      const tag = el('span', 'tag', g ? 'доступ к ' + host + ': ' + (g.mode === 'rw' ? 'чтение и запись' : 'чтение') : 'нет доступа к ' + host); tag.style.cssText = g ? '' : 'color:#f2c14e;background:#3a3017'; bar.appendChild(tag);
+      const b = el('button', 'btn', g ? 'Права…' : 'Дать доступ'); b.style.padding = '2px 8px'; b.onclick = () => grantDialog(host); bar.appendChild(b);
+    }
+    bar.appendChild(el('span')).style.flex = '1';
+    const hide = el('button', 'btn', 'Скрыть'); hide.style.padding = '2px 8px'; hide.onclick = () => { state.ui.dockOn = false; save(); syncDock(); }; bar.appendChild(hide);
+    const cl = el('button', 'btn', 'Закрыть claude'); cl.style.padding = '2px 8px'; cl.onclick = () => closeTab(dockTab); bar.appendChild(cl);
+    setTimeout(() => { try { dockTab.fit.fit(); activeTab.fit.fit(); } catch (e) { /* hidden */ } }, 60);
+  }
+}
+// "Claude ▸" in the tab bar: show the dock, or start claude in it (choose a project first)
+function toggleDock() {
+  if (dockTab && dockTab.alive) { state.ui.dockOn = !state.ui.dockOn; save(); syncDock(); return; }
+  const projs = Object.values(state.projects || {});
+  const start = async (p) => {
+    if (dockTab) closeTab(dockTab);
+    state.ui.dockOn = true;
+    await launchProject(p, null, false, null, { dock: true });
+    syncDock();
+  };
+  desktop.Menu.popup([
+    ...projs.map((p) => ({ label: 'Claude рядом · проект ' + p.name, click: () => start(p) })),
+    { label: 'Claude рядом · в домашней папке', click: () => start({ name: 'дом', dir: '', extraDirs: [], provider: 'claude' }) },
+  ]).catch(() => {});
+}
+
 function renderTabs() {
   const bar = $('tabs'); bar.textContent = '';
   for (const t of visibleTabs()) {
@@ -421,17 +463,48 @@ function renderTabs() {
     const x = el('button', 'x', '×'); x.setAttribute('aria-label', 'Закрыть вкладку'); x.onclick = (e) => { e.stopPropagation(); closeTab(t); };
     b.appendChild(x); b.onclick = () => activate(t); bar.appendChild(b);
   }
+  if (state.ui.mode === 'hosts') {
+    const d = el('button', 'tab', (dockTab && state.ui.dockOn ? '◧ ' : '◨ ') + 'Claude рядом'); d.style.marginLeft = 'auto'; d.title = 'Claude справа от терминала хоста'; d.onclick = toggleDock; bar.appendChild(d);
+  }
   $('st1').textContent = activeTab ? activeTab.title : 'Нет открытых вкладок';
 }
 // ssh runs inside a shell: connection errors and password prompts stay visible, the tab survives a disconnect.
-function openSsh(alias) { addTab('ssh · ' + alias, 'ssh', shellCandidates(), undefined, () => 'ssh ' + q(alias)); }
-async function openClaude(command, label) {
+async function sshCovers(alias) {
+  const main = await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => '');
+  const parsed = SSH.parseConfig(main, 'config');
+  const entries = [...parsed.entries];
+  const incl = parsed.includes.some((i) => /config\.d/.test(i));
+  for (const f of await desktop.fs.readdir('~/.ssh/config.d').catch(() => [])) {
+    if (!f.isFile || (f.name === 'cmss-managed' && !incl)) continue;
+    entries.push(...SSH.parseConfig(await desktop.fs.readFile('~/.ssh/config.d/' + f.name, 'utf8').catch(() => ''), f.name).entries);
+  }
+  return entries.some((e) => e.patterns.some((x) => x !== '*') && SSH.matchesHostLine(alias, e.patterns));
+}
+// If ssh itself does not know the alias (config not written yet), connect with the data from the inventory.
+async function openSsh(alias) {
+  const h = state.hosts[alias] || {};
+  let line = 'ssh ' + q(alias);
+  if (!(await sshCovers(alias).catch(() => false))) {
+    if (h.hostName || h.user || h.port || h.proxyJump) {
+      const a = ['ssh']; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port));
+      a.push((h.user ? h.user + '@' : '') + (h.hostName || alias)); line = a.map(q).join(' ');
+      note('В ~/.ssh/config нет записи для «' + alias + '», подключаюсь по данным inventory. Чтобы работали knock и ключи, запишите конфиг: меню «Хосты» → «SSH-правила».', 12000);
+    } else note('Для «' + alias + '» нет ни записи в ~/.ssh/config, ни адреса в inventory — имя может не разрешиться. Обновите inventory с group_vars или запишите SSH-правила.', 15000);
+  }
+  addTab('ssh · ' + alias, 'ssh', shellCandidates(), undefined, () => line);
+}
+async function openClaude(providerId, opts) {
+  const label = provName(providerId);
   const cwd = await dialog({ title: label + ': папка проекта', text: 'Рабочая папка для claude. Пусто — домашняя.', value: state.ui.lastCwd || '', ok: 'Запустить' });
   if (cwd === null) return;
   state.ui.lastCwd = cwd; save();
   const dir = cwd.trim() || undefined;
   const name = (dir || '~').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '~';
-  runClaude(command, [], dir, label + ' · ' + name);
+  let spec; try { spec = await providerSpec(providerId); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+  runClaude(spec.command, spec.prefix, dir, label + ' · ' + name, opts);
+}
+function claudeMoreMenu() {
+  desktop.Menu.popup(Object.values(providers()).map((p) => ({ label: 'Новый claude · ' + p.name, click: () => openClaude(p.id) }))).catch(() => {});
 }
 function openShell() { addTab('терминал', 'shell', shellCandidates()); }
 
@@ -443,7 +516,7 @@ function palette() {
   const q = $('mi').value.trim().toLowerCase();
   const actions = [
     ['Действие', 'Новый claude', () => openClaude('claude', 'claude')],
-    ['Действие', 'Новый nauclaude', () => openClaude(providerCmd('nauclaude'), 'nauclaude')],
+    ['Действие', 'Новый nauclaude', () => openClaude('nauclaude')],
     ['Действие', 'Провайдеры', () => providersDialog()],
     ['Действие', 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)', () => claudeManager()],
     ['Действие', 'Локальные модели (Ollama)', () => localModelsDialog()],
@@ -489,6 +562,7 @@ function setMode(mode, keepTab) {
   $('m-claude').classList.toggle('on', mode === 'claude');
   if (mode === 'claude') { if (!sessionsAll.length) scanSessions(); else renderSessions(); }
   if (!keepTab) pickVisible();
+  syncDock();
 }
 
 async function scanSessions() {
@@ -584,14 +658,14 @@ function renderSessions() {
 
 function q(x) { return /[\s"&|<>^]/.test(x) ? '"' + x.replace(/"/g, '\\"') + '"' : x; }
 // Run claude inside an interactive shell: if it exits or fails, the tab stays and shows why.
-function runClaude(command, args, dir, title) {
+function runClaude(command, args, dir, title, opts) {
   const cmd = [command, ...args].map(q).join(' ');
   return addTab(title, 'claude', shellCandidates(), dir, (k) => {
     if (!dir) return cmd;
     if (k === 'cmd') return 'cd /d ' + q(dir) + ' && ' + cmd;
     if (k === 'ps') return "Set-Location -LiteralPath '" + dir.replace(/'/g, "''") + "'; " + cmd;
     return 'cd ' + q(dir) + ' && ' + cmd;
-  });
+  }, opts);
 }
 function providerCmd(p) {
   if (p === 'nauclaude') return state.ui.nauclaudePath || 'nauclaude';
@@ -768,6 +842,9 @@ async function continueElsewhere(s) {
 }
 
 /* ---------- Claude manager: MCP / skills / plugins / CLAUDE.md ---------- */
+const withTimeout = (p, ms, fallback) => Promise.race([p, new Promise((r) => setTimeout(() => r(fallback), ms))]);
+// `claude` is a .cmd shim on Windows, so it goes through cmd.exe
+const claudeRun = (args, ms = 60000) => withTimeout(isWin ? runCmd('cmd.exe', ['/c', 'claude', ...args]) : runCmd('claude', args), ms, { out: '', err: 'нет ответа за ' + ms / 1000 + ' с' });
 const claudeHome = async () => ((await resolveHome()) || '').replace(/[\\/]+$/, '') + '/.claude';
 async function readText(path) { return desktop.fs.readFile(path, 'utf8').catch(() => null); }
 // backup next to the file, then write
@@ -811,16 +888,27 @@ async function claudeManager(tab0) {
     const msgBox = () => { const m = el('div'); m.style.cssText = 'font-size:12px;white-space:pre-wrap;min-height:16px'; return m; };
     async function drawMcp() {
       const m = msgBox(); const list = el('div'); body.append(list, m);
-      list.textContent = 'Проверяю серверы (claude mcp list)…';
-      const r = await runCmd(providerCmd('claude'), ['mcp', 'list']);
-      const items = CC.parseMcpList(r.out); list.textContent = '';
-      if (!items.length) list.appendChild(el('div', '', r.err ? 'Не удалось получить список: ' + firstLine(r.err) : 'Серверов нет.')).style.color = 'var(--muted)';
-      for (const it of items) {
-        const row = el('div', 'row host'); row.append(el('span', 'name', it.name), el('span', 'tag', { ok: 'работает', fail: 'не отвечает', auth: 'нужна авторизация', unknown: '?' }[it.status]), el('span', 'n mono', it.target.slice(0, 60)));
-        row.title = it.target + '\n' + it.raw;
-        const del = el('button', 'btn', 'Удалить'); del.onclick = async () => { if (await confirmBox('Удалить MCP-сервер «' + it.name + '»?', ['claude mcp remove ' + it.name], 'Удалить')) { const rr = await runCmd(providerCmd('claude'), ['mcp', 'remove', it.name]); m.textContent = firstLine(rr.out + rr.err); draw(); } };
-        row.appendChild(del); list.appendChild(row);
-      }
+      const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
+      const cj = tryJson((await readText(home + '/.claude.json')) || '') || {};
+      const items = [];
+      for (const [n, v] of Object.entries(cj.mcpServers || {})) items.push({ name: n, scope: 'user', target: v.url || [v.command, ...(v.args || [])].join(' '), type: v.type || (v.url ? 'http' : 'stdio') });
+      for (const [dir, pr] of Object.entries(cj.projects || {})) for (const [n, v] of Object.entries(pr.mcpServers || {})) items.push({ name: n, scope: dir.replace(/\\/g, '/').split('/').filter(Boolean).pop(), target: v.url || [v.command, ...(v.args || [])].join(' '), type: v.type || (v.url ? 'http' : 'stdio') });
+      if (!items.length) list.appendChild(el('div', '', 'В ~/.claude.json серверов нет. MCP из плагинов и коннекторов claude.ai здесь не видны.')).style.color = 'var(--muted)';
+      const status = {};
+      const paint = () => {
+        list.textContent = '';
+        for (const it of items) {
+          const row = el('div', 'row host'); row.append(el('span', 'name', it.name), el('span', 'tag', it.scope === 'user' ? 'везде' : 'проект ' + it.scope), el('span', 'tag', it.type));
+          if (status[it.name]) row.appendChild(el('span', 'tag', status[it.name]));
+          row.appendChild(el('span', 'n mono', it.target.slice(0, 50))); row.title = it.target;
+          if (it.scope === 'user') { const del = el('button', 'btn', 'Удалить'); del.onclick = async () => { if (await confirmBox('Удалить MCP-сервер «' + it.name + '»?', ['claude mcp remove --scope user ' + it.name], 'Удалить')) { const rr = await claudeRun(['mcp', 'remove', '--scope', 'user', it.name]); m.textContent = firstLine(rr.out + rr.err); draw(); } }; row.appendChild(del); }
+          list.appendChild(row);
+        }
+      };
+      paint();
+      const chk = el('button', 'btn', 'Проверить, какие отвечают'); chk.style.alignSelf = 'flex-start';
+      chk.onclick = async () => { m.style.color = 'var(--muted)'; m.textContent = 'Проверяю (до минуты)…'; const rr = await claudeRun(['mcp', 'list']); const parsed = CC.parseMcpList(rr.out); if (!parsed.length) { m.textContent = 'Не получилось: ' + (firstLine(rr.err) || 'пустой ответ'); return; } for (const p of parsed) status[p.name] = { ok: 'работает', fail: 'не отвечает', auth: 'нужна авторизация', unknown: '?' }[p.status]; m.textContent = 'Готово.'; paint(); };
+      body.insertBefore(chk, m);
       const f = el('div'); f.style.cssText = 'display:grid;grid-template-columns:130px 100px 1fr auto;gap:8px;margin-top:6px';
       const name = el('input'); name.placeholder = 'имя'; const tr = el('select'); for (const t of ['stdio', 'http', 'sse']) { const o = el('option', '', t); o.value = t; tr.appendChild(o); }
       const tg = el('input'); tg.placeholder = 'команда (npx -y пакет) или URL'; for (const i of [name, tr, tg]) i.style.cssText = fieldCss;
@@ -828,19 +916,26 @@ async function claudeManager(tab0) {
       add.onclick = async () => {
         let args; try { args = CC.mcpAddArgs({ name: name.value.trim(), transport: tr.value, target: tg.value.trim() }); } catch (e) { m.style.color = '#ff8a80'; m.textContent = e.message; return; }
         if (!(await confirmBox('Добавить MCP-сервер', ['claude ' + args.join(' '), 'Сервер получит доступ к тому, что умеет сам: проверьте источник.'], 'Добавить'))) return;
-        const rr = await runCmd(providerCmd('claude'), args); m.style.color = 'var(--muted)'; m.textContent = firstLine(rr.out + rr.err) || 'Готово.'; draw();
+        const rr = await claudeRun(args); m.style.color = 'var(--muted)'; m.textContent = firstLine(rr.out + rr.err) || 'Готово.'; draw();
       };
       f.append(name, tr, tg, add); body.insertBefore(f, m);
     }
     async function drawSkills() {
-      const list = el('div'); body.appendChild(list);
-      const dirs = await desktop.fs.readdir(ch + '/skills').catch(() => []);
-      let n = 0;
-      for (const d of dirs) {
-        const md = await readText(ch + '/skills/' + d.name + '/SKILL.md'); if (md === null) continue; n++;
-        const k = CC.skillInfo(d.name, md); const row = el('div', 'row host'); row.append(el('span', 'name', k.name), el('span', 'n', k.description.slice(0, 110))); row.title = k.description; list.appendChild(row);
+      const list = el('div'); body.appendChild(list); list.textContent = 'Ищу skills…';
+      const found = [];
+      const scan = async (dir, label) => { for (const d of await desktop.fs.readdir(dir).catch(() => [])) { if (d.isFile) continue; const md = await readText(dir + '/' + d.name + '/SKILL.md'); if (md !== null) found.push({ ...CC.skillInfo(d.name, md), src: label }); } };
+      await scan(ch + '/skills', 'личный');
+      const pdir = ch + '/plugins';
+      for (const base of [pdir + '/cache', pdir + '/marketplaces']) for (const a of await desktop.fs.readdir(base).catch(() => [])) for (const b2 of await desktop.fs.readdir(base + '/' + a.name).catch(() => [])) {
+        const pl = base + '/' + a.name + '/' + b2.name;
+        await scan(pl + '/skills', b2.name);
+        for (const v of await desktop.fs.readdir(pl).catch(() => [])) if (!v.isFile && v.name !== 'skills') await scan(pl + '/' + v.name + '/skills', b2.name);
       }
-      if (!n) list.appendChild(el('div', '', 'В ~/.claude/skills ничего нет. Skills из плагинов — на вкладке «Плагины».')).style.color = 'var(--muted)';
+      for (const p of Object.values(state.projects || {})) if (p.dir && isAbs(p.dir)) await scan(p.dir + '/.claude/skills', 'проект ' + p.name);
+      list.textContent = '';
+      const seen = new Set();
+      for (const k of found) { const key = k.src + '/' + k.name; if (seen.has(key)) continue; seen.add(key); const row = el('div', 'row host'); row.append(el('span', 'name', k.name), el('span', 'tag', k.src), el('span', 'n', k.description.slice(0, 90))); row.title = k.description; list.appendChild(row); }
+      if (!found.length) list.appendChild(el('div', '', 'Skills не найдены (искал в ~/.claude/skills, плагинах и папках ваших проектов).')).style.color = 'var(--muted)';
     }
     async function drawPlugins() {
       const path = ch + '/settings.json'; const txt = await readText(path); const m = msgBox();
@@ -867,13 +962,17 @@ async function claudeManager(tab0) {
       ld.onclick = load;
       df.onclick = () => { view.textContent = ''; view.appendChild(diffView(CC.lineDiff(orig, ta.value))); };
       sv.onclick = async () => { const d = CC.lineDiff(orig, ta.value); if (!d.added && !d.removed) { m.textContent = 'Изменений нет.'; return; } if (!(await confirmBox('Сохранить ' + sel.value.trim() + '?', ['+' + d.added + ' / −' + d.removed + ' строк', 'Предыдущая версия сохранится рядом как .bak-opsdeck-…']))) return; await safeWrite(sel.value.trim(), ta.value); await load(); m.style.color = '#4cc9b0'; m.textContent = 'Сохранено.'; };
-      row.append(ld, df, sv); body.append(sel, row, ta, view, m); await load();
+      const cands = el('div'); cands.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;font-size:12px';
+      const dirs = new Set([...Object.values(state.projects || {}).map((p) => p.dir), ...sessionsAll.map((x) => x.cwd)].filter((d) => d && isAbs(d)));
+      const paths = [ch + '/CLAUDE.md']; for (const d of dirs) paths.push(d.replace(/[\\/]+$/, '') + '/CLAUDE.md', d.replace(/[\\/]+$/, '') + '/AGENTS.md');
+      (async () => { for (const pth of paths) { if (!(await desktop.fs.exists(pth).catch(() => false))) continue; const b3 = el('button', 'btn', pth === ch + '/CLAUDE.md' ? 'глобальный' : pth.replace(/\\/g, '/').split('/').slice(-2).join('/')); b3.title = pth; b3.onclick = () => { sel.value = pth; load(); }; cands.appendChild(b3); } if (!cands.children.length) cands.textContent = 'Файлов CLAUDE.md/AGENTS.md не найдено ни в ~/.claude, ни в папках проектов. Можно ввести путь вручную.'; })();
+      row.append(ld, df, sv); body.append(cands, sel, row, ta, view, m); await load();
     }
     draw();
   }, 760);
 }
 
-async function launchProject(p, resumeId, withPrompt, customPrompt) {
+async function launchProject(p, resumeId, withPrompt, customPrompt, opts) {
   if (p.repo && !(await desktop.fs.exists(p.dir).catch(() => false))) {
     note('Клонирую ' + p.repo + ' в ' + p.dir + '…', 60000);
     const r = await runCmd('git', ['clone', p.repo, p.dir]);
@@ -884,7 +983,7 @@ async function launchProject(p, resumeId, withPrompt, customPrompt) {
   const args = [...spec.prefix, ...S.claudeArgs(p, resumeId)];
   if (customPrompt) args.push(customPrompt);
   else if (withPrompt && p.promptFile) args.push('Прочитай файл ' + p.promptFile + ' и выполни описанную в нём задачу.');
-  const tab = runClaude(spec.command, args, p.dir, provName(p.provider || 'claude') + ' · ' + p.name);
+  const tab = runClaude(spec.command, args, p.dir || undefined, provName(p.provider || 'claude') + ' · ' + p.name, opts);
   if (resumeId && tab) tab.sessionId = resumeId;
   renderSessions();
 }
@@ -952,8 +1051,22 @@ async function readInventory(path, errors, name) {
     if (/\.(ya?ml)$/i.test(f)) { try { parts.push(INV.parseYamlInventory(window.jsyaml.load(text))); } catch (e) { /* not a yaml inventory */ } }
     else parts.push(INV.parseIniInventory(text));
   }
-  const merged = INV.mergeInventoryJson(parts);
-  if (INV.fromAnsibleJson(merged).length) return { json: merged, via: 'встроенный разбор (без ansible, без group_vars)' };
+  let merged = INV.mergeInventoryJson(parts);
+  // group_vars/ and host_vars/ next to the inventory (and one level up, where many repos keep them)
+  const sep = path.includes('\\') && !path.includes('/') ? '\\' : '/';
+  const base = (st && (st.isDirectory === true || st.isDirectory?.())) ? path.replace(/[\\/]+$/, '') : path.replace(/[\\/][^\\/]*$/, '');
+  const gvars = {}, hvars = {};
+  const readVarsDir = async (dir, into) => {
+    for (const e of await desktop.fs.readdir(dir).catch(() => [])) {
+      const full = dir + sep + e.name;
+      const take = async (file, key) => { const t = await desktop.fs.readFile(file, 'utf8').catch(() => ''); if (!t) return; try { const o = window.jsyaml.load(t); if (o && typeof o === 'object' && !Array.isArray(o)) into[key] = { ...(into[key] || {}), ...o }; } catch (err) { /* vault or template, skip */ } };
+      if (e.isFile && /\.(ya?ml)$/i.test(e.name)) await take(full, e.name.replace(/\.(ya?ml)$/i, ''));
+      else if (e.isDirectory) for (const f of await desktop.fs.readdir(full).catch(() => [])) if (f.isFile && /\.(ya?ml)$/i.test(f.name)) await take(full + sep + f.name, e.name);
+    }
+  };
+  for (const root of [base, base.replace(/[\\/][^\\/]*$/, '')]) { await readVarsDir(root + sep + 'group_vars', gvars); await readVarsDir(root + sep + 'host_vars', hvars); }
+  merged = INV.applyGroupVars(merged, gvars, hvars);
+  if (INV.fromAnsibleJson(merged).length) return { json: merged, via: 'встроенный разбор' + (Object.keys(gvars).length || Object.keys(hvars).length ? ' + group_vars/host_vars' : ' (group_vars не найдены)') };
   errors.push(name + ': ' + why.join('; '));
   return null;
 }
@@ -1323,7 +1436,7 @@ async function checkUpdates(manual) {
 async function toolChecks() {
   const out = [];
   for (const [name, cmd, args, why] of [['claude', providerCmd('claude'), ['--version'], 'без него нет вкладок claude'], ['git', 'git', ['--version'], 'клонирование проектов'], ['ssh', 'ssh', ['-V'], 'подключения к хостам'], ['ansible-inventory', 'ansible-inventory', ['--version'], 'иначе inventory читается встроенным разбором'], ...(isWin ? [['wsl', 'wsl', ['--status'], 'запасной путь для ansible']] : [])]) {
-    const r = await runCmd(cmd, args); const text = (r.out + ' ' + r.err).trim();
+    const r = name === 'claude' ? await claudeRun(args, 15000) : await runCmd(cmd, args); const text = (r.out + ' ' + r.err).trim();
     out.push({ name, why, ok: !!text && !/not recognized|не является|ENOENT|not found|не найден|cannot find/i.test(text), text: firstLine(text) });
   }
   return out;
@@ -1446,22 +1559,28 @@ async function main() {
   if (!state.ui.wizardDone) setTimeout(wizard, 400);
   else if (cfg().updateCheck && UPD.shouldCheck(state.ui.lastUpdateCheck, Date.now())) setTimeout(() => checkUpdates(false), 3000);
   $('q').oninput = (e) => { filter.q = e.target.value; render(); };
-  $('b-new').onclick = () => newFolder(null);
-  $('b-imp').onclick = importSsh;
-  $('b-ans').onclick = updateFromAnsible;
-  $('b-rules').onclick = sshRules;
-  $('b-crt').onclick = importSecureCrt;
-  $('b-acc').onclick = () => grantDialog('');
   if (state.ui.brokerOn) { publishGrants(); setInterval(pollBroker, 800); }
   window.addEventListener('ops-broker-on', () => setInterval(pollBroker, 800), { once: true });
-  $('b-claude').onclick = () => openClaude('claude', 'claude');
-  $('b-nau').onclick = () => openClaude(providerCmd('nauclaude'), 'nauclaude');
-  $('b-prov').onclick = providersDialog;
-  $('b-mgr').onclick = () => claudeManager();
-  $('b-loc').onclick = localModelsDialog;
+  $('b-claude').onclick = () => openClaude('claude');
+  $('b-claude-more').onclick = claudeMoreMenu;
+  $('b-hostmenu').onclick = () => desktop.Menu.popup([
+    { label: 'Новая папка', click: () => newFolder(null) },
+    { label: 'Импорт из ~/.ssh/config', click: importSsh },
+    { label: 'Обновить из ansible inventory…', click: updateFromAnsible },
+    { label: 'Импорт SecureCRT…', click: importSecureCrt },
+    { label: 'SSH-правила (knock, маски, конфиг)…', click: sshRules },
+    { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
+  ]).catch(() => {});
+  $('b-menu').onclick = () => desktop.Menu.popup([
+    { label: 'Провайдеры…', click: providersDialog },
+    { label: 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)…', click: () => claudeManager() },
+    { label: 'Локальные модели (Ollama)…', click: localModelsDialog },
+    { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
+    { label: 'Настройки и обновления…', click: settingsDialog },
+    { label: 'Разрешения приложения…', click: () => permissionsPanel(false) },
+  ]).catch(() => {});
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
-  $('b-set').onclick = settingsDialog;
   $('b-file').onclick = pickFiles;
   $('b-shot').onclick = () => pasteScreenshot().then((ok) => { if (!ok) note('Картинку из буфера получить не удалось.' + shotErr + ' Win+Shift+S копирует в буфер; если уже копировали — пришлите этот текст.', 15000); });
   $('note').onclick = async () => { if (window.getSelection().toString()) return; if (await copyText($('note').textContent)) $('note').style.borderColor = '#4cc9b0'; };

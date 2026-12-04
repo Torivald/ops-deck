@@ -52,3 +52,17 @@ test('parseYamlInventory: nested children', () => {
   const j = I.parseYamlInventory({ all: { children: { web: { hosts: { 'a.vm': { ansible_host: '1.1.1.1' } } } } } });
   assert.deepEqual(j.web.hosts, ['a.vm']); assert.equal(j._meta.hostvars['a.vm'].ansible_host, '1.1.1.1');
 });
+
+test('group vars, inheritance, templates and ProxyJump', () => {
+  const ini = '[web]\nw1\nw2 ansible_host=10.0.0.2\n[web:vars]\nansible_user=deploy\n[all:vars]\nansible_ssh_common_args=-o ProxyJump=jump1\n[dc:children]\nweb\n';
+  let j = I.parseIniInventory(ini);
+  j = I.applyGroupVars(j, { dc: { ansible_host: '{{ inventory_hostname }}.corp.local', ansible_port: 2222 } }, { w2: { ansible_user: 'root' } });
+  const h = Object.fromEntries(I.fromAnsibleJson(j).map((x) => [x.alias, x]));
+  assert.strictEqual(h.w1.hostName, 'w1.corp.local');
+  assert.strictEqual(h.w1.user, 'deploy');
+  assert.strictEqual(h.w1.port, 2222);
+  assert.strictEqual(h.w1.proxyJump, 'jump1');
+  assert.strictEqual(h.w2.hostName, '10.0.0.2');
+  assert.strictEqual(h.w2.user, 'root');
+  assert.strictEqual(I.sshProxy('-J "a@b"'), 'a@b');
+});

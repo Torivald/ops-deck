@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Inventory: group_vars/host_vars, inheritance, {{ inventory_hostname }} and ProxyJump from ansible_ssh_common_args (built-in parser); ssh connects from inventory data when ~/.ssh/config has no entry.
+- Claude manager reads ~/.claude.json, plugin skills and project CLAUDE.md files; claude runs via cmd on Windows.
+- Simpler top bar (menus instead of ten buttons); "Claude рядом" docks claude to the right of a host terminal with the host access status.
 - Fix: first-run wizard and settings stay available while a step is open (they hide and come back instead of closing).
 - Local models (Ollama): GPU-aware model list, Ollama as provider, light/heavy routing and `local_llm` MCP tool with a VRAM guard. See docs/LOCAL.md.
 - Settings dialog, first-run wizard (tool checks, first steps), daily update check against GitHub releases (toggle).
