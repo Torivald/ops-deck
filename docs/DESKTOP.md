@@ -46,6 +46,15 @@ npx electron-builder --linux AppImage deb  # Linux: AppImage + .deb (on Linux)
 prebuilds that work in both Node and Electron, so packaging needs no
 compiler toolchain.
 
+No Linux box needed either: `scripts/docker-build-linux.sh` builds both Linux
+installers inside a `node:22-bookworm` container, installs the resulting
+`.deb` and smoke-tests the installed app under xvfb:
+
+```
+docker run --rm -v "<output dir>:/out" node:22-bookworm bash -c ^
+  "git clone --depth 1 https://github.com/Torivald/ops-deck /src && bash /src/scripts/docker-build-linux.sh"
+```
+
 ## Release (GitHub Actions)
 
 `.github/workflows/desktop-release.yml` runs on a pushed `v*` tag:
