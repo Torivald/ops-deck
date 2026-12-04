@@ -10,6 +10,7 @@
 1. Terminals: claude profiles per project/provider, docker, WSL, ansible.
 2. SSH: tabs, search, keys + ssh-agent, manual password entry, ProxyJump, SFTP, tunnels, macros. Later: session logs, broadcast.
 3. Inventory: groups from ansible inventories, tags (prod/dev/personal), managed `~/.ssh/config.d/` file included from `~/.ssh/config`, refresh button. A host already covered by an existing `Host` pattern in the user's config or its Includes (exact name or wildcard like `*.uni.vm`) is not added again; a bare `Host *` does not count as coverage; the report lists what was skipped and why (`src/core/sshconfig.js`, tested).
+   Inventory UI: quick search (hotkey `/`) and filter chips (tag, favorites, behind jump host, status); collapsible tree with remembered state; user-made folders, lists and sub-lists via right-click (new folder, new sub-list, rename, add host, collapse all, delete); drag and drop of hosts between lists (a host may live in several lists as a reference, the source inventory is never modified); everything also reachable through Ctrl+K.
 4. Host access broker: Claude gets no keys. The user grants access per host/group (read-only or read-write); revocable; read-only is an allow-list of commands.
 5. Claude manager: browse/search/install MCP, plugins, skills, hooks; edit CLAUDE.md/AGENTS.md with diff and backup; show context cost. Installs always need explicit confirmation.
 6. Workday: worklog drafts for Jira (write only after approval, local journal for rollback), handoff queue, usage dashboard.
