@@ -1,0 +1,7 @@
+{
+  "name": "ops-deck",
+  "version": "0.0.1",
+  "private": true,
+  "license": "MIT",
+  "scripts": { "test": "node --test test/*.test.js" }
+}

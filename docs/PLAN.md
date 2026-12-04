@@ -9,13 +9,14 @@
 ## Modules
 1. Terminals: claude profiles per project/provider, docker, WSL, ansible.
 2. SSH: tabs, search, keys + ssh-agent, manual password entry, ProxyJump, SFTP, tunnels, macros. Later: session logs, broadcast.
-3. Inventory: groups from ansible inventories, tags (prod/dev/personal), managed `~/.ssh/config.d/` file included from `~/.ssh/config`, refresh button.
+3. Inventory: groups from ansible inventories, tags (prod/dev/personal), managed `~/.ssh/config.d/` file included from `~/.ssh/config`, refresh button. A host already covered by an existing `Host` pattern in the user's config or its Includes (exact name or wildcard like `*.uni.vm`) is not added again; a bare `Host *` does not count as coverage; the report lists what was skipped and why (`src/core/sshconfig.js`, tested).
 4. Host access broker: Claude gets no keys. The user grants access per host/group (read-only or read-write); revocable; read-only is an allow-list of commands.
 5. Claude manager: browse/search/install MCP, plugins, skills, hooks; edit CLAUDE.md/AGENTS.md with diff and backup; show context cost. Installs always need explicit confirmation.
 6. Workday: worklog drafts for Jira (write only after approval, local journal for rollback), handoff queue, usage dashboard.
 7. Settings and profiles: module toggles, export/import of a profile without secrets.
 8. Updates: check GitHub releases, show changes, install on click, verify checksum.
 9. Providers: built-in Anthropic subscription plus user-defined Anthropic-compatible endpoints (name, base URL, token, model mapping with context-size flags). Applied as per-tab environment variables only; tokens in the OS secret store; per-project default provider; connection test; "continue on another provider" button (handoff + new tab). Profiles export providers without tokens.
+10. Local models: manage local runtimes (Ollama first): status, installed models, load/unload, start/stop, GPU memory guard (for example unload before image generation). Routing policy editor: what is delegated to the local model (bulk reading, drafts, logs) and what stays with Claude (decisions, security, money). The app exposes a local-model tool to Claude sessions (MCP) so Claude can delegate and then verify the draft. Usage stats per project.
 
 ## Order
 1. Launchers, provider cleanup, hooks, secrets plan.
