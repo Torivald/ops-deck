@@ -118,6 +118,7 @@ function setAppMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+if (process.env.OPSDECK_SMOKE || process.env.OPSDECK_SHOT) app.disableHardwareAcceleration(); // must run before app.ready
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
@@ -128,6 +129,18 @@ else {
 
 /* ---------- CI smoke test: exercises the page-facing API from inside the page ---------- */
 function smoke() {
+  // Diagnostics and a watchdog: a hang must fail the step with a reason, not run forever.
+  const t0 = Date.now();
+  const el = (ms) => Math.round((Date.now() - t0) / 1000) + 's';
+  setTimeout(() => {
+    console.log('SMOKE-WATCHDOG no result; url=' + (win && win.webContents.getURL()) + ' loading=' + (win && win.webContents.isLoading()) + ' crashed=' + (win && win.webContents.isCrashed()) + ' after=' + el(0));
+    app.exit(3);
+  }, 90000).unref();
+  if (win) {
+    win.webContents.on('did-fail-load', (_e, code, desc, url) => console.log('SMOKE-LOAD-FAIL ' + code + ' ' + desc + ' ' + url));
+    win.webContents.on('render-process-gone', (_e, d) => console.log('SMOKE-RENDER-GONE ' + (d && d.reason)));
+    win.webContents.on('unresponsive', () => console.log('SMOKE-UNRESPONSIVE ' + el(0)));
+  }
   const script = `(async () => {
     const out = {};
     try {
