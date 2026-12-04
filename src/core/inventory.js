@@ -94,4 +94,56 @@ function classifyFolder(entries) {
 const baseName = (p) => String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
 const stripExt = (n) => n.replace(/\.[^.]+$/, '');
 
-module.exports = { fromAnsibleJson, applyRules, merge, placeIntoTree, classifyFolder, baseName, stripExt };
+// ---- static inventory parsing (fallback when ansible-inventory is unavailable) ----
+function kvVars(parts) {
+  const v = {};
+  for (const p of parts) { const m = /^([A-Za-z_][\w]*)=(.*)$/.exec(p); if (m) v[m[1]] = m[2].replace(/^['"]|['"]$/g, ''); }
+  return v;
+}
+function expandRange(name) { // web[01:03].example.com
+  const m = /\[(\d+|[a-z]):(\d+|[a-z])\]/i.exec(name);
+  if (!m) return [name];
+  const out = [];
+  if (/^\d+$/.test(m[1])) { const w = m[1].length; for (let i = +m[1]; i <= +m[2]; i++) out.push(...expandRange(name.replace(m[0], String(i).padStart(w, '0')))); }
+  else for (let i = m[1].charCodeAt(0); i <= m[2].charCodeAt(0); i++) out.push(...expandRange(name.replace(m[0], String.fromCharCode(i))));
+  return out;
+}
+function parseIniInventory(text) {
+  const json = { _meta: { hostvars: {} } };
+  let group = 'ungrouped', mode = 'hosts';
+  const ensure = (g) => (json[g] = json[g] || { hosts: [], children: [] });
+  for (let line of String(text).split(/\r?\n/)) {
+    line = line.replace(/\s[#;].*$/, '').trim();
+    if (!line || line[0] === '#' || line[0] === ';') continue;
+    let m = /^\[([^\]:]+)(?::(children|vars))?\]$/.exec(line);
+    if (m) { group = m[1]; mode = m[2] || 'hosts'; ensure(group); continue; }
+    if (mode === 'vars') continue;
+    if (mode === 'children') { ensure(group).children.push(line); ensure(line); continue; }
+    const parts = line.split(/\s+/);
+    for (const h of expandRange(parts[0])) { ensure(group).hosts.push(h); json._meta.hostvars[h] = { ...(json._meta.hostvars[h] || {}), ...kvVars(parts.slice(1)) }; }
+  }
+  return json;
+}
+function parseYamlInventory(doc) {
+  const json = { _meta: { hostvars: {} } };
+  const walk = (name, node) => {
+    const g = (json[name] = json[name] || { hosts: [], children: [] });
+    if (!node || typeof node !== 'object') return;
+    for (const [h, vars] of Object.entries(node.hosts || {})) { for (const x of expandRange(h)) { g.hosts.push(x); json._meta.hostvars[x] = { ...(json._meta.hostvars[x] || {}), ...(vars || {}) }; } }
+    for (const [cn, cdef] of Object.entries(node.children || {})) { g.children.push(cn); walk(cn, cdef); }
+  };
+  for (const [top, def] of Object.entries(doc || {})) {
+    if (def && typeof def === 'object' && ('hosts' in def || 'children' in def)) walk(top, def);
+  }
+  return json;
+}
+function mergeInventoryJson(list) {
+  const out = { _meta: { hostvars: {} } };
+  for (const j of list) {
+    Object.assign(out._meta.hostvars, j._meta && j._meta.hostvars);
+    for (const [g, d] of Object.entries(j)) if (g !== '_meta') { out[g] = out[g] || { hosts: [], children: [] }; out[g].hosts.push(...(d.hosts || [])); out[g].children.push(...(d.children || [])); }
+  }
+  return out;
+}
+
+module.exports = { fromAnsibleJson, applyRules, merge, placeIntoTree, classifyFolder, baseName, stripExt, parseIniInventory, parseYamlInventory, mergeInventoryJson };

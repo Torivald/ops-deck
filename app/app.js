@@ -519,9 +519,43 @@ function projectMenu(p) {
 const MANAGED = '~/.ssh/config.d/cmss-managed';
 async function runCmd(cmd, args) {
   const cp = desktop.childProcess;
-  if (cp?.execFile) return cp.execFile(cmd, args, { maxBuffer: 64e6 });
-  if (cp?.exec) return cp.exec([cmd, ...args.map((x) => JSON.stringify(x))].join(' '), { maxBuffer: 64e6 });
-  throw new Error('childProcess недоступен');
+  const qa = (x) => (/[\s"&|<>^]/.test(x) ? '"' + String(x).replace(/"/g, '\\"') + '"' : x);
+  let r;
+  try {
+    r = cp?.execFile ? await cp.execFile(cmd, args, { maxBuffer: 64e6 }) : await cp.exec([cmd, ...args].map(qa).join(' '), { maxBuffer: 64e6 });
+  } catch (e) { return { out: String(e.stdout || ''), err: String(e.stderr || e.message || e) }; }
+  if (typeof r === 'string') return { out: r, err: '' };
+  return { out: String(r?.stdout ?? ''), err: String(r?.stderr ?? '') + (r?.error ? ' ' + (r.error.message || r.error) : '') };
+}
+const tryJson = (s) => { try { return JSON.parse(s); } catch (e) { return null; } };
+const firstLine = (s) => String(s).trim().split(/\r?\n/).filter(Boolean).slice(0, 2).join(' | ').slice(0, 220);
+// ladder: ansible-inventory -> through WSL -> built-in parser of static ini/yaml files
+async function readInventory(path, errors, name) {
+  let r = await runCmd('ansible-inventory', ['-i', path, '--list']);
+  let j = tryJson(r.out);
+  if (j) return { json: j, via: 'ansible' };
+  const why = [firstLine(r.err) || 'пустой ответ'];
+  if (isWin) {
+    const wp = await runCmd('wsl', ['wslpath', '-a', path]);
+    const lp = wp.out.trim();
+    if (lp) { r = await runCmd('wsl', ['ansible-inventory', '-i', lp, '--list']); j = tryJson(r.out); if (j) return { json: j, via: 'wsl' }; why.push('wsl: ' + (firstLine(r.err) || 'пустой ответ')); }
+  }
+  const st = await desktop.fs.stat(path).catch(() => null);
+  const files = [];
+  if (st && (st.isDirectory === true || st.isDirectory?.())) {
+    for (const f of await desktop.fs.readdir(path).catch(() => [])) if (f.isFile && /^(hosts|inventory)|\.(ini|ya?ml|inv)$/i.test(f.name)) files.push(path.replace(/[\\/]+$/, '') + (path.includes('\\') && !path.includes('/') ? '\\' : '/') + f.name);
+  } else files.push(path);
+  const parts = [];
+  for (const f of files) {
+    const text = await desktop.fs.readFile(f, 'utf8').catch(() => '');
+    if (!text) continue;
+    if (/\.(ya?ml)$/i.test(f)) { try { parts.push(INV.parseYamlInventory(window.jsyaml.load(text))); } catch (e) { /* not a yaml inventory */ } }
+    else parts.push(INV.parseIniInventory(text));
+  }
+  const merged = INV.mergeInventoryJson(parts);
+  if (INV.fromAnsibleJson(merged).length) return { json: merged, via: 'встроенный разбор (без ansible, без group_vars)' };
+  errors.push(name + ': ' + why.join('; '));
+  return null;
 }
 async function readExistingEntries() {
   const entries = [];
@@ -616,12 +650,14 @@ async function updateFromAnsible() {
     else if (sources.length) note('Найдено inventory: ' + sources.map((s) => s.name).join(', '), 8000);
   }
   for (const line of state.ui.inventories.split('\n')) { const i = line.indexOf('='); if (i > 0) sources.push({ name: line.slice(0, i).trim(), path: line.slice(i + 1).trim() }); }
+  const vias = [];
   for (const { name, path } of sources) {
     try {
-      const r = await runCmd('ansible-inventory', ['-i', path, '--list']);
-      lists.push(INV.applyRules(INV.fromAnsibleJson(JSON.parse(r.stdout ?? r)), name, rules));
+      const got = await readInventory(path, errors, name);
+      if (got) { lists.push(INV.applyRules(INV.fromAnsibleJson(got.json), name, rules)); vias.push(name + ' ← ' + got.via); }
     } catch (e) { errors.push(name + ': ' + (e.message || e)); }
   }
+  if (vias.length) note('Источник данных: ' + vias.join('; '), 12000);
   if (!lists.length) return note('Не получилось прочитать инвентари. ' + errors.join('; '), 12000);
   const { hosts, conflicts } = INV.merge(lists);
   const placed = INV.placeIntoTree(T, state, hosts);

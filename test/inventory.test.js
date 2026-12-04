@@ -40,3 +40,15 @@ test('classifyFolder: folder with hosts file is one inventory; loose ini files o
   assert.equal(b.asDir, false); assert.deepEqual(b.files, ['prod.ini']); assert.deepEqual(b.dirs, []);
   assert.equal(I.baseName('C:\\a\\b\\'), 'b'); assert.equal(I.stripExt('x.ini'), 'x');
 });
+
+test('parseIniInventory: groups, children, ranges, vars', () => {
+  const j = I.parseIniInventory('[web]\nw[1:2].x.vm ansible_host=10.0.0.1 ansible_user=ops\n[all:children]\nweb\n[web:vars]\na=b\n');
+  assert.deepEqual(j.web.hosts, ['w1.x.vm', 'w2.x.vm']);
+  assert.equal(j._meta.hostvars['w2.x.vm'].ansible_host, '10.0.0.1');
+  assert.deepEqual(j.all.children, ['web']);
+  assert.equal(I.fromAnsibleJson(j).length, 2);
+});
+test('parseYamlInventory: nested children', () => {
+  const j = I.parseYamlInventory({ all: { children: { web: { hosts: { 'a.vm': { ansible_host: '1.1.1.1' } } } } } });
+  assert.deepEqual(j.web.hosts, ['a.vm']); assert.equal(j._meta.hostvars['a.vm'].ansible_host, '1.1.1.1');
+});
