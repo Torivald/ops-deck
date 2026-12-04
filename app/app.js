@@ -226,20 +226,34 @@ async function importSsh() {
 }
 
 /* ---------- terminals ---------- */
-function addTab(title, kind, file, args, cwd) {
+function addTab(title, kind, file, args, cwd, startLine) {
   const host = el('div', 'term'); $('terms').appendChild(host);
   const term = new Terminal({ fontFamily: "'JetBrains Mono', monospace", fontSize: 13, cursorBlink: true, scrollback: 5000, theme: { background: '#0b0d11', foreground: '#d3d8e2', cursor: '#4cc9b0' } });
   const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(host);
-  const tab = { id: Math.random().toString(36).slice(2), title, kind, host, term, fit, pty: null, alive: true };
+  const tab = { id: Math.random().toString(36).slice(2), title, kind, host, term, fit, pty: null, alive: true, got: false, tried: 0 };
   tabs.push(tab); activate(tab);
-  fit.fit();
-  const p = desktop.pty.spawn(file, args, { cols: term.cols || 100, rows: term.rows || 30, cwd });
-  tab.pty = p;
-  p.onData((d) => term.write(d));
-  p.onExit((e) => { tab.alive = false; term.write('\r\n\x1b[90m[процесс завершён' + (e && e.exitCode !== undefined ? ', код ' + e.exitCode : '') + ']\x1b[0m\r\n'); renderTabs(); });
-  p.onError((e) => { term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); note('Не удалось запустить: ' + e.message); });
-  term.onData((d) => { if (tab.alive) p.write(d).catch(() => {}); });
-  term.onResize(({ cols, rows }) => { if (tab.alive) p.resize(cols, rows).catch(() => {}); });
+  try { fit.fit(); } catch (e) { /* ignore */ }
+  const start = (opts) => {
+    tab.tried++; tab.got = false; tab.alive = true;
+    let p;
+    try { p = desktop.pty.spawn(file, args, opts); } catch (e) { term.write('\r\n\x1b[31mspawn: ' + e.message + '\x1b[0m\r\n'); tab.alive = false; renderTabs(); return; }
+    tab.pty = p;
+    p.onData((d) => { tab.got = true; term.write(d); });
+    p.onExit((e) => {
+      tab.alive = false;
+      const code = e && e.exitCode !== undefined ? e.exitCode : '?';
+      if (!tab.got && tab.tried === 1) { // died silently: retry once with a plain size and no cwd
+        term.write('\x1b[90m[сразу завершился, код ' + code + '; параметры: ' + JSON.stringify({ file, args, cwd, cols: opts.cols, rows: opts.rows }) + ' — пробую без папки]\x1b[0m\r\n');
+        return start({ cols: 120, rows: 30 });
+      }
+      term.write('\r\n\x1b[90m[процесс завершён, код ' + code + ']\x1b[0m\r\n'); renderTabs();
+    });
+    p.onError((e) => { term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); note('Не удалось запустить: ' + e.message); });
+    if (startLine) setTimeout(() => { if (tab.alive) p.write(startLine + '\r').catch(() => {}); }, 600);
+  };
+  term.onData((d) => { if (tab.alive && tab.pty) tab.pty.write(d).catch(() => {}); });
+  term.onResize(({ cols, rows }) => { if (tab.alive && tab.pty) tab.pty.resize(cols, rows).catch(() => {}); });
+  start({ cols: term.cols || 100, rows: term.rows || 30, cwd });
   return tab;
 }
 function activate(tab) {
@@ -392,9 +406,8 @@ function renderSessions() {
 function q(x) { return /[\s"&|<>^]/.test(x) ? '"' + x.replace(/"/g, '\\"') + '"' : x; }
 // Run claude inside an interactive shell: if it exits or fails, the tab stays and shows why.
 function runClaude(command, args, dir, title) {
-  const tab = addTab(title, 'claude', isWin ? 'cmd.exe' : 'bash', isWin ? [] : ['-i'], dir || undefined);
-  const line = [command, ...args].map(q).join(' ');
-  setTimeout(() => { if (tab.alive) tab.pty.write(line + '\r').catch(() => {}); }, 500);
+  const line = (dir && isWin ? 'cd /d ' + q(dir) + ' && ' : '') + [command, ...args].map(q).join(' ');
+  addTab(title, 'claude', isWin ? 'cmd.exe' : 'bash', isWin ? [] : ['-i'], dir || undefined, line);
 }
 function providerCmd(p) { return p === 'nauclaude' ? 'nauclaude' : 'claude'; }
 function launchProject(p, resumeId) { runClaude(providerCmd(p.provider), S.claudeArgs(p, resumeId), p.dir, p.provider + ' · ' + p.name); }
