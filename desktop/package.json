@@ -78,6 +78,7 @@
     "linux": {
       "icon": "build/icon.png",
       "category": "Utility",
+      "maintainer": "Torivald <Torivald@users.noreply.github.com>",
       "target": [
         "AppImage",
         "deb"
