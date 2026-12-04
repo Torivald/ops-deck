@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -446,6 +446,7 @@ function palette() {
     ['Действие', 'Новый nauclaude', () => openClaude(providerCmd('nauclaude'), 'nauclaude')],
     ['Действие', 'Провайдеры', () => providersDialog()],
     ['Действие', 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)', () => claudeManager()],
+    ['Действие', 'Локальные модели (Ollama)', () => localModelsDialog()],
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
     ['Действие', 'Импорт из ~/.ssh/config', importSsh],
@@ -1240,6 +1241,67 @@ function grantDialog(prefillPattern) {
   });
 }
 
+/* ---------- local models (Ollama) ---------- */
+const lcfg = () => (state.ui.local = state.ui.local || { baseUrl: LM.DEFAULT_URL, light: '', heavy: '', minFreeMB: 6000 });
+async function ollamaTags() {
+  const url = lcfg().baseUrl.replace(/\/+$/, '') + '/api/tags';
+  try { const r = await fetch(url); if (r.ok) return LM.parseTags(await r.json()); } catch (e) { /* fall through to curl */ }
+  const r = await runCmd('curl', ['-sS', '-m', '5', url]); const j = tryJson(r.out);
+  return j ? LM.parseTags(j) : null;
+}
+async function gpuInfo() { const r = await runCmd('nvidia-smi', ['--query-gpu=name,memory.total,memory.used', '--format=csv,noheader,nounits']); return LM.parseNvidiaSmi(r.out); }
+async function writeLocalConfig() {
+  await desktop.fs.mkdir('~/.ops-deck/local', { recursive: true });
+  const c = lcfg(); await desktop.fs.writeFile('~/.ops-deck/local/config.json', JSON.stringify({ baseUrl: c.baseUrl, light: c.light, heavy: c.heavy, minFreeMB: c.minFreeMB }, null, 1), 'utf8');
+}
+async function installLocalMcp() {
+  if (!(await confirmBox('Подключить локальные модели к Claude?', ['Будет записан ~/.ops-deck/local/mcp.js и выполнено: claude mcp add --scope user ops-deck-local -- node …', 'Claude получит инструмент local_llm: отдать Ollama дешёвую задачу (резюме, классификация). Выполняется только на вашем компьютере. При занятой видеокарте «тяжёлые» задачи отклоняются.'], 'Подключить'))) return;
+  await writeLocalConfig();
+  await desktop.fs.writeFile('~/.ops-deck/local/mcp.js', window.OpsCore.llmMcpSource, 'utf8');
+  const mcpPath = await opsPath('local/mcp.js');
+  const r = await runCmd(isWin ? 'cmd.exe' : 'sh', isWin ? ['/c', 'claude', 'mcp', 'add', '--scope', 'user', 'ops-deck-local', '--', 'node', mcpPath] : ['-c', 'claude mcp add --scope user ops-deck-local -- node "' + mcpPath + '"']);
+  note('Локальные модели подключены. ' + (firstLine(r.out) || firstLine(r.err) || 'Перезапустите claude.'), 12000);
+}
+async function localModelsDialog() {
+  return modal((box, close) => {
+    const draw = async () => {
+      box.textContent = '';
+      box.appendChild(el('div', '', 'Локальные модели (Ollama)')).style.fontWeight = '600';
+      const st = el('div'); st.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5'; st.textContent = 'Проверяю Ollama и видеокарту…'; box.appendChild(st);
+      const [models, gpus] = await Promise.all([ollamaTags(), gpuInfo()]);
+      st.textContent = (models ? 'Ollama отвечает: моделей ' + models.length : 'Ollama не отвечает на ' + lcfg().baseUrl + '. Установите (ollama.com) и запустите.') + ' · ' + (gpus.length ? gpus.map((g) => g.name + ': свободно ' + g.freeMB + ' из ' + g.totalMB + ' МБ').join('; ') : 'NVIDIA GPU не найден');
+      if (models) for (const m of models) {
+        const v = LM.gpuVerdict(m, gpus);
+        const r = el('div', 'row host'); r.append(el('span', 'name', m.name), el('span', 'tag', m.gb + ' ГБ' + (m.params ? ' · ' + m.params : '')), el('span', 'tag', v.fits ? 'GPU ✓' : v.mode === 'cpu' && !gpus.length ? 'CPU' : 'GPU занята'));
+        r.title = v.text;
+        const pv = el('button', 'btn', 'Как провайдер'); pv.onclick = async () => {
+          if (!(await confirmBox('Добавить «Ollama · ' + m.name + '» как провайдер?', ['Адрес: ' + lcfg().baseUrl + ' (Anthropic-совместимый API Ollama)', 'Токен-заглушка «ollama» сохранится зашифрованно. Нужна версия Ollama с поддержкой Anthropic API.'], 'Добавить'))) return;
+          const p = PV.normalize({ ...LM.providerFromOllama(m.name, lcfg().baseUrl) }); let id = p.id, n = 1; while (providers()[id]) id = p.id + '-' + (++n); p.id = id;
+          await saveToken(id, 'ollama'); providers()[id] = p; save(); note('Провайдер добавлен. Проверить: окно «Провайдеры».');
+        };
+        r.appendChild(pv); box.appendChild(r);
+      }
+      const c = lcfg();
+      const g = el('div'); g.style.cssText = 'display:grid;grid-template-columns:1fr 1fr 110px;gap:8px';
+      const opts = (sel, cur) => { sel.appendChild(el('option', '', '— не выбрана —')).value = ''; for (const m of models || []) { const o = el('option', '', m.name); o.value = m.name; sel.appendChild(o); } sel.value = cur || ''; };
+      const lg = labeled(g, 'Лёгкая модель (резюме, классификация)', el('select')); opts(lg, c.light);
+      const hv = labeled(g, 'Тяжёлая модель', el('select')); opts(hv, c.heavy);
+      const mf = labeled(g, 'Мин. свободно VRAM, МБ', el('input')); mf.value = c.minFreeMB;
+      box.appendChild(el('div', '', 'Маршрутизация для Claude: инструмент local_llm берёт лёгкую или тяжёлую модель; тяжёлые задачи отклоняются, если свободно меньше указанного (например, идёт игра).')).style.cssText = 'font-size:12px;color:var(--muted)';
+      box.appendChild(g);
+      const row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:4px';
+      const auto = el('button', 'btn', 'Подобрать по свободной VRAM'); auto.onclick = () => { if (!models) return; lg.value = LM.pickModel(models, gpus, 'light') || ''; hv.value = LM.pickModel(models, gpus, 'heavy') || ''; };
+      const sv = el('button', 'btn primary', 'Сохранить маршрутизацию'); sv.onclick = async () => { c.light = lg.value; c.heavy = hv.value; c.minFreeMB = +mf.value || 0; save(); await writeLocalConfig(); note('Сохранено.'); };
+      const mc = el('button', 'btn', 'Подключить к Claude (MCP)'); mc.onclick = installLocalMcp;
+      const pull = el('button', 'btn', 'Скачать модель…'); pull.onclick = async () => { const nm = await dialog({ title: 'Скачать модель', text: 'Название из ollama.com/library, например qwen3:8b. Команда запустится во вкладке терминала.', value: '', ok: 'Скачать' }); if (nm && /^[\w.:\/-]+$/.test(nm.trim())) { close(); addTab('ollama pull', 'shell', shellCandidates(), undefined, () => 'ollama pull ' + nm.trim()); } else if (nm) note('Недопустимое имя модели.'); };
+      const rf = el('button', 'btn', 'Обновить'); rf.onclick = draw;
+      const x = el('button', 'btn', 'Закрыть'); x.onclick = () => close();
+      row.append(auto, sv, mc, pull, rf, x); box.appendChild(row);
+    };
+    draw();
+  }, 720);
+}
+
 /* ---------- settings, first-run wizard, update check ---------- */
 const cfg = () => (state.ui.settings = state.ui.settings || { updateCheck: true });
 async function checkUpdates(manual) {
@@ -1280,7 +1342,7 @@ async function settingsDialog() {
     const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; row.appendChild(b); return b; };
     mk('Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); });
     mk('Разрешения (full-access)', () => permissionsPanel(false));
-    mk('Провайдеры', providersDialog); mk('Менеджер Claude', () => claudeManager());
+    mk('Провайдеры', providersDialog); mk('Менеджер Claude', () => claudeManager()); mk('Локальные модели', localModelsDialog);
     mk('Мастер первого запуска', async () => { close(); await wizard(); });
     box.appendChild(row);
     const c = el('button', 'btn', 'Закрыть'); c.style.alignSelf = 'flex-end'; c.onclick = () => close(); box.appendChild(c);
@@ -1391,6 +1453,7 @@ async function main() {
   $('b-nau').onclick = () => openClaude(providerCmd('nauclaude'), 'nauclaude');
   $('b-prov').onclick = providersDialog;
   $('b-mgr').onclick = () => claudeManager();
+  $('b-loc').onclick = localModelsDialog;
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
   $('b-set').onclick = settingsDialog;
