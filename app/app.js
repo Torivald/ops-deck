@@ -236,7 +236,7 @@ function addTab(title, kind, file, args, cwd) {
   const p = desktop.pty.spawn(file, args, { cols: term.cols || 100, rows: term.rows || 30, cwd });
   tab.pty = p;
   p.onData((d) => term.write(d));
-  p.onExit(() => { tab.alive = false; term.write('\r\n\x1b[90m[процесс завершён]\x1b[0m\r\n'); renderTabs(); });
+  p.onExit((e) => { tab.alive = false; term.write('\r\n\x1b[90m[процесс завершён' + (e && e.exitCode !== undefined ? ', код ' + e.exitCode : '') + ']\x1b[0m\r\n'); renderTabs(); });
   p.onError((e) => { term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); note('Не удалось запустить: ' + e.message); });
   term.onData((d) => { if (tab.alive) p.write(d).catch(() => {}); });
   term.onResize(({ cols, rows }) => { if (tab.alive) p.resize(cols, rows).catch(() => {}); });
@@ -273,8 +273,7 @@ async function openClaude(command, label) {
   state.ui.lastCwd = cwd; save();
   const dir = cwd.trim() || undefined;
   const name = (dir || '~').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '~';
-  if (isWin) addTab(label + ' · ' + name, 'claude', 'cmd.exe', ['/c', command], dir);
-  else addTab(label + ' · ' + name, 'claude', command, [], dir);
+  runClaude(command, [], dir, label + ' · ' + name);
 }
 function openShell() { addTab('терминал', 'shell'); }
 
@@ -390,9 +389,12 @@ function renderSessions() {
   if (!list.length && !projs.length) box.appendChild(el('div', '', 'Ничего нет. Создайте проект или запустите claude.')).style.cssText = 'color:var(--muted);padding:12px';
 }
 
+function q(x) { return /[\s"&|<>^]/.test(x) ? '"' + x.replace(/"/g, '\\"') + '"' : x; }
+// Run claude inside an interactive shell: if it exits or fails, the tab stays and shows why.
 function runClaude(command, args, dir, title) {
-  if (isWin) addTab(title, 'claude', 'cmd.exe', ['/c', command, ...args], dir || undefined);
-  else addTab(title, 'claude', command, args, dir || undefined);
+  const tab = addTab(title, 'claude', isWin ? 'cmd.exe' : 'bash', isWin ? [] : ['-i'], dir || undefined);
+  const line = [command, ...args].map(q).join(' ');
+  setTimeout(() => { if (tab.alive) tab.pty.write(line + '\r').catch(() => {}); }, 500);
 }
 function providerCmd(p) { return p === 'nauclaude' ? 'nauclaude' : 'claude'; }
 function launchProject(p, resumeId) { runClaude(providerCmd(p.provider), S.claudeArgs(p, resumeId), p.dir, p.provider + ' · ' + p.name); }
