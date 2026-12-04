@@ -27,6 +27,7 @@ function matchesHostLine(host, patterns) {
 function parseConfig(text, file = '') {
   const entries = [];
   const includes = [];
+  const matches = [];
   let hasMatch = false;
   let cur = null;
   text.split(/\r?\n/).forEach((raw, i) => {
@@ -41,6 +42,7 @@ function parseConfig(text, file = '') {
       entries.push(cur);
     } else if (key === 'match') {
       hasMatch = true;
+      matches.push({ text: value, file, line: i + 1 });
       cur = null;
     } else if (cur && key !== 'include') {
       if (!(key in cur.options)) cur.options[key] = value;
@@ -49,7 +51,7 @@ function parseConfig(text, file = '') {
       includes.push(...value.split(/\s+/));
     }
   });
-  return { entries, includes, hasMatch };
+  return { entries, includes, hasMatch, matches };
 }
 
 /**
@@ -88,4 +90,98 @@ function render(hosts, header = '# Managed by Ops Deck. Do not edit by hand; use
   return out.join('\n');
 }
 
-module.exports = { globToRegExp, matchesHostLine, parseConfig, planHosts, render };
+// ---- masks, knock ----
+/** Is port knocking already configured for this alias (a Host block option or a Match exec line)? */
+function knockPresent(alias, entries, matches = []) {
+  for (const e of entries) {
+    if (!matchesHostLine(alias, e.patterns)) continue;
+    const o = e.options || {};
+    if (/knock/i.test((o.proxycommand || '') + ' ' + (o.localcommand || ''))) return true;
+  }
+  for (const m of matches) {
+    if (!/knock/i.test(m.text)) continue;
+    const h = /(?:^|\s)host\s+("?)([^"\s]+)\1/i.exec(m.text);
+    if (!h) return true; // Match without a host criterion applies to everything
+    if (matchesHostLine(alias, h[2].split(','))) return true;
+  }
+  return false;
+}
+
+/** Suggest `*.suffix` masks for aliases sharing a domain suffix (at least `min` hosts). */
+function suggestMasks(aliases, min = 3) {
+  const count = {};
+  for (const a of aliases) {
+    const parts = a.split('.');
+    for (let i = 1; i < parts.length - 1 + (parts.length > 2 ? 0 : 0); i++) {
+      const suffix = parts.slice(i).join('.');
+      if (suffix.includes('.')) count[suffix] = (count[suffix] || 0) + 1;
+    }
+  }
+  const all = Object.entries(count).filter(([, n]) => n >= min).map(([s, n]) => ({ mask: '*.' + s, count: n }));
+  // narrowest first; a broader mask is kept only if it covers hosts the narrower kept masks do not
+  all.sort((a, b) => b.mask.length - a.mask.length);
+  const kept = [];
+  for (const m of all) {
+    const inside = kept.filter((k) => k.mask.endsWith(m.mask.slice(1))).reduce((s, k) => s + k.count, 0);
+    if (m.count > inside) kept.push({ ...m, count: m.count - inside });
+  }
+  return kept.sort((a, b) => a.mask.localeCompare(b.mask));
+}
+
+/** Text <-> rules. One rule per line: `*.uni.vm | User=ops | ProxyJump=pam | knock=knock {host} 7000 8000` */
+function parseRulesText(text) {
+  const rules = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line.startsWith('#')) continue;
+    const [mask, ...rest] = line.split('|').map((s) => s.trim());
+    if (!mask) continue;
+    const rule = { mask, options: {}, knock: '' };
+    for (const part of rest) {
+      const i = part.indexOf('='); if (i < 1) continue;
+      const k = part.slice(0, i).trim(); const v = part.slice(i + 1).trim();
+      if (k.toLowerCase() === 'knock') rule.knock = v; else rule.options[k] = v;
+    }
+    rules.push(rule);
+  }
+  return rules;
+}
+function rulesToText(rules) {
+  return (rules || []).map((r) => [r.mask, ...Object.entries(r.options || {}).map(([k, v]) => k + '=' + v), ...(r.knock ? ['knock=' + r.knock] : [])].join(' | ')).join('\n');
+}
+
+/**
+ * Managed config: mask blocks first (with knock via `Match host MASK exec`, only when the existing config has none),
+ * then single hosts that no existing pattern and no mask covers.
+ */
+function renderManaged({ rules = [], hosts = [], existing = [], matches = [] }) {
+  const out = ['# Managed by Ops Deck. Do not edit by hand; use "Update from ansible" in the app.', ''];
+  const knockAdded = []; const knockExisting = [];
+  for (const r of rules) {
+    if (r.knock) {
+      const rep = r.mask.replace(/[*?]/g, 'x');
+      if (knockPresent(rep, existing, matches)) knockExisting.push(r.mask);
+      else {
+        const cmd = r.knock.replace(/\{host\}/g, '%h').replace(/"/g, '\\"');
+        out.push(`Match host ${r.mask} exec "${cmd}"`, '');
+        knockAdded.push(r.mask);
+      }
+    }
+    out.push(`Host ${r.mask}`);
+    for (const [k, v] of Object.entries(r.options || {})) out.push(`    ${k} ${v}`);
+    out.push('');
+  }
+  const virtual = rules.map((r) => ({ patterns: [r.mask], file: '(rules)', line: 0, text: 'Host ' + r.mask }));
+  const plan = planHosts(hosts, [...existing, ...virtual]);
+  for (const h of plan.toAdd) {
+    out.push(`Host ${h.alias}`);
+    if (h.hostName) out.push(`    HostName ${h.hostName}`);
+    if (h.user) out.push(`    User ${h.user}`);
+    if (h.port && Number(h.port) !== 22) out.push(`    Port ${h.port}`);
+    if (h.proxyJump) out.push(`    ProxyJump ${h.proxyJump}`);
+    out.push('');
+  }
+  return { text: out.join('\n'), toAdd: plan.toAdd, skipped: plan.skipped, knockAdded, knockExisting };
+}
+
+module.exports = { globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };

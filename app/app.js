@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -185,6 +185,8 @@ function emptyMenu() {
     { type: 'separator' },
     { label: 'Импорт из ~/.ssh/config', click: importSsh },
     { label: 'Обновить из ansible…', click: updateFromAnsible },
+    { label: 'SSH-правила (маски, knock)…', click: sshRules },
+    { label: 'Импорт из SecureCRT…', click: importSecureCrt },
   ]).catch(() => {});
 }
 function hostMenu(r) {
@@ -239,7 +241,25 @@ async function copyText(text) {
   const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(t); t.select();
   let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; } t.remove(); return ok;
 }
+// Clipboard image (screenshot) -> file -> its path typed into the terminal. Returns true if an image was found.
+async function pasteScreenshot(tab) {
+  tab = tab || activeTab;
+  if (!tab || !tab.alive) { note('Откройте терминал, куда вставить скриншот.'); return false; }
+  try {
+    const items = await navigator.clipboard.read();
+    for (const it of items) {
+      const type = it.types.find((t) => t.startsWith('image/'));
+      if (!type) continue;
+      const blob = await it.getType(type);
+      const ext = type.split('/')[1].replace('jpeg', 'jpg') || 'png';
+      const f = new File([blob], 'screenshot-' + new Date().toISOString().replace(/[:.]/g, '-') + '.' + ext, { type });
+      await attachFiles([f], tab); return true;
+    }
+  } catch (e) { permHint(e); }
+  return false;
+}
 async function pasteInto(tab) {
+  if (await pasteScreenshot(tab)) return;
   try { const t = await navigator.clipboard.readText(); if (t && tab.alive) tab.term.paste(t); } catch (e) { note('Вставка из буфера недоступна: нажмите Ctrl+V в терминале.'); }
 }
 let homeDir = null;
@@ -292,6 +312,7 @@ function addTab(title, kind, candidates, cwd, lineFor) {
     const k = ev.key.toLowerCase();
     if ((k === 'c' && (term.hasSelection() || ev.shiftKey))) { copyText(term.getSelection()); return false; }
     if (k === 'v' && ev.shiftKey) { pasteInto(tab); return false; }
+    if (k === 'v' && !ev.shiftKey) { pasteScreenshot(tab).then((ok) => { if (!ok) pasteInto(tab); }); return false; }
     return true;
   });
   host.addEventListener('mouseup', () => { if (term.hasSelection()) copyText(term.getSelection()); });
@@ -299,7 +320,8 @@ function addTab(title, kind, candidates, cwd, lineFor) {
     e.preventDefault();
     desktop.Menu.popup([
       { label: 'Копировать', enabled: term.hasSelection(), click: () => copyText(term.getSelection()) },
-      { label: 'Вставить', click: () => pasteInto(tab) },
+      { label: 'Вставить (текст или скриншот)', click: () => pasteInto(tab) },
+      { label: 'Вставить скриншот из буфера', click: () => pasteScreenshot(tab).then((ok) => { if (!ok) note('В буфере нет картинки.'); }) },
       { label: 'Прикрепить файл…', click: pickFiles },
       { label: 'Очистить экран', click: () => term.clear() },
     ]).catch(() => {});
@@ -382,6 +404,8 @@ function palette() {
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
     ['Действие', 'Импорт из ~/.ssh/config', importSsh],
+    ['Действие', 'SSH-правила (маски, knock)', sshRules],
+    ['Действие', 'Импорт из SecureCRT', importSecureCrt],
   ].filter((a) => !q || a[1].toLowerCase().includes(q));
   const hosts = Object.values(state.hosts).filter((h) => !q || (h.alias + ' ' + (h.hostName || '') + ' ' + h.tags.join(' ')).toLowerCase().includes(q)).slice(0, 30)
     .map((h) => ['Хост', h.alias + (h.tags.length ? '  · ' + h.tags.join(', ') : ''), () => openSsh(h.alias)]);
@@ -579,17 +603,16 @@ async function readInventory(path, errors, name) {
   errors.push(name + ': ' + why.join('; '));
   return null;
 }
-async function readExistingEntries() {
-  const entries = [];
-  const main = await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => '');
-  entries.push(...SSH.parseConfig(main, 'config').entries);
+async function readExisting() {
+  const entries = []; const matches = [];
+  const add = (t, f) => { const p = SSH.parseConfig(t, f); entries.push(...p.entries); matches.push(...p.matches); };
+  add(await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => ''), 'config');
   const list = await desktop.fs.readdir('~/.ssh/config.d').catch(() => []);
   for (const f of list) {
     if (!f.isFile || f.name === 'cmss-managed') continue; // managed file is ours: never counts as coverage
-    const t = await desktop.fs.readFile('~/.ssh/config.d/' + f.name, 'utf8').catch(() => '');
-    entries.push(...SSH.parseConfig(t, f.name).entries);
+    add(await desktop.fs.readFile('~/.ssh/config.d/' + f.name, 'utf8').catch(() => ''), f.name);
   }
-  return entries;
+  return { entries, matches };
 }
 const SKIP_COPY = /(^|[\\/])(\.git|node_modules|\.idea|\.vscode)([\\/]|$)/;
 // Folder picker: a browser folder input. If the page gets no real path from it, the picked tree is copied into ~/.ops-deck/inventories.
@@ -683,24 +706,86 @@ async function updateFromAnsible() {
   if (!lists.length) return note('Не получилось прочитать инвентари. ' + errors.join('; '), 12000);
   const { hosts, conflicts } = INV.merge(lists);
   const placed = INV.placeIntoTree(T, state, hosts);
-  // ssh config: only hosts not already covered by existing patterns
-  const plan = SSH.planHosts(hosts, await readExistingEntries());
-  const ok = await dialog({ title: 'Обновить ~/.ssh/config.d/cmss-managed?', text: `Добавится хостов: ${plan.toAdd.length}. Уже покрыто масками/дублями: ${plan.skipped.length}. Файл целиком принадлежит приложению.`, ok: 'Записать' });
-  if (ok) {
-    await desktop.fs.mkdir('~/.ssh/config.d', { recursive: true });
-    await desktop.fs.writeFile(MANAGED, SSH.render(plan.toAdd), 'utf8');
-    const main = await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => '');
-    if (!/^\s*Include\s+.*config\.d\/\*/mi.test(main) && !/cmss-managed/.test(main)) {
-      if (await dialog({ title: 'Добавить Include в ~/.ssh/config?', text: 'Строка «Include ~/.ssh/config.d/cmss-managed» будет добавлена в начало файла (копия — config.bak-opsdeck).', ok: 'Добавить' })) {
-        await desktop.fs.writeFile('~/.ssh/config.bak-opsdeck', main, 'utf8');
-        await desktop.fs.writeFile('~/.ssh/config', 'Include ~/.ssh/config.d/cmss-managed\n\n' + main, 'utf8');
-      }
-    }
-  }
+  await writeManagedConfig(hosts);
   save(); render();
   note(`Хостов добавлено в дерево: ${placed.added}; конфликтов источников: ${conflicts.length}${errors.length ? '; ошибки: ' + errors.join('; ') : ''}`, 12000);
 }
 
+
+async function writeManagedConfig(hosts) {
+  const ex = await readExisting();
+  const rules = SSH.parseRulesText(state.ui.sshRulesText || '');
+  const r = SSH.renderManaged({ rules, hosts, existing: ex.entries, matches: ex.matches });
+  const text = `Масок из правил: ${rules.length}. Knock добавится для: ${r.knockAdded.join(', ') || '—'}; уже настроен в вашем конфиге для: ${r.knockExisting.join(', ') || '—'}. Одиночных хостов: ${r.toAdd.length}; уже покрыто масками или дублями: ${r.skipped.length}. Файл целиком принадлежит приложению.`;
+  if (!(await dialog({ title: 'Обновить ~/.ssh/config.d/cmss-managed?', text, ok: 'Записать' }))) return;
+  await desktop.fs.mkdir('~/.ssh/config.d', { recursive: true });
+  await desktop.fs.writeFile(MANAGED, r.text, 'utf8');
+  const main = await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => '');
+  if (!/^\s*Include\s+.*config\.d\/\*/mi.test(main) && !/cmss-managed/.test(main)) {
+    if (await dialog({ title: 'Добавить Include в ~/.ssh/config?', text: 'Строка «Include ~/.ssh/config.d/cmss-managed» будет добавлена в начало файла (копия — config.bak-opsdeck).', ok: 'Добавить' })) {
+      await desktop.fs.writeFile('~/.ssh/config.bak-opsdeck', main, 'utf8');
+      await desktop.fs.writeFile('~/.ssh/config', 'Include ~/.ssh/config.d/cmss-managed\n\n' + main, 'utf8');
+    }
+  }
+  note('ssh-конфиг записан.');
+}
+function sshRulesDialog() {
+  return new Promise((resolve) => {
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:70px;z-index:80';
+    const box = el('div'); box.style.cssText = 'width:760px;max-width:94%;height:fit-content;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
+    box.appendChild(el('div', '', 'SSH-правила по маскам')).style.fontWeight = '600';
+    box.appendChild(el('div', '', 'Одна маска на строку: маска | Опция=значение | … | knock=команда. В команде {host} заменится на адрес хоста. Пример: *.uni.vm | User=ops | ProxyJump=pam | knock=knock {host} 7000 8000 9000. Knock добавляется только если в вашем конфиге его для этой маски ещё нет.')).style.cssText = 'color:var(--muted);line-height:1.5';
+    const ta = el('textarea'); ta.value = state.ui.sshRulesText || ''; ta.rows = 10; ta.spellcheck = false; ta.setAttribute('aria-label', 'SSH-правила');
+    ta.style.cssText = 'background:#0b0d11;border:1px solid var(--line2);border-radius:8px;color:var(--text);padding:10px;font:12px "JetBrains Mono",monospace;resize:vertical';
+    box.appendChild(ta);
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between';
+    const sug = el('button', 'btn', 'Предложить маски из хостов');
+    sug.onclick = () => {
+      const have = new Set(SSH.parseRulesText(ta.value).map((r) => r.mask));
+      const add = SSH.suggestMasks(Object.keys(state.hosts)).filter((m) => !have.has(m.mask)).map((m) => m.mask);
+      ta.value = (ta.value.trim() ? ta.value.trim() + '\n' : '') + add.join('\n'); note(add.length ? 'Добавлено масок: ' + add.length + '. Допишите опции и knock.' : 'Новых масок не нашлось.');
+    };
+    const right = el('div'); right.style.cssText = 'display:flex;gap:8px';
+    const no = el('button', 'btn', 'Отмена'); const save1 = el('button', 'btn', 'Сохранить'); const wr = el('button', 'btn primary', 'Сохранить и записать конфиг');
+    right.append(no, save1, wr); row.append(sug, right); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
+    const done = (v) => { wrap.remove(); resolve(v); };
+    no.onclick = () => done(null);
+    save1.onclick = () => { state.ui.sshRulesText = ta.value; save(); done('saved'); };
+    wr.onclick = () => { state.ui.sshRulesText = ta.value; save(); done('write'); };
+    wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') done(null); });
+    ta.focus();
+  });
+}
+async function sshRules() {
+  const r = await sshRulesDialog();
+  if (r === 'write') await writeManagedConfig(Object.entries(state.hosts).map(([alias, h]) => ({ alias, hostName: h.hostName, user: h.user, port: h.port, proxyJump: h.proxyJump })));
+}
+
+/* ---------- SecureCRT import ---------- */
+async function importSecureCrt() {
+  const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
+  const guess = isWin ? home + '\\AppData\\Roaming\\VanDyke\\Config\\Sessions' : home + '/.vandyke/SecureCRT/Config/Sessions';
+  const dir = await dialog({ title: 'Папка сессий SecureCRT', text: 'Обычно Config\\Sessions внутри папки данных SecureCRT. Пароли не читаются.', value: state.ui.crtDir || guess, ok: 'Дальше' });
+  if (!dir) return;
+  const rulesText = await dialog({ title: 'Правила импорта (JSON)', text: 'drop — маски адресов/имён, которые не брать; forceSource — [{match, source}] куда относить; proxyJump — {inventory: jump-хост}. Пустые массивы допустимы.', value: JSON.stringify(state.ui.rules || { drop: [], forceSource: [] }), ok: 'Импортировать' });
+  if (rulesText === null) return;
+  let rules; try { rules = JSON.parse(rulesText); } catch (e) { return note('Правила: неверный JSON — ' + e.message, 10000); }
+  state.ui.crtDir = dir; state.ui.rules = rules; save();
+  const list = await desktop.fs.readdir(dir).catch(() => null);
+  if (!list) return note('Не удалось прочитать папку: ' + dir, 10000);
+  const sessions = [];
+  for (const f of list) {
+    if (!f.isFile || !CRT.isSessionFile(f.name)) continue;
+    const s = CRT.parseSession(await desktop.fs.readFile(dir.replace(/[\\/]+$/, '') + (dir.includes('\\') && !dir.includes('/') ? '\\' : '/') + f.name, 'utf8').catch(() => ''), f.name);
+    if (s) sessions.push(s);
+  }
+  const { matched, fresh } = CRT.matchExisting(sessions, state.hosts);
+  for (const m of matched) { const h = state.hosts[m.alias]; if (h && !h.crt) h.crt = m.session.name; }
+  const hosts = INV.applyRules(fresh, 'Неразобранные', rules);
+  const placed = INV.placeIntoTree(T, state, hosts);
+  save(); render();
+  note(`SecureCRT: сессий ${sessions.length}; уже были в inventory ${matched.length}; добавлено новых ${placed.added} (в «Неразобранные» и по правилам); отброшено правилами ${fresh.length - hosts.length}.`, 15000);
+}
 
 /* ---------- settings / permissions ---------- */
 function apiSurface(obj, prefix = 'desktop', depth = 0, out = []) {
@@ -774,12 +859,15 @@ async function main() {
   $('b-new').onclick = () => newFolder(null);
   $('b-imp').onclick = importSsh;
   $('b-ans').onclick = updateFromAnsible;
+  $('b-rules').onclick = sshRules;
+  $('b-crt').onclick = importSecureCrt;
   $('b-claude').onclick = () => openClaude('claude', 'claude');
   $('b-nau').onclick = () => openClaude(providerCmd('nauclaude'), 'nauclaude');
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
   $('b-set').onclick = () => permissionsPanel(false);
   $('b-file').onclick = pickFiles;
+  $('b-shot').onclick = () => pasteScreenshot().then((ok) => { if (!ok) note('В буфере нет картинки: сделайте скриншот (Win+Shift+S) и нажмите снова.'); });
   $('note').onclick = async () => { if (window.getSelection().toString()) return; if (await copyText($('note').textContent)) $('note').style.borderColor = '#4cc9b0'; };
   $('terms').addEventListener('dragover', (e) => { e.preventDefault(); });
   $('terms').addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer.files.length) attachFiles([...e.dataTransfer.files]); });

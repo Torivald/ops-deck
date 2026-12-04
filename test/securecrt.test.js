@@ -1,0 +1,20 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const C = require('../src/core/securecrt');
+
+const ini = 'S:"Protocol Name"=SSH2\r\nS:"Hostname"=pam.example.ru\r\nD:"[SSH2] Port"=000008ae\r\n';
+test('parseSession reads host, hex port, sanitizes alias', () => {
+  const s = C.parseSession(ini, 'AIS-APP PAM.ini');
+  assert.equal(s.alias, 'AIS-APP-PAM'); assert.equal(s.hostName, 'pam.example.ru'); assert.equal(s.port, 2222);
+});
+test('non-ssh and empty host are ignored; service files skipped', () => {
+  assert.equal(C.parseSession('S:"Protocol Name"=Telnet\nS:"Hostname"=x', 'a.ini'), null);
+  assert.equal(C.parseSession('S:"Protocol Name"=SSH2', 'a.ini'), null);
+  assert.equal(C.isSessionFile('__FolderData__.ini'), false); assert.equal(C.isSessionFile('Default.ini'), false); assert.equal(C.isSessionFile('x.ini'), true);
+});
+test('matchExisting by alias or address', () => {
+  const ex = { 'a.uni.vm': { hostName: '10.0.0.1' } };
+  const r = C.matchExisting([{ alias: 'A.UNI.VM', hostName: 'q' }, { alias: 'srv', hostName: '10.0.0.1' }, { alias: 'new', hostName: '9.9.9.9' }], ex);
+  assert.equal(r.matched.length, 2); assert.equal(r.fresh[0].alias, 'new');
+});
