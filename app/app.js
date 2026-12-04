@@ -358,7 +358,8 @@ function renderTabs() {
   }
   $('st1').textContent = activeTab ? activeTab.title : 'Нет открытых вкладок';
 }
-function openSsh(alias) { addTab('ssh · ' + alias, 'ssh', [{ file: 'ssh', args: [alias] }]); }
+// ssh runs inside a shell: connection errors and password prompts stay visible, the tab survives a disconnect.
+function openSsh(alias) { addTab('ssh · ' + alias, 'ssh', shellCandidates(), undefined, () => 'ssh ' + q(alias)); }
 async function openClaude(command, label) {
   const cwd = await dialog({ title: label + ': папка проекта', text: 'Рабочая папка для claude. Пусто — домашняя.', value: state.ui.lastCwd || '', ok: 'Запустить' });
   if (cwd === null) return;
