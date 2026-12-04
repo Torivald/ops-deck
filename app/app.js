@@ -231,6 +231,47 @@ async function importSsh() {
   } catch (e) { note('Импорт не удался: ' + e.message); }
 }
 
+
+/* ---------- clipboard and file attachments ---------- */
+async function copyText(text) {
+  if (!text) return false;
+  try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall back */ }
+  const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(t); t.select();
+  let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; } t.remove(); return ok;
+}
+async function pasteInto(tab) {
+  try { const t = await navigator.clipboard.readText(); if (t && tab.alive) tab.term.paste(t); } catch (e) { note('Вставка из буфера недоступна: нажмите Ctrl+V в терминале.'); }
+}
+let homeDir = null;
+async function resolveHome() {
+  if (homeDir !== null) return homeDir;
+  try { homeDir = (await desktop.os.homedir()) || ''; } catch (e) { homeDir = ''; }
+  return homeDir;
+}
+// Saves a dropped/pasted/picked file next to the app data (if the browser gives no real path) and returns a path to type.
+async function materialize(file) {
+  if (file.path) return file.path;
+  const safe = file.name.replace(/[^\p{L}\p{N}._ -]/gu, '_') || 'file';
+  const rel = '~/.ops-deck/drops/' + Date.now() + '-' + safe;
+  await desktop.fs.mkdir('~/.ops-deck/drops', { recursive: true });
+  await desktop.fs.writeFile(rel, new Uint8Array(await file.arrayBuffer()));
+  const home = await resolveHome();
+  if (!home) return rel;
+  const full = home.replace(/[\\/]+$/, '') + '/' + rel.slice(2);
+  return isWin ? full.replace(/\//g, '\\') : full;
+}
+async function attachFiles(files, tab) {
+  tab = tab || activeTab;
+  if (!tab || !tab.alive) return note('Откройте терминал, куда вставить путь к файлу.');
+  const paths = [];
+  for (const f of files) { try { paths.push(await materialize(f)); } catch (e) { permHint(e) || note('Не удалось сохранить файл ' + f.name + ': ' + e.message); } }
+  if (paths.length) { tab.term.paste(paths.map((p) => (/\s/.test(p) ? '"' + p + '"' : p)).join(' ') + ' '); tab.term.focus(); note('Вставлено путей: ' + paths.length + '. Claude прочитает файл по этому пути.'); }
+}
+function pickFiles() {
+  const i = document.createElement('input'); i.type = 'file'; i.multiple = true;
+  i.onchange = () => attachFiles([...i.files]); i.click();
+}
+
 /* ---------- terminals ---------- */
 const isAbs = (p) => /^([A-Za-z]:|[\\/]|~)/.test(p || '');
 function shellCandidates() {
@@ -246,6 +287,24 @@ function addTab(title, kind, candidates, cwd, lineFor) {
   const tab = { id: Math.random().toString(36).slice(2), title, kind, host, term, fit, pty: null, alive: true, got: false };
   tabs.push(tab); activate(tab);
   try { fit.fit(); } catch (e) { /* ignore */ }
+  term.attachCustomKeyEventHandler((ev) => {
+    if (ev.type !== 'keydown' || !ev.ctrlKey) return true;
+    const k = ev.key.toLowerCase();
+    if ((k === 'c' && (term.hasSelection() || ev.shiftKey))) { copyText(term.getSelection()); return false; }
+    if (k === 'v' && ev.shiftKey) { pasteInto(tab); return false; }
+    return true;
+  });
+  host.addEventListener('mouseup', () => { if (term.hasSelection()) copyText(term.getSelection()); });
+  host.addEventListener('contextmenu', (e) => {
+    e.preventDefault();
+    desktop.Menu.popup([
+      { label: 'Копировать', enabled: term.hasSelection(), click: () => copyText(term.getSelection()) },
+      { label: 'Вставить', click: () => pasteInto(tab) },
+      { label: 'Прикрепить файл…', click: pickFiles },
+      { label: 'Очистить экран', click: () => term.clear() },
+    ]).catch(() => {});
+  });
+  host.addEventListener('paste', (e) => { const fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); e.stopPropagation(); attachFiles([...fs], tab); } }, true);
   // Absolute cwd goes to the pty; a relative one is applied by `cd` in the shell (shells start in the home folder).
   const realCwd = cwd && isAbs(cwd) ? cwd : undefined;
   const attempts = candidates.map((c) => ({ ...c, cwd: realCwd, size: true }));
@@ -562,9 +621,9 @@ async function permissionsPanel(autoTry) {
   const pre = el('pre', 'mono', log.join('\n')); pre.style.cssText = 'background:#0b0d11;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px;white-space:pre-wrap;user-select:text;margin:0';
   box.appendChild(pre);
   const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
-  const again = el('button', 'btn primary', 'Запросить'); const close = el('button', 'btn', 'Закрыть');
+  const again = el('button', 'btn primary', 'Запросить'); const close = el('button', 'btn', 'Закрыть'); const cp = el('button', 'btn', 'Копировать'); cp.onclick = async () => note((await copyText(pre.textContent)) ? 'Скопировано.' : 'Не удалось скопировать: выделите текст мышью.');
   again.onclick = () => { wrap.remove(); permissionsPanel(true); }; close.onclick = () => wrap.remove();
-  row.append(close, again); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
+  row.append(cp, close, again); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
 }
 
 /* ---------- wiring ---------- */
@@ -593,6 +652,10 @@ async function main() {
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
   $('b-set').onclick = () => permissionsPanel(false);
+  $('b-file').onclick = pickFiles;
+  $('note').onclick = async () => { if (window.getSelection().toString()) return; if (await copyText($('note').textContent)) $('note').style.borderColor = '#4cc9b0'; };
+  $('terms').addEventListener('dragover', (e) => { e.preventDefault(); });
+  $('terms').addEventListener('drop', (e) => { e.preventDefault(); if (e.dataTransfer.files.length) attachFiles([...e.dataTransfer.files]); });
   $('m-hosts').onclick = () => setMode('hosts'); $('m-claude').onclick = () => setMode('claude');
   $('sq').oninput = (e) => { sessionQ = e.target.value; renderSessions(); };
   $('b-proj').onclick = () => addProjectFrom('');

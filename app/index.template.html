@@ -58,7 +58,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .res{display:flex;gap:10px;align-items:center;width:100%;text-align:left;border:0;background:none;border-radius:8px;padding:8px 10px}
 .res.on{background:#1f2b2a}
 .res .k{width:70px;font-size:11px;color:var(--muted)}
-#note{position:fixed;right:14px;bottom:40px;max-width:420px;background:#1e1a0c;border:1px solid #6b5a1f;border-radius:8px;padding:10px 12px;display:none;z-index:60;color:#f2c94c;line-height:1.5}
+#note{user-select:text;cursor:copy;position:fixed;right:14px;bottom:40px;max-width:420px;background:#1e1a0c;border:1px solid #6b5a1f;border-radius:8px;padding:10px 12px;display:none;z-index:60;color:#f2c94c;line-height:1.5}
 #note.on{display:block}
 #gate{display:none;position:fixed;inset:0;background:var(--bg);z-index:100;align-items:center;justify-content:center;flex-direction:column;gap:14px;text-align:center;padding:24px}
 .xterm{cursor:text;position:relative;user-select:none}
@@ -83,6 +83,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
   <button class="btn" id="b-nau">+ nauclaude</button>
   <button class="btn" id="b-shell">+ терминал</button>
   <span style="flex:1"></span>
+  <button class="btn" id="b-file" title="Прикрепить файл (или перетащите в терминал)">📎 Файл</button>
   <button class="btn" id="b-set">Настройки</button>
   <button class="btn" id="b-k">Поиск · Ctrl+K</button>
  </div>
