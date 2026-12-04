@@ -598,32 +598,33 @@ function apiSurface(obj, prefix = 'desktop', depth = 0, out = []) {
   }
   return out;
 }
-async function permissionsPanel(autoTry) {
+async function permCall(name, ...tries) {
+  const P = desktop.permissions; if (!P || typeof P[name] !== 'function') return name + ': нет в API';
+  for (const args of tries) { try { return name + '(' + args.map((x) => JSON.stringify(x)).join(',') + ') = ' + JSON.stringify(await P[name](...args)); } catch (e) { var last = name + ' ошибка: ' + e.message; } }
+  return last;
+}
+async function permissionsPanel(action) {
   const log = [];
-  const surface = apiSurface(desktop);
-  log.push('Доступные части API:\n' + (surface.join('\n') || '(пусто)'));
-  const probes = [];
-  const walk = (obj, path, depth) => { if (!obj || depth > 2) return; for (const k of Object.keys(obj)) { let v; try { v = obj[k]; } catch (e) { continue; } const p = path + '.' + k; if (typeof v === 'function' && /permission|grant|authori[sz]e|access/i.test(k)) probes.push([p, v, obj]); else if (v && typeof v === 'object') walk(v, p, depth + 1); } };
-  walk(desktop, 'desktop', 0);
-  if (autoTry) {
-    for (const [p, fn, owner] of probes) {
-      try { const r = await fn.call(owner); log.push('→ ' + p + '() = ' + JSON.stringify(r)); } catch (e) { log.push('→ ' + p + '() ошибка: ' + e.message); }
-    }
-    if (!probes.length) log.push('Метода запроса разрешений в API не нашлось.');
+  if (action === 'request') {
+    log.push(await permCall('request', ['full-access'], [['full-access']], [{ permission: 'full-access' }], []));
+  } else if (action === 'manage') {
+    log.push(await permCall('manage', [], ['full-access']));
   }
+  log.push('Состояние: ' + await permCall('state', [], ['full-access']));
   for (const [name, fn] of [['чтение ~/.ops-deck', () => desktop.fs.readdir('~/.ops-deck')], ['запись ~/.ops-deck/test', async () => { await desktop.fs.mkdir('~/.ops-deck', { recursive: true }); await desktop.fs.writeFile('~/.ops-deck/test.txt', 'ok', 'utf8'); return 'ok'; }]]) {
     try { await fn(); log.push('✓ ' + name); } catch (e) { log.push('✗ ' + name + ': ' + e.message); }
   }
   const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.7);display:flex;justify-content:center;padding-top:60px;z-index:90';
   const box = el('div'); box.style.cssText = 'width:720px;max-width:94%;height:fit-content;max-height:80vh;overflow:auto;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
   box.appendChild(el('div', '', 'Настройки · разрешения')).style.fontWeight = '600';
-  box.appendChild(el('div', '', 'Если вверху стоят ✗ с EPERM, разрешение «full-access» не выдано. Нажмите «Запросить» — приложение попробует вызвать все найденные методы запроса. Результат ниже можно скопировать и прислать.')).style.color = 'var(--muted)';
+  box.appendChild(el('div', '', 'Если стоят ✗ с EPERM, разрешение «full-access» не выдано. «Запросить» показывает системный запрос, «Управлять» открывает список разрешений приложения.')).style.color = 'var(--muted)';
   const pre = el('pre', 'mono', log.join('\n')); pre.style.cssText = 'background:#0b0d11;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px;white-space:pre-wrap;user-select:text;margin:0';
   box.appendChild(pre);
   const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
   const again = el('button', 'btn primary', 'Запросить'); const close = el('button', 'btn', 'Закрыть'); const cp = el('button', 'btn', 'Копировать'); cp.onclick = async () => note((await copyText(pre.textContent)) ? 'Скопировано.' : 'Не удалось скопировать: выделите текст мышью.');
-  again.onclick = () => { wrap.remove(); permissionsPanel(true); }; close.onclick = () => wrap.remove();
-  row.append(cp, close, again); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
+  again.onclick = () => { wrap.remove(); permissionsPanel('request'); }; close.onclick = () => wrap.remove();
+  const mg = el('button', 'btn', 'Управлять'); mg.onclick = () => { wrap.remove(); permissionsPanel('manage'); };
+  row.append(cp, close, mg, again); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
 }
 
 /* ---------- wiring ---------- */
