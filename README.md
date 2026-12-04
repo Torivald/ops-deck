@@ -19,6 +19,7 @@ Credentials and keys stay in your local environment.
 - Claude manager: search/install MCP, plugins and skills, edit CLAUDE.md
 - Worklog and handoff helpers
 - First-run wizard to choose modules; settings to toggle them later
+- Provider manager: add and switch Anthropic-compatible providers per project
 - Update check from GitHub releases (checksum verified)
 
 ## Disclaimer

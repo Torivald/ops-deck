@@ -15,6 +15,7 @@
 6. Workday: worklog drafts for Jira (write only after approval, local journal for rollback), handoff queue, usage dashboard.
 7. Settings and profiles: module toggles, export/import of a profile without secrets.
 8. Updates: check GitHub releases, show changes, install on click, verify checksum.
+9. Providers: built-in Anthropic subscription plus user-defined Anthropic-compatible endpoints (name, base URL, token, model mapping with context-size flags). Applied as per-tab environment variables only; tokens in the OS secret store; per-project default provider; connection test; "continue on another provider" button (handoff + new tab). Profiles export providers without tokens.
 
 ## Order
 1. Launchers, provider cleanup, hooks, secrets plan.
