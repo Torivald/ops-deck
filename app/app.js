@@ -15,7 +15,8 @@ let noteTimer = null;
 
 function permHint(e) {
   const m = String((e && e.message) || e || '');
-  if (/EPERM|not allowed|full-access/i.test(m)) { note('Нет разрешения «full-access» для этого приложения. Разрешите его в запросе Claude (появляется при первом запуске и после каждого обновления версии) и перезапустите приложение. Без него терминалы и файлы недоступны.', 20000); return true; }
+  if (/EPERM|not allowed|full-access/i.test(m)) { if (!window.__permShown) { window.__permShown = true; setTimeout(() => permissionsPanel(false), 300); }
+  note('Нет разрешения «full-access» для этого приложения. Разрешите его в запросе Claude (появляется при первом запуске и после каждого обновления версии) и перезапустите приложение. Без него терминалы и файлы недоступны.', 20000); return true; }
   return false;
 }
 function note(text, ms = 6000) {
@@ -527,6 +528,45 @@ async function updateFromAnsible() {
   note(`Хостов добавлено в дерево: ${placed.added}; конфликтов источников: ${conflicts.length}${errors.length ? '; ошибки: ' + errors.join('; ') : ''}`, 12000);
 }
 
+
+/* ---------- settings / permissions ---------- */
+function apiSurface(obj, prefix = 'desktop', depth = 0, out = []) {
+  if (!obj || depth > 2) return out;
+  for (const k of Object.keys(obj)) {
+    let v; try { v = obj[k]; } catch (e) { continue; }
+    out.push(prefix + '.' + k + (typeof v === 'function' ? '()' : ''));
+    if (v && typeof v === 'object') apiSurface(v, prefix + '.' + k, depth + 1, out);
+  }
+  return out;
+}
+async function permissionsPanel(autoTry) {
+  const log = [];
+  const surface = apiSurface(desktop);
+  log.push('Доступные части API:\n' + (surface.join('\n') || '(пусто)'));
+  const probes = [];
+  const walk = (obj, path, depth) => { if (!obj || depth > 2) return; for (const k of Object.keys(obj)) { let v; try { v = obj[k]; } catch (e) { continue; } const p = path + '.' + k; if (typeof v === 'function' && /permission|grant|authori[sz]e|access/i.test(k)) probes.push([p, v, obj]); else if (v && typeof v === 'object') walk(v, p, depth + 1); } };
+  walk(desktop, 'desktop', 0);
+  if (autoTry) {
+    for (const [p, fn, owner] of probes) {
+      try { const r = await fn.call(owner); log.push('→ ' + p + '() = ' + JSON.stringify(r)); } catch (e) { log.push('→ ' + p + '() ошибка: ' + e.message); }
+    }
+    if (!probes.length) log.push('Метода запроса разрешений в API не нашлось.');
+  }
+  for (const [name, fn] of [['чтение ~/.ops-deck', () => desktop.fs.readdir('~/.ops-deck')], ['запись ~/.ops-deck/test', async () => { await desktop.fs.mkdir('~/.ops-deck', { recursive: true }); await desktop.fs.writeFile('~/.ops-deck/test.txt', 'ok', 'utf8'); return 'ok'; }]]) {
+    try { await fn(); log.push('✓ ' + name); } catch (e) { log.push('✗ ' + name + ': ' + e.message); }
+  }
+  const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.7);display:flex;justify-content:center;padding-top:60px;z-index:90';
+  const box = el('div'); box.style.cssText = 'width:720px;max-width:94%;height:fit-content;max-height:80vh;overflow:auto;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
+  box.appendChild(el('div', '', 'Настройки · разрешения')).style.fontWeight = '600';
+  box.appendChild(el('div', '', 'Если вверху стоят ✗ с EPERM, разрешение «full-access» не выдано. Нажмите «Запросить» — приложение попробует вызвать все найденные методы запроса. Результат ниже можно скопировать и прислать.')).style.color = 'var(--muted)';
+  const pre = el('pre', 'mono', log.join('\n')); pre.style.cssText = 'background:#0b0d11;border:1px solid var(--line);border-radius:8px;padding:10px;font-size:12px;white-space:pre-wrap;user-select:text;margin:0';
+  box.appendChild(pre);
+  const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+  const again = el('button', 'btn primary', 'Запросить'); const close = el('button', 'btn', 'Закрыть');
+  again.onclick = () => { wrap.remove(); permissionsPanel(true); }; close.onclick = () => wrap.remove();
+  row.append(close, again); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
+}
+
 /* ---------- wiring ---------- */
 function icon() {
   const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
@@ -552,6 +592,7 @@ async function main() {
   $('b-nau').onclick = () => openClaude('nauclaude', 'nauclaude');
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
+  $('b-set').onclick = () => permissionsPanel(false);
   $('m-hosts').onclick = () => setMode('hosts'); $('m-claude').onclick = () => setMode('claude');
   $('sq').oninput = (e) => { sessionQ = e.target.value; renderSessions(); };
   $('b-proj').onclick = () => addProjectFrom('');
