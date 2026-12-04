@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -188,6 +188,8 @@ function emptyMenu() {
     { label: 'Обновить из ansible…', click: updateFromAnsible },
     { label: 'SSH-правила (маски, knock)…', click: sshRules },
     { label: 'Импорт из SecureCRT…', click: importSecureCrt },
+    { type: 'separator' },
+    { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
   ]).catch(() => {});
 }
 function hostMenu(r) {
@@ -195,6 +197,7 @@ function hostMenu(r) {
   const tagItem = (t) => ({ label: 'Тег: ' + t, type: 'checkbox', checked: h.tags.includes(t), click: () => { h.tags = h.tags.includes(t) ? h.tags.filter((x) => x !== t) : [...h.tags, t]; save(); render(); } });
   const items = [
     { label: 'Открыть SSH', click: () => openSsh(r.alias) },
+    { label: 'Дать Claude доступ…', click: () => grantDialog(r.alias) },
     { label: h.fav ? 'Убрать из избранного' : 'В избранное', click: () => { h.fav = !h.fav; save(); render(); } },
     { type: 'separator' }, tagItem('prod'), tagItem('dev'), tagItem('личное'),
   ];
@@ -446,6 +449,7 @@ function palette() {
     ['Действие', 'Импорт из ~/.ssh/config', importSsh],
     ['Действие', 'SSH-правила (маски, knock)', sshRules],
     ['Действие', 'Импорт из SecureCRT', importSecureCrt],
+    ['Действие', 'Доступ Claude к хостам', () => grantDialog('')],
   ].filter((a) => !q || a[1].toLowerCase().includes(q));
   const hosts = Object.values(state.hosts).filter((h) => !q || (h.alias + ' ' + (h.hostName || '') + ' ' + h.tags.join(' ')).toLowerCase().includes(q)).slice(0, 30)
     .map((h) => ['Хост', h.alias + (h.tags.length ? '  · ' + h.tags.join(', ') : ''), () => openSsh(h.alias)]);
@@ -861,6 +865,108 @@ async function importSecureCrt() {
   note(`SecureCRT: сессий ${sessions.length}; уже были в inventory ${matched.length}; добавлено новых ${placed.added} (в «Неразобранные» и по правилам); отброшено правилами ${fresh.length - hosts.length}.`, 15000);
 }
 
+/* ---------- host access broker: grants, queue, MCP bridge ---------- */
+const BROKER = '~/.ops-deck/broker';
+let brokerBusy = false;
+const grants = () => (state.ui.grants = state.ui.grants || []);
+function journal(line) { desktop.fs.appendFile(BROKER + '/journal.log', new Date().toISOString() + ' ' + line.replace(/\s+/g, ' ').slice(0, 600) + '\n', 'utf8').catch(() => {}); }
+async function publishGrants() {
+  const now = Date.now();
+  const list = grants().filter((g) => !g.expires || g.expires > now).map((g) => ({ host: g.pattern, mode: g.mode === 'rw' ? 'read-write' : 'read-only', confirmEachCommand: !!g.confirmEach, expires: g.expires ? new Date(g.expires).toISOString() : 'until revoked' }));
+  try { await desktop.fs.mkdir(BROKER + '/requests', { recursive: true }); await desktop.fs.mkdir(BROKER + '/responses', { recursive: true }); await desktop.fs.writeFile(BROKER + '/hosts.json', JSON.stringify(list, null, 1), 'utf8'); } catch (e) { permHint(e); }
+}
+async function respond(id, obj) { await desktop.fs.writeFile(BROKER + '/responses/' + id + '.json', JSON.stringify({ id, ...obj }), 'utf8'); }
+function confirmCommand(req, tags, reason) {
+  return new Promise((resolve) => {
+    const prod = tags.includes('prod');
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.7);display:flex;justify-content:center;padding-top:120px;z-index:120';
+    const box = el('div'); box.style.cssText = 'width:640px;max-width:94%;height:fit-content;background:#161a21;border:1px solid ' + (prod ? '#ff8a80' : '#2f3645') + ';border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
+    box.appendChild(el('div', '', 'Claude просит выполнить команду')).style.fontWeight = '600';
+    const h = el('div'); h.append(el('span', 'mono', req.host)); if (prod) h.appendChild(el('span', 'tag prod', ' prod')); box.appendChild(h);
+    const pre = el('pre', 'mono', req.command); pre.style.cssText = 'background:#0b0d11;border:1px solid var(--line);border-radius:8px;padding:10px;margin:0;white-space:pre-wrap;user-select:text;font-size:13px'; box.appendChild(pre);
+    box.appendChild(el('div', '', reason)).style.cssText = 'color:var(--muted);font-size:12px';
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+    const no = el('button', 'btn', 'Отклонить'); const yes = el('button', 'btn primary', 'Выполнить');
+    row.append(no, yes); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
+    const done = (v) => { wrap.remove(); resolve(v); };
+    no.onclick = () => done(false); yes.onclick = () => done(true);
+    wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') done(false); });
+    no.focus();
+    try { desktop.notification.show({ title: 'Ops Deck', body: 'Claude просит выполнить команду на ' + req.host }); } catch (e) { /* optional */ }
+  });
+}
+async function handleRequest(file) {
+  const path = BROKER + '/requests/' + file;
+  let req; try { req = JSON.parse(await desktop.fs.readFile(path, 'utf8')); } catch (e) { return; }
+  await desktop.fs.rm(path, { force: true }).catch(() => {});
+  if (!req.id || !/^[\w-]+$/.test(req.id)) return;
+  const host = state.hosts[req.host];
+  if (!host || String(req.host).startsWith('-')) { journal(`DENY ${req.host} (нет в inventory): ${req.command}`); return respond(req.id, { status: 'denied', reason: 'хост не найден в inventory приложения' }); }
+  const d = BRK.decide({ grants: grants(), alias: req.host, command: req.command, tags: host.tags || [] });
+  if (d.action === 'deny') { journal(`DENY ${req.host}: ${req.command} — ${d.reason}`); return respond(req.id, { status: 'denied', reason: d.reason }); }
+  if (d.action === 'ask') {
+    const ok = await confirmCommand(req, host.tags || [], d.reason);
+    if (!ok) { journal(`USER-REFUSED ${req.host}: ${req.command}`); return respond(req.id, { status: 'denied', reason: 'пользователь отклонил команду' }); }
+  }
+  journal(`RUN ${req.host}: ${req.command}`);
+  const r = await runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', req.host, req.command]);
+  const cut = (s) => (s.length > 200000 ? s.slice(0, 200000) + '\n…[обрезано]' : s);
+  const failed = /Permission denied|Could not resolve|Connection (timed out|refused)|Host key verification failed/i.test(r.err) && !r.out;
+  return respond(req.id, { status: failed ? 'error' : 'ok', reason: failed ? firstLine(r.err) : '', code: failed ? 255 : 0, stdout: cut(r.out), stderr: cut(r.err) });
+}
+async function pollBroker() {
+  if (brokerBusy || !state.ui.brokerOn) return;
+  brokerBusy = true;
+  try {
+    const files = (await desktop.fs.readdir(BROKER + '/requests').catch(() => [])).filter((f) => f.isFile && f.name.endsWith('.json'));
+    for (const f of files) await handleRequest(f.name);
+  } finally { brokerBusy = false; }
+}
+async function installBroker() {
+  const ok = await dialog({ title: 'Подключить Claude к брокеру?', text: 'Будет записан файл ~/.ops-deck/broker/mcp.js и выполнена команда «claude mcp add ops-deck-broker». Claude получит два инструмента: список выданных вам хостов и запуск команды на хосте. Ключей и ssh-agent у Claude нет: команды выполняет это приложение, и только на хостах, которым вы выдали доступ.', ok: 'Подключить' });
+  if (!ok) return;
+  await desktop.fs.mkdir(BROKER, { recursive: true });
+  await desktop.fs.writeFile(BROKER + '/mcp.js', window.OpsCore.brokerMcpSource, 'utf8');
+  const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
+  const mcpPath = isWin ? home + '\\.ops-deck\\broker\\mcp.js' : home + '/.ops-deck/broker/mcp.js';
+  const r = await runCmd(isWin ? 'cmd.exe' : 'sh', isWin ? ['/c', 'claude', 'mcp', 'add', '--scope', 'user', 'ops-deck-broker', '--', 'node', mcpPath] : ['-c', 'claude mcp add --scope user ops-deck-broker -- node "' + mcpPath + '"']);
+  const first = !state.ui.brokerOn; state.ui.brokerOn = true; save(); await publishGrants(); if (first) window.dispatchEvent(new Event('ops-broker-on'));
+  note('Брокер включён. ' + (firstLine(r.out) || firstLine(r.err) || 'Перезапустите claude, чтобы он увидел инструменты.'), 12000);
+}
+function grantDialog(prefillPattern) {
+  return new Promise((resolve) => {
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:60px;z-index:90';
+    const box = el('div'); box.style.cssText = 'width:640px;max-width:94%;height:fit-content;max-height:86vh;overflow:auto;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
+    const render1 = () => {
+      box.textContent = '';
+      box.appendChild(el('div', '', 'Доступ Claude к хостам')).style.fontWeight = '600';
+      box.appendChild(el('div', '', 'Claude не получает ключей: команды выполняет приложение. Доступ только на хостах из списка ниже; prod-хосты спрашивают подтверждение каждой команды.')).style.cssText = 'color:var(--muted);line-height:1.5';
+      const now = Date.now();
+      const list = grants().filter((g) => !g.expires || g.expires > now);
+      if (!list.length) box.appendChild(el('div', '', 'Пока ничего не выдано.')).style.color = 'var(--muted)';
+      for (const g of list) {
+        const r = el('div', 'row host'); r.append(el('span', 'name mono', g.pattern), el('span', 'tag', g.mode === 'rw' ? 'чтение и запись' : 'только чтение'));
+        if (g.confirmEach) r.appendChild(el('span', 'tag', 'каждая команда')); r.appendChild(el('span', 'n', g.expires ? 'до ' + new Date(g.expires).toLocaleTimeString().slice(0, 5) : 'без срока'));
+        const x = el('button', 'btn', 'Отозвать'); x.onclick = async () => { state.ui.grants = grants().filter((y) => y !== g); save(); await publishGrants(); journal('REVOKE ' + g.pattern); render1(); }; r.appendChild(x); box.appendChild(r);
+      }
+      const form = el('div'); form.style.cssText = 'display:grid;grid-template-columns:1fr 150px 130px auto;gap:8px;align-items:center;margin-top:6px';
+      const host = el('input'); host.placeholder = 'хост или маска, напр. *.uni.vm'; host.value = prefillPattern || ''; host.setAttribute('aria-label', 'Хост или маска');
+      const mode = el('select'); for (const [v, l] of [['ro', 'только чтение'], ['rw', 'чтение и запись']]) { const o = el('option', '', l); o.value = v; mode.appendChild(o); }
+      const dur = el('select'); for (const [v, l] of [['3600000', '1 час'], ['28800000', '8 часов'], ['86400000', 'сутки'], ['0', 'пока не отзову']]) { const o = el('option', '', l); o.value = v; dur.appendChild(o); }
+      for (const i of [host, mode, dur]) i.style.cssText = 'background:var(--raise);border:1px solid var(--line2);border-radius:6px;color:var(--text);padding:7px 8px';
+      const add = el('button', 'btn primary', 'Выдать');
+      add.onclick = async () => { const p = host.value.trim(); if (!p) return; grants().push({ pattern: p, mode: mode.value, expires: +dur.value ? Date.now() + +dur.value : 0, confirmEach: false }); save(); await publishGrants(); journal(`GRANT ${p} ${mode.value}`); render1(); };
+      form.append(host, mode, dur, add); box.appendChild(form);
+      const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between;margin-top:6px';
+      const inst = el('button', 'btn', state.ui.brokerOn ? 'Переустановить подключение к Claude' : 'Подключить Claude к брокеру'); inst.onclick = installBroker;
+      const close = el('button', 'btn', 'Закрыть'); close.onclick = () => { wrap.remove(); resolve(); };
+      row.append(inst, close); box.appendChild(row);
+    };
+    render1(); wrap.appendChild(box); document.body.appendChild(wrap);
+    wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') { wrap.remove(); resolve(); } });
+  });
+}
+
 /* ---------- settings / permissions ---------- */
 function apiSurface(obj, prefix = 'desktop', depth = 0, out = []) {
   if (!obj || depth > 2) return out;
@@ -935,6 +1041,9 @@ async function main() {
   $('b-ans').onclick = updateFromAnsible;
   $('b-rules').onclick = sshRules;
   $('b-crt').onclick = importSecureCrt;
+  $('b-acc').onclick = () => grantDialog('');
+  if (state.ui.brokerOn) { publishGrants(); setInterval(pollBroker, 800); }
+  window.addEventListener('ops-broker-on', () => setInterval(pollBroker, 800), { once: true });
   $('b-claude').onclick = () => openClaude('claude', 'claude');
   $('b-nau').onclick = () => openClaude(providerCmd('nauclaude'), 'nauclaude');
   $('b-shell').onclick = openShell;

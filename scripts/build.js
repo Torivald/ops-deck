@@ -4,8 +4,9 @@ const fs = require('fs');
 const path = require('path');
 const root = path.join(__dirname, '..');
 const wrap = (name, file) =>
-  `(function(){var module={exports:{}};\n${fs.readFileSync(path.join(root, file), 'utf8')}\n;(window.OpsCore=window.OpsCore||{}).${name}=module.exports;})();`;
-const core = [wrap('sshconfig', 'src/core/sshconfig.js'), wrap('tree', 'src/core/tree.js'), wrap('sessions', 'src/core/sessions.js'), wrap('inventory', 'src/core/inventory.js'), wrap('securecrt', 'src/core/securecrt.js')].join('\n');
+  `(function(){var module={exports:{}};var require=function(p){return window.OpsCore[p.split('/').pop().replace(/\\.js$/,'')];};\n${fs.readFileSync(path.join(root, file), 'utf8')}\n;(window.OpsCore=window.OpsCore||{}).${name}=module.exports;})();`;
+const mcpSrc = fs.readFileSync(path.join(root, 'src/broker/mcp.js'), 'utf8');
+const core = [wrap('sshconfig', 'src/core/sshconfig.js'), wrap('tree', 'src/core/tree.js'), wrap('sessions', 'src/core/sessions.js'), wrap('inventory', 'src/core/inventory.js'), wrap('securecrt', 'src/core/securecrt.js'), wrap('broker', 'src/core/broker.js')].join('\n') + '\n;(window.OpsCore=window.OpsCore||{}).brokerMcpSource=' + JSON.stringify(mcpSrc) + ';';
 const app = fs.readFileSync(path.join(root, 'app/app.js'), 'utf8');
 let html = fs.readFileSync(path.join(root, 'app/index.template.html'), 'utf8');
 html = html.replace('/*CORE*/', () => core.replace(/<\/script/gi, '<\\/script')).replace('/*APP*/', () => app.replace(/<\/script/gi, '<\\/script'));

@@ -1,0 +1,85 @@
+'use strict';
+// Ops Deck host broker: a tiny MCP server (stdio, no dependencies) that Claude Code starts.
+// It never touches ssh itself: it hands requests to the Ops Deck app through files and waits for the app's answer.
+// The app decides (grants set by the user in the UI), asks the user when needed, runs the command and writes the result.
+const fs = require('fs');
+const path = require('path');
+const os = require('os');
+const crypto = require('crypto');
+
+const DIR = process.env.OPS_DECK_BROKER_DIR || path.join(os.homedir(), '.ops-deck', 'broker');
+const REQ = path.join(DIR, 'requests');
+const RES = path.join(DIR, 'responses');
+const WAIT_MS = Number(process.env.OPS_DECK_BROKER_WAIT_MS || 300000);
+fs.mkdirSync(REQ, { recursive: true });
+fs.mkdirSync(RES, { recursive: true });
+
+const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
+const text = (t, isError) => ({ content: [{ type: 'text', text: t }], isError: !!isError });
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+const TOOLS = [
+  {
+    name: 'host_list',
+    description: 'List hosts the user has granted you access to (name or mask, mode ro/rw, expiry). Hosts not listed are not accessible. Access is granted only by the user in the Ops Deck app.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'host_run',
+    description: 'Run one shell command on a granted host through the Ops Deck app (it holds the ssh keys; you never see them). Read-only grants allow only diagnostic commands without ; & > < ` $( ). The user may be asked to confirm the command, so it can take a while. Never try to bypass a denial.',
+    inputSchema: { type: 'object', properties: { host: { type: 'string', description: 'Host name exactly as listed in the Ops Deck inventory' }, command: { type: 'string', description: 'One command (pipes into grep/head/tail/wc allowed in read-only mode)' } }, required: ['host', 'command'], additionalProperties: false },
+  },
+];
+
+async function hostRun(args) {
+  const host = String((args && args.host) || '').trim();
+  const command = String((args && args.command) || '').trim();
+  if (!host || !command) return text('host and command are required', true);
+  const id = crypto.randomUUID();
+  const tmp = path.join(REQ, id + '.tmp');
+  fs.writeFileSync(tmp, JSON.stringify({ id, host, command, ts: Date.now() }));
+  fs.renameSync(tmp, path.join(REQ, id + '.json'));
+  const resFile = path.join(RES, id + '.json');
+  const until = Date.now() + WAIT_MS;
+  while (Date.now() < until) {
+    if (fs.existsSync(resFile)) {
+      let r; try { r = JSON.parse(fs.readFileSync(resFile, 'utf8')); } catch (e) { await sleep(100); continue; }
+      try { fs.unlinkSync(resFile); } catch (e) { /* ignore */ }
+      try { fs.unlinkSync(path.join(REQ, id + '.json')); } catch (e) { /* the app may have removed it already */ }
+      if (r.status === 'ok') return text(`exit ${r.code}\n--- stdout ---\n${r.stdout || ''}\n--- stderr ---\n${r.stderr || ''}`, r.code !== 0);
+      return text(`${r.status}: ${r.reason || ''}`, true);
+    }
+    await sleep(300);
+  }
+  try { fs.unlinkSync(path.join(REQ, id + '.json')); } catch (e) { /* ignore */ }
+  return text('timeout: the Ops Deck app did not answer (is it open? did the user confirm?)', true);
+}
+
+function hostList() {
+  try { return text(fs.readFileSync(path.join(DIR, 'hosts.json'), 'utf8')); } catch (e) { return text('No hosts granted yet (or the Ops Deck app has not published the list).'); }
+}
+
+async function handle(m) {
+  const { id, method, params } = m;
+  if (method === 'initialize') return send({ jsonrpc: '2.0', id, result: { protocolVersion: (params && params.protocolVersion) || '2024-11-05', capabilities: { tools: {} }, serverInfo: { name: 'ops-deck-broker', version: '0.1.0' } } });
+  if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
+  if (method === 'tools/call') {
+    const name = params && params.name;
+    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : text('unknown tool', true);
+    return send({ jsonrpc: '2.0', id, result: out });
+  }
+  if (id !== undefined && id !== null) send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'method not found' } });
+}
+
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (d) => {
+  buf += d;
+  let i;
+  while ((i = buf.indexOf('\n')) >= 0) {
+    const line = buf.slice(0, i).trim(); buf = buf.slice(i + 1);
+    if (!line) continue;
+    let m; try { m = JSON.parse(line); } catch (e) { continue; }
+    handle(m).catch((e) => { if (m.id !== undefined) send({ jsonrpc: '2.0', id: m.id, error: { code: -32000, message: String(e.message || e) } }); });
+  }
+});
