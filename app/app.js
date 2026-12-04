@@ -226,34 +226,47 @@ async function importSsh() {
 }
 
 /* ---------- terminals ---------- */
-function addTab(title, kind, file, args, cwd, startLine) {
+const isAbs = (p) => /^([A-Za-z]:|[\\/]|~)/.test(p || '');
+function shellCandidates() {
+  return isWin
+    ? [{ file: 'cmd.exe', args: [], kind: 'cmd' }, { file: 'C:\\Windows\\System32\\cmd.exe', args: [], kind: 'cmd' }, { file: 'powershell.exe', args: ['-NoLogo'], kind: 'ps' }, { file: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args: ['-NoLogo'], kind: 'ps' }]
+    : [{ file: 'bash', args: ['-i'], kind: 'sh' }, { file: '/bin/bash', args: ['-i'], kind: 'sh' }, { file: '/bin/sh', args: [], kind: 'sh' }];
+}
+// lineFor(kind) -> text typed into the shell after it starts (optional)
+function addTab(title, kind, candidates, cwd, lineFor) {
   const host = el('div', 'term'); $('terms').appendChild(host);
   const term = new Terminal({ fontFamily: "'JetBrains Mono', monospace", fontSize: 13, cursorBlink: true, scrollback: 5000, theme: { background: '#0b0d11', foreground: '#d3d8e2', cursor: '#4cc9b0' } });
   const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(host);
-  const tab = { id: Math.random().toString(36).slice(2), title, kind, host, term, fit, pty: null, alive: true, got: false, tried: 0 };
+  const tab = { id: Math.random().toString(36).slice(2), title, kind, host, term, fit, pty: null, alive: true, got: false };
   tabs.push(tab); activate(tab);
   try { fit.fit(); } catch (e) { /* ignore */ }
-  const start = (opts) => {
-    tab.tried++; tab.got = false; tab.alive = true;
+  // Absolute cwd goes to the pty; a relative one is applied by `cd` in the shell (shells start in the home folder).
+  const realCwd = cwd && isAbs(cwd) ? cwd : undefined;
+  const attempts = candidates.map((c) => ({ ...c, cwd: realCwd, size: true }));
+  if (realCwd) attempts.push({ ...candidates[0], cwd: undefined, size: false });
+  let n = 0;
+  const next = () => {
+    const at = attempts[n++];
+    if (!at) { term.write('\r\n\x1b[31m[не удалось запустить ни один вариант]\x1b[0m\r\n'); tab.alive = false; renderTabs(); return; }
+    tab.got = false; tab.alive = true;
+    const opts = { cols: at.size ? (term.cols || 100) : 120, rows: at.size ? (term.rows || 30) : 30 };
+    if (at.cwd) opts.cwd = at.cwd;
     let p;
-    try { p = desktop.pty.spawn(file, args, opts); } catch (e) { term.write('\r\n\x1b[31mspawn: ' + e.message + '\x1b[0m\r\n'); tab.alive = false; renderTabs(); return; }
+    try { p = desktop.pty.spawn(at.file, at.args, opts); } catch (e) { term.write('\x1b[90m[spawn ' + at.file + ': ' + e.message + ']\x1b[0m\r\n'); return next(); }
     tab.pty = p;
     p.onData((d) => { tab.got = true; term.write(d); });
     p.onExit((e) => {
       tab.alive = false;
       const code = e && e.exitCode !== undefined ? e.exitCode : '?';
-      if (!tab.got && tab.tried === 1) { // died silently: retry once with a plain size and no cwd
-        term.write('\x1b[90m[сразу завершился, код ' + code + '; параметры: ' + JSON.stringify({ file, args, cwd, cols: opts.cols, rows: opts.rows }) + ' — пробую без папки]\x1b[0m\r\n');
-        return start({ cols: 120, rows: 30 });
-      }
+      if (!tab.got && n < attempts.length) { term.write('\x1b[90m[' + at.file + ' сразу завершился, код ' + code + (at.cwd ? ', папка ' + at.cwd : '') + ' — следующий вариант]\x1b[0m\r\n'); return next(); }
       term.write('\r\n\x1b[90m[процесс завершён, код ' + code + ']\x1b[0m\r\n'); renderTabs();
     });
-    p.onError((e) => { term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); note('Не удалось запустить: ' + e.message); });
-    if (startLine) setTimeout(() => { if (tab.alive) p.write(startLine + '\r').catch(() => {}); }, 600);
+    p.onError((e) => { term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); });
+    if (lineFor) setTimeout(() => { if (tab.alive && tab.pty === p) p.write(lineFor(at.kind) + '\r').catch(() => {}); }, 700);
   };
   term.onData((d) => { if (tab.alive && tab.pty) tab.pty.write(d).catch(() => {}); });
   term.onResize(({ cols, rows }) => { if (tab.alive && tab.pty) tab.pty.resize(cols, rows).catch(() => {}); });
-  start({ cols: term.cols || 100, rows: term.rows || 30, cwd });
+  next();
   return tab;
 }
 function activate(tab) {
@@ -280,7 +293,7 @@ function renderTabs() {
   }
   $('st1').textContent = activeTab ? activeTab.title : 'Нет открытых вкладок';
 }
-function openSsh(alias) { addTab('ssh · ' + alias, 'ssh', 'ssh', [alias]); }
+function openSsh(alias) { addTab('ssh · ' + alias, 'ssh', [{ file: 'ssh', args: [alias] }]); }
 async function openClaude(command, label) {
   const cwd = await dialog({ title: label + ': папка проекта', text: 'Рабочая папка для claude. Пусто — домашняя.', value: state.ui.lastCwd || '', ok: 'Запустить' });
   if (cwd === null) return;
@@ -289,7 +302,7 @@ async function openClaude(command, label) {
   const name = (dir || '~').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '~';
   runClaude(command, [], dir, label + ' · ' + name);
 }
-function openShell() { addTab('терминал', 'shell'); }
+function openShell() { addTab('терминал', 'shell', shellCandidates()); }
 
 /* ---------- palette ---------- */
 let palItems = []; let palIdx = 0;
@@ -406,8 +419,13 @@ function renderSessions() {
 function q(x) { return /[\s"&|<>^]/.test(x) ? '"' + x.replace(/"/g, '\\"') + '"' : x; }
 // Run claude inside an interactive shell: if it exits or fails, the tab stays and shows why.
 function runClaude(command, args, dir, title) {
-  const line = (dir && isWin ? 'cd /d ' + q(dir) + ' && ' : '') + [command, ...args].map(q).join(' ');
-  addTab(title, 'claude', isWin ? 'cmd.exe' : 'bash', isWin ? [] : ['-i'], dir || undefined, line);
+  const cmd = [command, ...args].map(q).join(' ');
+  addTab(title, 'claude', shellCandidates(), dir, (k) => {
+    if (!dir) return cmd;
+    if (k === 'cmd') return 'cd /d ' + q(dir) + ' && ' + cmd;
+    if (k === 'ps') return "Set-Location -LiteralPath '" + dir.replace(/'/g, "''") + "'; " + cmd;
+    return 'cd ' + q(dir) + ' && ' + cmd;
+  });
 }
 function providerCmd(p) { return p === 'nauclaude' ? 'nauclaude' : 'claude'; }
 function launchProject(p, resumeId) { runClaude(providerCmd(p.provider), S.claudeArgs(p, resumeId), p.dir, p.provider + ' · ' + p.name); }
