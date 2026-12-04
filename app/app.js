@@ -13,6 +13,11 @@ const tabs = [];
 let activeTab = null;
 let noteTimer = null;
 
+function permHint(e) {
+  const m = String((e && e.message) || e || '');
+  if (/EPERM|not allowed|full-access/i.test(m)) { note('Нет разрешения «full-access» для этого приложения. Разрешите его в запросе Claude (появляется при первом запуске и после каждого обновления версии) и перезапустите приложение. Без него терминалы и файлы недоступны.', 20000); return true; }
+  return false;
+}
 function note(text, ms = 6000) {
   const n = $('note'); n.textContent = text; n.classList.add('on');
   clearTimeout(noteTimer); noteTimer = setTimeout(() => n.classList.remove('on'), ms);
@@ -252,7 +257,7 @@ function addTab(title, kind, candidates, cwd, lineFor) {
     const opts = { cols: at.size ? (term.cols || 100) : 120, rows: at.size ? (term.rows || 30) : 30 };
     if (at.cwd) opts.cwd = at.cwd;
     let p;
-    try { p = desktop.pty.spawn(at.file, at.args, opts); } catch (e) { term.write('\x1b[90m[spawn ' + at.file + ': ' + e.message + ']\x1b[0m\r\n'); return next(); }
+    try { p = desktop.pty.spawn(at.file, at.args, opts); } catch (e) { if (permHint(e)) { term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); tab.alive = false; renderTabs(); return; } term.write('\x1b[90m[spawn ' + at.file + ': ' + e.message + ']\x1b[0m\r\n'); return next(); }
     tab.pty = p;
     p.onData((d) => { tab.got = true; term.write(d); });
     p.onExit((e) => {
@@ -261,7 +266,7 @@ function addTab(title, kind, candidates, cwd, lineFor) {
       if (!tab.got && n < attempts.length) { term.write('\x1b[90m[' + at.file + ' сразу завершился, код ' + code + (at.cwd ? ', папка ' + at.cwd : '') + ' — следующий вариант]\x1b[0m\r\n'); return next(); }
       term.write('\r\n\x1b[90m[процесс завершён, код ' + code + ']\x1b[0m\r\n'); renderTabs();
     });
-    p.onError((e) => { term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); });
+    p.onError((e) => { permHint(e); term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); });
     if (lineFor) setTimeout(() => { if (tab.alive && tab.pty === p) p.write(lineFor(at.kind) + '\r').catch(() => {}); }, 700);
   };
   term.onData((d) => { if (tab.alive && tab.pty) tab.pty.write(d).catch(() => {}); });
