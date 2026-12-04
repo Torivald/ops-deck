@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -178,6 +178,7 @@ function emptyMenu() {
     { label: 'Развернуть всё', click: () => { T.setAllCollapsed(state, false); save(); render(); } },
     { type: 'separator' },
     { label: 'Импорт из ~/.ssh/config', click: importSsh },
+    { label: 'Обновить из ansible…', click: updateFromAnsible },
   ]).catch(() => {});
 }
 function hostMenu(r) {
@@ -415,6 +416,63 @@ function projectMenu(p) {
   ]).catch(() => {});
 }
 
+
+/* ---------- ansible inventory -> hosts + managed ssh config ---------- */
+const MANAGED = '~/.ssh/config.d/cmss-managed';
+async function runCmd(cmd, args) {
+  const cp = desktop.childProcess;
+  if (cp?.execFile) return cp.execFile(cmd, args, { maxBuffer: 64e6 });
+  if (cp?.exec) return cp.exec([cmd, ...args.map((x) => JSON.stringify(x))].join(' '), { maxBuffer: 64e6 });
+  throw new Error('childProcess недоступен');
+}
+async function readExistingEntries() {
+  const entries = [];
+  const main = await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => '');
+  entries.push(...SSH.parseConfig(main, 'config').entries);
+  const list = await desktop.fs.readdir('~/.ssh/config.d').catch(() => []);
+  for (const f of list) {
+    if (!f.isFile || f.name === 'cmss-managed') continue; // managed file is ours: never counts as coverage
+    const t = await desktop.fs.readFile('~/.ssh/config.d/' + f.name, 'utf8').catch(() => '');
+    entries.push(...SSH.parseConfig(t, f.name).entries);
+  }
+  return entries;
+}
+async function updateFromAnsible() {
+  state.ui.inventories = state.ui.inventories || '';
+  const cfg = await dialog({ title: 'Инвентари ansible', text: 'По одному на строку: имя=путь. Имя станет папкой (it, uni, ai…). Правила (drop/forceSource/proxyJump) — в ~/.ops-deck/state.json → ui.rules.', value: state.ui.inventories.replace(/\n/g, ' ; '), ok: 'Обновить' });
+  if (cfg === null) return;
+  state.ui.inventories = cfg.split(';').map((x) => x.trim()).filter(Boolean).join('\n'); save();
+  const rules = state.ui.rules || {};
+  const lists = []; const errors = [];
+  for (const line of state.ui.inventories.split('\n')) {
+    const i = line.indexOf('='); if (i < 1) continue;
+    const name = line.slice(0, i).trim(); const path = line.slice(i + 1).trim();
+    try {
+      const r = await runCmd('ansible-inventory', ['-i', path, '--list']);
+      lists.push(INV.applyRules(INV.fromAnsibleJson(JSON.parse(r.stdout ?? r)), name, rules));
+    } catch (e) { errors.push(name + ': ' + (e.message || e)); }
+  }
+  if (!lists.length) return note('Не получилось прочитать инвентари. ' + errors.join('; '), 12000);
+  const { hosts, conflicts } = INV.merge(lists);
+  const placed = INV.placeIntoTree(T, state, hosts);
+  // ssh config: only hosts not already covered by existing patterns
+  const plan = SSH.planHosts(hosts, await readExistingEntries());
+  const ok = await dialog({ title: 'Обновить ~/.ssh/config.d/cmss-managed?', text: `Добавится хостов: ${plan.toAdd.length}. Уже покрыто масками/дублями: ${plan.skipped.length}. Файл целиком принадлежит приложению.`, ok: 'Записать' });
+  if (ok) {
+    await desktop.fs.mkdir('~/.ssh/config.d', { recursive: true });
+    await desktop.fs.writeFile(MANAGED, SSH.render(plan.toAdd), 'utf8');
+    const main = await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => '');
+    if (!/^\s*Include\s+.*config\.d\/\*/mi.test(main) && !/cmss-managed/.test(main)) {
+      if (await dialog({ title: 'Добавить Include в ~/.ssh/config?', text: 'Строка «Include ~/.ssh/config.d/cmss-managed» будет добавлена в начало файла (копия — config.bak-opsdeck).', ok: 'Добавить' })) {
+        await desktop.fs.writeFile('~/.ssh/config.bak-opsdeck', main, 'utf8');
+        await desktop.fs.writeFile('~/.ssh/config', 'Include ~/.ssh/config.d/cmss-managed\n\n' + main, 'utf8');
+      }
+    }
+  }
+  save(); render();
+  note(`Хостов добавлено в дерево: ${placed.added}; конфликтов источников: ${conflicts.length}${errors.length ? '; ошибки: ' + errors.join('; ') : ''}`, 12000);
+}
+
 /* ---------- wiring ---------- */
 function icon() {
   const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
@@ -435,6 +493,7 @@ async function main() {
   $('q').oninput = (e) => { filter.q = e.target.value; render(); };
   $('b-new').onclick = () => newFolder(null);
   $('b-imp').onclick = importSsh;
+  $('b-ans').onclick = updateFromAnsible;
   $('b-claude').onclick = () => openClaude('claude', 'claude');
   $('b-nau').onclick = () => openClaude('nauclaude', 'nauclaude');
   $('b-shell').onclick = openShell;

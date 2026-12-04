@@ -1,0 +1,34 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const I = require('../src/core/inventory');
+const T = require('../src/core/tree');
+
+const json = { _meta: { hostvars: { 'a.uni.vm': { ansible_host: '10.0.0.1', ansible_user: 'ops' }, old: { ansible_host: '192.168.242.69' }, 'p1': { ansible_host: '10.1.1.1' } } },
+  all: { children: ['web'] }, web: { hosts: ['a.uni.vm', 'old'] }, ungrouped: { hosts: ['p1'] } };
+
+test('fromAnsibleJson reads vars and groups', () => {
+  const h = I.fromAnsibleJson(json);
+  const a = h.find((x) => x.alias === 'a.uni.vm');
+  assert.equal(a.hostName, '10.0.0.1'); assert.deepEqual(a.groups, ['web']);
+  assert.deepEqual(h.find((x) => x.alias === 'p1').groups, []);
+});
+test('rules: drop, force source, proxyJump', () => {
+  const h = I.applyRules(I.fromAnsibleJson(json), 'it', { drop: ['^192\\.168\\.242\\.69$'], forceSource: [{ match: '^p1$', source: 'uni' }], proxyJump: { uni: 'pam' } });
+  assert.equal(h.find((x) => x.alias === 'old'), undefined);
+  const p = h.find((x) => x.alias === 'p1'); assert.equal(p.source, 'uni'); assert.equal(p.proxyJump, 'pam');
+  assert.equal(h.find((x) => x.alias === 'a.uni.vm').source, 'it');
+});
+test('merge keeps first and reports conflicts', () => {
+  const m = I.merge([[{ alias: 'x', source: 'it' }], [{ alias: 'X', source: 'uni' }, { alias: 'y', source: 'uni' }]]);
+  assert.equal(m.hosts.length, 2); assert.equal(m.conflicts[0].kept, 'it');
+});
+test('placeIntoTree builds source/group folders, no duplicates, keeps manual placement', () => {
+  const s = T.emptyState();
+  const hosts = I.applyRules(I.fromAnsibleJson(json), 'it', { drop: ['242\\.69'] });
+  const r = I.placeIntoTree(T, s, hosts);
+  assert.equal(r.added, 2);
+  const again = I.placeIntoTree(T, s, hosts);
+  assert.equal(again.added, 0);
+  assert.equal(s.root.length, 1); assert.equal(s.folders[s.root[0]].name, 'it');
+});
