@@ -26,3 +26,10 @@ test('decide: no grant denies, ro runs reads, prod asks, rw asks for changes', (
   assert.equal(B.decide({ grants, alias: 'w.fo.vm', command: 'systemctl restart x' }).action, 'ask');
   assert.equal(B.decide({ grants, alias: 'w.fo.vm', command: 'df -h' }).action, 'run');
 });
+
+test('systemctl --failed and flag-first forms are read-only', () => {
+  const B2 = require('../src/core/broker.js');
+  for (const c of ['systemctl --failed', 'systemctl --no-pager --failed', 'systemctl --no-pager status nginx', 'systemctl list-timers']) assert.ok(B2.isReadOnly(c).ok, c);
+  assert.ok(!B2.isReadOnly('systemctl restart nginx').ok);
+  assert.ok(!B2.isReadOnly('systemctl --failed; reboot').ok);
+});

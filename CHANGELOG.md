@@ -1,6 +1,10 @@
 # Changelog
 
 ## Unreleased
+- Linux: POSIX quoting for typed commands, nauclaude detection, clipboard hints, scripts/linux-check.sh, README section.
+- VS Code stage 1: open projects, session folders and hosts (Remote-SSH) in VS Code; prepare VS Code extensions; plan for stages 2-3.
+- Hosts from ansible, ssh-config and SecureCRT are linked by IP and similar names (user, port, ProxyJump filled in), duplicates can be merged; broker accepts hosts by name or IP, explains masks, decodes ssh errors, allows systemctl --failed.
+- Settings show permission state.
 - Inventory: group_vars/host_vars, inheritance, {{ inventory_hostname }} and ProxyJump from ansible_ssh_common_args (built-in parser); ssh connects from inventory data when ~/.ssh/config has no entry.
 - Claude manager reads ~/.claude.json, plugin skills and project CLAUDE.md files; claude runs via cmd on Windows.
 - Simpler top bar (menus instead of ten buttons); "Claude рядом" docks claude to the right of a host terminal with the host access status.

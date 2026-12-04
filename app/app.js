@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -198,6 +198,7 @@ function hostMenu(r) {
   const tagItem = (t) => ({ label: 'Тег: ' + t, type: 'checkbox', checked: h.tags.includes(t), click: () => { h.tags = h.tags.includes(t) ? h.tags.filter((x) => x !== t) : [...h.tags, t]; save(); render(); } });
   const items = [
     { label: 'Открыть SSH', click: () => openSsh(r.alias) },
+    { label: 'Открыть в VS Code (Remote-SSH)…', click: () => openHostInCode(r.alias) },
     { label: 'Дать Claude доступ…', click: () => grantDialog(r.alias) },
     { label: h.fav ? 'Убрать из избранного' : 'В избранное', click: () => { h.fav = !h.fav; save(); render(); } },
     { type: 'separator' }, tagItem('prod'), tagItem('dev'), tagItem('личное'),
@@ -265,7 +266,7 @@ async function nativeClipboardImage() {
   }
   const st = await desktop.fs.stat(path).catch(() => null);
   if (st && st.size > 0) return path;
-  shotErr += ' нативный способ не сработал';
+  shotErr += isWin ? ' нативный способ не сработал' : ' нет изображения в буфере или не установлен wl-clipboard (Wayland) / xclip (X11)';
   return '';
 }
 async function pasteScreenshot(tab) {
@@ -483,12 +484,13 @@ async function sshCovers(alias) {
 // If ssh itself does not know the alias (config not written yet), connect with the data from the inventory.
 async function openSsh(alias) {
   const h = state.hosts[alias] || {};
+  if (state.hosts[alias] && (!h.user || !h.port)) { await linkHosts([Object.assign(h, { alias })]).catch(() => []); save(); }
   let line = 'ssh ' + q(alias);
   if (!(await sshCovers(alias).catch(() => false))) {
     if (h.hostName || h.user || h.port || h.proxyJump) {
       const a = ['ssh']; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port));
       a.push((h.user ? h.user + '@' : '') + (h.hostName || alias)); line = a.map(q).join(' ');
-      note('В ~/.ssh/config нет записи для «' + alias + '», подключаюсь по данным inventory. Чтобы работали knock и ключи, запишите конфиг: меню «Хосты» → «SSH-правила».', 12000);
+      note('В ~/.ssh/config нет записи для «' + alias + '», подключаюсь по данным inventory' + (h.linked ? ' (' + h.linked + ')' : '') + '. Чтобы работали knock и ключи, запишите конфиг: меню «Хосты» → «SSH-правила».', 12000);
     } else note('Для «' + alias + '» нет ни записи в ~/.ssh/config, ни адреса в inventory — имя может не разрешиться. Обновите inventory с group_vars или запишите SSH-правила.', 15000);
   }
   addTab('ssh · ' + alias, 'ssh', shellCandidates(), undefined, () => line);
@@ -518,6 +520,8 @@ function palette() {
     ['Действие', 'Новый claude', () => openClaude('claude', 'claude')],
     ['Действие', 'Новый nauclaude', () => openClaude('nauclaude')],
     ['Действие', 'Провайдеры', () => providersDialog()],
+    ['Действие', 'Подготовить VS Code (Remote-SSH, Claude Code)', () => prepareVSCode()],
+    ['Действие', 'Разрешения приложения', () => permissionsPanel(false)],
     ['Действие', 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)', () => claudeManager()],
     ['Действие', 'Локальные модели (Ollama)', () => localModelsDialog()],
     ['Действие', 'Новый терминал', openShell],
@@ -649,6 +653,7 @@ function renderSessions() {
       { label: live ? 'Перейти к открытой вкладке' : 'Продолжить сессию', click: () => resumeSession(s) },
       { label: state.pinned[s.id] ? 'Открепить' : 'Закрепить', click: () => { state.pinned[s.id] = !state.pinned[s.id]; save(); renderSessions(); } },
       { label: 'Продолжить на другом провайдере…', click: () => continueElsewhere(s) },
+      ...(s.cwd ? [{ label: 'Открыть папку сессии в VS Code', click: () => openFolderInCode(s.cwd) }] : []),
       { label: 'Скопировать ID сессии', click: () => copyText(s.id) },
     ]).catch(() => {}); };
     box.appendChild(r);
@@ -656,7 +661,11 @@ function renderSessions() {
   if (!shown.length) box.appendChild(el('div', '', 'Ничего нет. Запустите claude или создайте проект.')).style.cssText = 'color:var(--muted);padding:12px';
 }
 
-function q(x) { return /[\s"&|<>^]/.test(x) ? '"' + x.replace(/"/g, '\\"') + '"' : x; }
+// quoting for the line typed into the shell: cmd/PowerShell use double quotes, POSIX shells single quotes
+function q(x) {
+  if (isWin) return /[\s"&|<>^]/.test(x) ? '"' + x.replace(/"/g, '\\"') + '"' : x;
+  return /[^\w@%+=:,./~-]/.test(x) ? "'" + x.replace(/'/g, "'\\''") + "'" : x;
+}
 // Run claude inside an interactive shell: if it exits or fails, the tab stays and shows why.
 function runClaude(command, args, dir, title, opts) {
   const cmd = [command, ...args].map(q).join(' ');
@@ -672,7 +681,13 @@ function providerCmd(p) {
   return 'claude';
 }
 async function detectNauclaude() {
-  if (state.ui.nauclaudePath || !isWin) return;
+  if (state.ui.nauclaudePath) return;
+  if (!isWin) {
+    const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
+    for (const f of [home + '/.local/bin/nauclaude', home + '/bin/nauclaude', home + '/claude-setup/nauclaude.sh', home + '/Documents/Devops/claude-setup/nauclaude.sh']) if (await desktop.fs.exists(f).catch(() => false)) { state.ui.nauclaudePath = f; save(); return; }
+    const w = await runCmd('sh', ['-c', 'command -v nauclaude']); if (w.out.trim()) { state.ui.nauclaudePath = w.out.trim().split('\n')[0]; save(); }
+    return;
+  }
   const home = (await resolveHome()) || '';
   for (const rel of ['Documents/Devops/claude-setup/nauclaude.cmd', 'Documents/claude-setup/nauclaude.cmd']) {
     const full = home.replace(/[\\/]+$/, '') + '/' + rel;
@@ -1004,15 +1019,113 @@ async function addProjectFrom(dir) {
 }
 function projectMenu(v) {
   const p = v.user;
-  if (!p) return desktop.Menu.popup([{ label: 'Новый claude в этой папке', click: () => launchProject({ name: v.name, dir: v.dir, extraDirs: [], provider: 'claude' }) }, { label: 'Сделать проектом (с доп. папками и провайдером)…', click: () => addProjectFrom(v.dir) }]).catch(() => {});
+  if (!p) return desktop.Menu.popup([{ label: 'Открыть папку в VS Code', click: () => openFolderInCode(v.dir) }, { label: 'Новый claude в этой папке', click: () => launchProject({ name: v.name, dir: v.dir, extraDirs: [], provider: 'claude' }) }, { label: 'Сделать проектом (с доп. папками и провайдером)…', click: () => addProjectFrom(v.dir) }]).catch(() => {});
   desktop.Menu.popup([
     { label: 'Запустить', click: () => launchProject(p) },
+    { label: 'Открыть в VS Code', click: () => openFolderInCode(p.dir, p) },
     ...(p.promptFile ? [{ label: 'Новый чат с задачей (' + p.promptFile.split('/').pop() + ')', click: () => launchProject(p, null, true) }] : []),
     { label: 'Провайдер проекта: ' + provName(p.provider || 'claude') + '…', click: async () => { const to = await pickProvider('Провайдер проекта «' + p.name + '»', p.provider || 'claude'); if (to) { p.provider = to; save(); renderSessions(); } } },
     { label: 'Удалить проект (папки не трогаю)', click: async () => { if (await dialog({ title: 'Удалить проект «' + p.name + '»?', ok: 'Удалить', danger: true })) { delete state.projects[p.id]; save(); renderSessions(); } } },
   ]).catch(() => {});
 }
 
+
+/* ---------- VS Code (stage 1: launcher integration) ---------- */
+const codeRun = (args, ms = 30000) => withTimeout(isWin ? runCmd('cmd.exe', ['/c', 'code', ...args]) : runCmd('code', args), ms, { out: '', err: 'нет ответа' });
+async function codeAvailable() {
+  const r = await codeRun(['--version'], 15000); const t = (r.out + r.err).trim();
+  return /^\d+\.\d+/.test(t) ? t.split(/\r?\n/)[0] : '';
+}
+async function ensureRepo(p) {
+  if (p.repo && p.dir && !(await desktop.fs.exists(p.dir).catch(() => false))) {
+    note('Клонирую ' + p.repo + ' в ' + p.dir + '…', 60000);
+    const r = await runCmd('git', ['clone', p.repo, p.dir]);
+    if (!(await desktop.fs.exists(p.dir).catch(() => false))) { note('Не удалось клонировать: ' + (firstLine(r.err) || 'git не найден'), 15000); return false; }
+  }
+  return true;
+}
+async function openFolderInCode(dir, p) {
+  if (!dir) return note('У проекта нет папки.');
+  if (p && !(await ensureRepo(p))) return;
+  const r = await codeRun([dir]);
+  if (/not recognized|не является|ENOENT|not found|не найден/i.test(r.err)) return note('Команда `code` не найдена. В VS Code: Ctrl+Shift+P → «Shell Command: Install \'code\' command in PATH» (на Windows она обычно ставится вместе с VS Code — перезапустите приложение).', 15000);
+  note('Открываю в VS Code: ' + dir);
+}
+async function openHostInCode(alias) {
+  const h = state.hosts[alias] || {};
+  if (!(await sshCovers(alias).catch(() => false))) note('Remote-SSH берёт данные из ~/.ssh/config, а для «' + alias + '» там нет записи — запишите конфиг (Хосты ▾ → SSH-правила), иначе подключение может не пройти.', 15000);
+  const path = await dialog({ title: 'VS Code на ' + alias, text: 'Папка на сервере. Пусто — домашняя.', value: h.codePath || '', ok: 'Открыть' });
+  if (path === null) return;
+  h.codePath = path.trim(); save();
+  const r = await codeRun(['--remote', 'ssh-remote+' + alias, h.codePath || '~']);
+  if (/not recognized|не является|ENOENT|not found|не найден/i.test(r.err)) return note('Команда `code` не найдена (см. «Подготовить VS Code»).', 12000);
+  note('Открываю ' + alias + ' в VS Code (Remote-SSH). Первый раз он ставит на сервер свой агент — это занимает минуту.', 12000);
+}
+async function prepareVSCode() {
+  const v = await codeAvailable();
+  if (!v) return note('VS Code (команда `code`) не найден. Установите VS Code (code.visualstudio.com) и перезапустите приложение.', 15000);
+  const exts = [['ms-vscode-remote.remote-ssh', 'Remote-SSH — работа на хостах'], ['anthropic.claude-code', 'Claude Code — claude внутри VS Code'], ['redhat.ansible', 'Ansible (необязательно)']];
+  if (!(await confirmBox('Подготовить VS Code ' + v + '?', exts.map(([id, d]) => 'code --install-extension ' + id + '   # ' + d), 'Установить'))) return;
+  const out = [];
+  for (const [id] of exts) { const r = await codeRun(['--install-extension', id, '--force'], 120000); out.push(id + ': ' + (firstLine(r.out + r.err) || 'ok')); }
+  note(out.join(' · '), 20000);
+}
+
+/* ---------- identity: the same machine in ansible, ~/.ssh/config and SecureCRT ---------- */
+async function identityCands() {
+  const ex = await readExisting();
+  const cands = [];
+  for (const e of ex.entries) {
+    if (e.patterns.every((x) => /[*?!]/.test(x))) continue;
+    cands.push({ names: e.patterns.filter((x) => !/[*?!]/.test(x)), hostName: e.options.hostname, user: e.options.user, port: e.options.port ? +e.options.port : undefined, proxyJump: e.options.proxyjump, origin: 'ssh-config' });
+  }
+  for (const c of state.ui.crtSessions || []) cands.push({ names: [c.name, c.alias], hostName: c.hostName, user: c.user, port: c.port, origin: 'SecureCRT «' + c.name + '»' });
+  return { cands, entries: ex.entries };
+}
+// inventory is authoritative for address / user / port / jump: overwrite what it defines, keep the rest
+function refreshFromInventory(hosts) {
+  let n = 0;
+  for (const h of hosts) {
+    const cur = state.hosts[h.alias]; if (!cur) continue;
+    for (const k of ['hostName', 'user', 'port', 'proxyJump', 'source']) if (h[k] !== undefined && h[k] !== cur[k]) { cur[k] = h[k]; n++; }
+  }
+  return n;
+}
+// fill user/port/ProxyJump from the other sources; returns the report lines
+async function linkHosts(list) {
+  const { cands, entries } = await identityCands();
+  const targets = list || Object.entries(state.hosts).map(([alias, h]) => Object.assign(h, { alias }));
+  const lines = [];
+  for (const h of targets) {
+    const ch = ID.enrich(h, cands, entries);
+    if (ch.length) lines.push(h.alias + ': ' + ch.map((c) => c.field + '=' + c.value + ' (' + c.from + ')').join(', '));
+  }
+  return lines;
+}
+function mergeHosts(keepAlias, dropAlias) {
+  const k = state.hosts[keepAlias], d = state.hosts[dropAlias];
+  for (const f of ['hostName', 'user', 'port', 'proxyJump']) if (!k[f] && d[f]) k[f] = d[f];
+  k.tags = [...new Set([...(k.tags || []), ...(d.tags || [])])]; k.fav = k.fav || d.fav;
+  k.crt = k.crt || d.crt || dropAlias; k.aliasNames = [...new Set([...(k.aliasNames || []), dropAlias])];
+  for (const f of Object.values(state.folders)) f.items = f.items.filter((i) => !(i.t === 'h' && i.alias === dropAlias));
+  delete state.hosts[dropAlias];
+}
+async function linkDialog() {
+  const lines = await linkHosts();
+  const dups = ID.duplicates(state.hosts, (a, b) => (a.from === 'SecureCRT' && b.from !== 'SecureCRT' ? b : a.from !== 'SecureCRT' && b.from === 'SecureCRT' ? a : a));
+  save(); render();
+  return modal((box, close) => {
+    box.appendChild(el('div', '', 'Связь источников: ansible, ssh-config, SecureCRT')).style.fontWeight = '600';
+    box.appendChild(el('div', '', 'Совпадение ищется по IP, имени и схожему домену. Пользователь, порт и ProxyJump подставляются только там, где их не было; неточные совпадения помечены в скобках.')).style.cssText = 'color:var(--muted);font-size:12px;line-height:1.5';
+    box.appendChild(el('div', '', 'Дополнено хостов: ' + lines.length)).style.fontWeight = '600';
+    const pre = el('div', 'mono'); pre.style.cssText = 'background:#0f1218;border-radius:6px;padding:8px;max-height:200px;overflow:auto;font-size:12px;white-space:pre-wrap'; pre.textContent = lines.slice(0, 60).join('\n') + (lines.length > 60 ? '\n… и ещё ' + (lines.length - 60) : '') || 'ничего нового'; box.appendChild(pre);
+    box.appendChild(el('div', '', 'Дубликаты (одна машина в двух записях): ' + dups.length)).style.fontWeight = '600';
+    const pd = el('div', 'mono'); pd.style.cssText = 'background:#0f1218;border-radius:6px;padding:8px;max-height:160px;overflow:auto;font-size:12px;white-space:pre-wrap'; pd.textContent = dups.slice(0, 60).map((d) => d.drop + '  →  ' + d.keep + '  (' + d.why + ')').join('\n') || 'нет'; box.appendChild(pd);
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+    if (dups.length) { const m = el('button', 'btn primary', 'Объединить дубликаты (' + dups.length + ')'); m.onclick = () => { for (const d of dups) if (state.hosts[d.keep] && state.hosts[d.drop]) mergeHosts(d.keep, d.drop); save(); render(); note('Объединено: ' + dups.length + '. Запись удалённых имён сохранена в поле «crt»/aliasNames.'); close(); }; row.appendChild(m); }
+    const c = el('button', 'btn', 'Закрыть'); c.onclick = () => close(); row.appendChild(c); box.appendChild(row);
+  }, 680);
+}
 
 /* ---------- ansible inventory -> hosts + managed ssh config ---------- */
 const MANAGED = '~/.ssh/config.d/cmss-managed';
@@ -1173,6 +1286,11 @@ async function updateFromAnsible() {
   if (!lists.length) return note('Не получилось прочитать инвентари. ' + errors.join('; '), 12000);
   const { hosts, conflicts } = INV.merge(lists);
   const placed = INV.placeIntoTree(T, state, hosts);
+  const refreshed = refreshFromInventory(hosts);
+  for (const h of hosts) if (state.hosts[h.alias]) Object.assign(h, { user: state.hosts[h.alias].user, port: state.hosts[h.alias].port, proxyJump: state.hosts[h.alias].proxyJump, hostName: state.hosts[h.alias].hostName });
+  const linked = await linkHosts();
+  for (const h of hosts) if (state.hosts[h.alias]) Object.assign(h, { user: state.hosts[h.alias].user, port: state.hosts[h.alias].port, proxyJump: state.hosts[h.alias].proxyJump });
+  if (refreshed || linked.length) note('Обновлено данных у существующих хостов: ' + refreshed + '; дополнено из ssh-config/SecureCRT: ' + linked.length, 10000);
   await writeManagedConfig(hosts);
   save(); render();
   note(`Хостов добавлено в дерево: ${placed.added}; конфликтов источников: ${conflicts.length}${errors.length ? '; ошибки: ' + errors.join('; ') : ''}`, 12000);
@@ -1248,10 +1366,13 @@ async function importSecureCrt() {
   }
   const { matched, fresh } = CRT.matchExisting(sessions, state.hosts);
   for (const m of matched) { const h = state.hosts[m.alias]; if (h && !h.crt) h.crt = m.session.name; }
+  state.ui.crtSessions = sessions.map((x) => ({ name: x.name, alias: x.alias, hostName: x.hostName, port: x.port, user: x.user }));
   const hosts = INV.applyRules(fresh, 'Неразобранные', rules);
   const placed = INV.placeIntoTree(T, state, hosts);
+  for (const h of hosts) if (state.hosts[h.alias]) state.hosts[h.alias].from = 'SecureCRT';
+  const linked = await linkHosts();
   save(); render();
-  note(`SecureCRT: сессий ${sessions.length}; уже были в inventory ${matched.length}; добавлено новых ${placed.added} (в «Неразобранные» и по правилам); отброшено правилами ${fresh.length - hosts.length}.`, 15000);
+  note(`SecureCRT: сессий ${sessions.length}; уже были в inventory ${matched.length}; добавлено новых ${placed.added} (в «Неразобранные» и по правилам); отброшено правилами ${fresh.length - hosts.length}; дополнено пользователем/портом: ${linked.length}. Дубликаты: Хосты ▾ → «Связать источники…».`, 15000);
 }
 
 /* ---------- host access broker: grants, queue, MCP bridge ---------- */
@@ -1259,10 +1380,31 @@ const BROKER = '~/.ops-deck/broker';
 let brokerBusy = false;
 const grants = () => (state.ui.grants = state.ui.grants || []);
 function journal(line) { desktop.fs.appendFile(BROKER + '/journal.log', new Date().toISOString() + ' ' + line.replace(/\s+/g, ' ').slice(0, 600) + '\n', 'utf8').catch(() => {}); }
+function grantMatches(pattern) {
+  const names = Object.keys(state.hosts).filter((a) => SSH.matchesHostLine(a, [pattern]));
+  const exact = !!state.hosts[pattern];
+  return exact ? {} : { type: 'mask: pass one of matching_hosts to host_run, not the mask itself', matching_hosts: names.slice(0, 60), matching_total: names.length };
+}
 async function publishGrants() {
   const now = Date.now();
-  const list = grants().filter((g) => !g.expires || g.expires > now).map((g) => ({ host: g.pattern, mode: g.mode === 'rw' ? 'read-write' : 'read-only', confirmEachCommand: !!g.confirmEach, expires: g.expires ? new Date(g.expires).toISOString() : 'until revoked' }));
+  const list = grants().filter((g) => !g.expires || g.expires > now).map((g) => ({ host: g.pattern, ...(grantMatches(g.pattern)),  mode: g.mode === 'rw' ? 'read-write' : 'read-only', confirmEachCommand: !!g.confirmEach, expires: g.expires ? new Date(g.expires).toISOString() : 'until revoked' }));
   try { await desktop.fs.mkdir(BROKER + '/requests', { recursive: true }); await desktop.fs.mkdir(BROKER + '/responses', { recursive: true }); await desktop.fs.writeFile(BROKER + '/hosts.json', JSON.stringify(list, null, 1), 'utf8'); } catch (e) { permHint(e); }
+}
+// ssh prints non-ASCII system messages as octal escapes (\335\362...); on Windows they are cp1251 bytes
+function fixOctal(t) {
+  return String(t).replace(/(?:\\[0-3][0-7]{2})+/g, (m) => { try { return new TextDecoder('windows-1251').decode(Uint8Array.from(m.split('\\').filter(Boolean).map((o) => parseInt(o, 8)))); } catch (e) { return m; } });
+}
+function resolveHostLoose(name) {
+  const n = String(name || '').trim().toLowerCase().replace(/\.$/, '');
+  if (state.hosts[name]) return name;
+  for (const [a, h] of Object.entries(state.hosts)) if (a.toLowerCase() === n || (h.hostName || '').toLowerCase() === n || (h.aliasNames || []).some((x) => x.toLowerCase() === n) || (h.crt || '').toLowerCase() === n) return a;
+  return null;
+}
+async function sshArgsFor(alias) {
+  const h = state.hosts[alias];
+  if (!h || (await sshCovers(alias).catch(() => false)) || !(h.hostName || h.user || h.port || h.proxyJump)) return [alias];
+  const a = []; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port));
+  a.push((h.user ? h.user + '@' : '') + (h.hostName || alias)); return a;
 }
 async function respond(id, obj) { await desktop.fs.writeFile(BROKER + '/responses/' + id + '.json', JSON.stringify({ id, ...obj }), 'utf8'); }
 function confirmCommand(req, tags, reason) {
@@ -1289,8 +1431,16 @@ async function handleRequest(file) {
   let req; try { req = JSON.parse(await desktop.fs.readFile(path, 'utf8')); } catch (e) { return; }
   await desktop.fs.rm(path, { force: true }).catch(() => {});
   if (!req.id || !/^[\w-]+$/.test(req.id)) return;
-  const host = state.hosts[req.host];
-  if (!host || String(req.host).startsWith('-')) { journal(`DENY ${req.host} (нет в inventory): ${req.command}`); return respond(req.id, { status: 'denied', reason: 'хост не найден в inventory приложения' }); }
+  if (String(req.host).startsWith('-')) return respond(req.id, { status: 'denied', reason: 'недопустимое имя хоста' });
+  const known = resolveHostLoose(req.host);
+  const grantOnly = !known && BRK.findGrant(grants(), req.host, Date.now());
+  if (!known && !grantOnly) {
+    const isMask = grants().some((g) => g.pattern === req.host);
+    const why = isMask ? '«' + req.host + '» — это маска доступа, а не хост. Укажите конкретный хост: список подходящих есть в host_list (matching_hosts).' : 'хост не найден в inventory приложения';
+    journal(`DENY ${req.host}: ${why}`); return respond(req.id, { status: 'denied', reason: why });
+  }
+  const alias = known || req.host; req.host = alias;
+  const host = state.hosts[alias] || { tags: [] };
   const d = BRK.decide({ grants: grants(), alias: req.host, command: req.command, tags: host.tags || [] });
   if (d.action === 'deny') { journal(`DENY ${req.host}: ${req.command} — ${d.reason}`); return respond(req.id, { status: 'denied', reason: d.reason }); }
   if (d.action === 'ask') {
@@ -1298,7 +1448,9 @@ async function handleRequest(file) {
     if (!ok) { journal(`USER-REFUSED ${req.host}: ${req.command}`); return respond(req.id, { status: 'denied', reason: 'пользователь отклонил команду' }); }
   }
   journal(`RUN ${req.host}: ${req.command}`);
-  const r = await runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', req.host, req.command]);
+  const target = await sshArgsFor(alias);
+  const r0 = await runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', ...target, req.command]);
+  const r = { out: fixOctal(r0.out), err: fixOctal(r0.err) };
   const cut = (s) => (s.length > 200000 ? s.slice(0, 200000) + '\n…[обрезано]' : s);
   const failed = /Permission denied|Could not resolve|Connection (timed out|refused)|Host key verification failed/i.test(r.err) && !r.out;
   return respond(req.id, { status: failed ? 'error' : 'ok', reason: failed ? firstLine(r.err) : '', code: failed ? 255 : 0, stdout: cut(r.out), stderr: cut(r.err) });
@@ -1435,8 +1587,8 @@ async function checkUpdates(manual) {
 }
 async function toolChecks() {
   const out = [];
-  for (const [name, cmd, args, why] of [['claude', providerCmd('claude'), ['--version'], 'без него нет вкладок claude'], ['git', 'git', ['--version'], 'клонирование проектов'], ['ssh', 'ssh', ['-V'], 'подключения к хостам'], ['ansible-inventory', 'ansible-inventory', ['--version'], 'иначе inventory читается встроенным разбором'], ...(isWin ? [['wsl', 'wsl', ['--status'], 'запасной путь для ansible']] : [])]) {
-    const r = name === 'claude' ? await claudeRun(args, 15000) : await runCmd(cmd, args); const text = (r.out + ' ' + r.err).trim();
+  for (const [name, cmd, args, why] of [['claude', providerCmd('claude'), ['--version'], 'без него нет вкладок claude'], ['git', 'git', ['--version'], 'клонирование проектов'], ['code', 'code', ['--version'], 'VS Code: открытие проектов и хостов'], ['ssh', 'ssh', ['-V'], 'подключения к хостам'], ['ansible-inventory', 'ansible-inventory', ['--version'], 'иначе inventory читается встроенным разбором'], ...(isWin ? [['wsl', 'wsl', ['--status'], 'запасной путь для ansible']] : [])]) {
+    const r = name === 'claude' ? await claudeRun(args, 15000) : name === 'code' ? await codeRun(args, 15000) : await runCmd(cmd, args); const text = (r.out + ' ' + r.err).trim();
     out.push({ name, why, ok: !!text && !/not recognized|не является|ENOENT|not found|не найден|cannot find/i.test(text), text: firstLine(text) });
   }
   return out;
@@ -1453,10 +1605,13 @@ async function settingsDialog() {
     toggleRow(box, 'Проверять обновления раз в сутки', 'Запрос к GitHub (releases/latest). Ничего не отправляется, кроме самого запроса.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
     const um = el('div'); um.style.cssText = 'font-size:12px;color:var(--muted);min-height:16px'; um.textContent = state.ui.updateInfo ? state.ui.updateInfo.text + ' ' + state.ui.updateInfo.url : (state.ui.lastUpdateCheck ? 'Последняя проверка: ' + new Date(state.ui.lastUpdateCheck).toLocaleString() : '');
     box.appendChild(um);
+    box.appendChild(el('div', '', 'Разрешения')).style.cssText = 'font-weight:600;margin-top:4px';
+    const pm = el('div', 'mono'); pm.style.cssText = 'font-size:12px;color:var(--muted);word-break:break-all'; pm.textContent = 'Проверяю…'; box.appendChild(pm);
+    permCall('state', [], ['full-access']).then((t) => { pm.textContent = t + (/granted|true/i.test(t) ? '' : ' — без «full-access» терминалы и файлы недоступны: нажмите «Разрешения»'); });
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
     const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; row.appendChild(b); return b; };
     mk('Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); });
-    mk('Разрешения (full-access)', () => aside(box, () => permissionsPanel(false)));
+    mk('Разрешения (запросить / управлять)', () => aside(box, () => permissionsPanel(false)));
     mk('Провайдеры', () => aside(box, providersDialog)); mk('Менеджер Claude', () => aside(box, () => claudeManager())); mk('Локальные модели', () => aside(box, localModelsDialog));
     mk('Мастер первого запуска', async () => { close(); await wizard(); });
     box.appendChild(row);
@@ -1479,6 +1634,7 @@ async function wizard() {
     mk('Доступ Claude к хостам', () => aside(box, () => grantDialog('')));
     mk('Менеджер Claude', () => aside(box, () => claudeManager()));
     mk('Локальные модели', () => aside(box, localModelsDialog));
+    mk('Подготовить VS Code', () => aside(box, prepareVSCode));
     box.appendChild(steps);
     toggleRow(box, 'Проверять обновления раз в сутки', 'Только запрос к GitHub.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
     state.ui.wizardDone = true; save();
@@ -1568,6 +1724,7 @@ async function main() {
     { label: 'Импорт из ~/.ssh/config', click: importSsh },
     { label: 'Обновить из ansible inventory…', click: updateFromAnsible },
     { label: 'Импорт SecureCRT…', click: importSecureCrt },
+    { label: 'Связать источники (ansible, ssh-config, SecureCRT)…', click: linkDialog },
     { label: 'SSH-правила (knock, маски, конфиг)…', click: sshRules },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
   ]).catch(() => {});
@@ -1577,6 +1734,7 @@ async function main() {
     { label: 'Локальные модели (Ollama)…', click: localModelsDialog },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
     { label: 'Настройки и обновления…', click: settingsDialog },
+    { label: 'Подготовить VS Code (Remote-SSH, Claude Code)…', click: prepareVSCode },
     { label: 'Разрешения приложения…', click: () => permissionsPanel(false) },
   ]).catch(() => {});
   $('b-shell').onclick = openShell;

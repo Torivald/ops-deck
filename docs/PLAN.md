@@ -19,6 +19,7 @@
 9. Providers: built-in Anthropic subscription plus user-defined Anthropic-compatible endpoints (name, base URL, token, model mapping with context-size flags). Applied as per-tab environment variables only; tokens in the OS secret store; per-project default provider; connection test; "continue on another provider" button (handoff + new tab). Profiles export providers without tokens.
 10. Local models: manage local runtimes (Ollama first): status, installed models, load/unload, start/stop, GPU memory guard (for example unload before image generation). Routing policy editor: what is delegated to the local model (bulk reading, drafts, logs) and what stays with Claude (decisions, security, money). The app exposes a local-model tool to Claude sessions (MCP) so Claude can delegate and then verify the draft. Usage stats per project.
 11. Projects and sessions (Claude side, organized like hosts): projects with a main folder, extra folders Claude may access (`--add-dir`), default provider and notes; folders/lists/sub-lists with drag and drop and search, same as the host tree. Session history read locally from `~/.claude/projects` (title from the first prompt, date, size, project), searchable across all projects, resume with `claude --resume <id>`, pin/archive, new session in a project with its folders and provider. Nothing leaves the computer.
+12. VS Code (native editor next to terminals, with the app's integrations). Stage 1 (done in the app): open a project folder, a session folder or a host (Remote-SSH, using the same `~/.ssh/config` the app maintains) in the installed VS Code; clone a project's repository first when the folder is missing; one-click preparation of VS Code (Remote-SSH and Claude Code extensions, only after confirmation). Stage 2: an Ops Deck VS Code extension that shares projects, providers, host grants and the session list with the app, so a file or repository opened in VS Code is the same context Claude tabs use. Stage 3 (optional): an embedded editor tab (code-server) for machines without VS Code. The editor itself is never reimplemented.
 
 ## Order
 1. Launchers, provider cleanup, hooks, secrets plan.
@@ -28,6 +29,7 @@
 5. App: mockups and design system first, then MVP-1 (inventory, SSH, claude tabs, Claude manager, broker).
 6. App MVP-2 (dashboards, worklog panel, handoff queue, web tabs).
 7. Cleanup of plugins/skills and connectors.
+8. VS Code stage 2 (extension) and stage 3 (embedded editor).
 
 ## Design
 Mockups and a design system before code; dark and light themes; prod hosts clearly highlighted; accessibility checked.

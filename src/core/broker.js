@@ -8,7 +8,8 @@ const { globToRegExp } = require('./sshconfig');
 // Read-only allow-list: command name -> optional pattern for the arguments that must match.
 const READ_ONLY = [
   /^(ls|cat|head|tail|wc|stat|file|du|df|free|uptime|uname|hostname|whoami|id|date|pwd|env|printenv|ps|top -bn1|lsblk|lscpu|ip (a|addr|r|route|link)|ss|netstat|dmesg|lsof|which|type|getent|nproc|timedatectl|hostnamectl|lsmod|sysctl -a|mount|findmnt)( [^;&|`$<>\n]*)?$/,
-  /^systemctl (status|is-active|is-enabled|list-units|list-unit-files|show|cat)( [^;&|`$<>\n]*)?$/,
+  /^systemctl( --no-pager| -[a-z]+)* (status|is-active|is-enabled|is-failed|list-units|list-unit-files|list-timers|show|cat)( [^;&|`$<>\n]*)?$/,
+  /^systemctl( --no-pager| -[a-z]+)* --failed( [^;&|`$<>\n]*)?$/,
   /^journalctl( [^;&|`$<>\n]*)?$/,
   /^docker (ps|images|logs|inspect|stats --no-stream|version|info|compose ps|compose logs)( [^;&|`$<>\n]*)?$/,
   /^(kubectl|oc) (get|describe|logs|top|version)( [^;&|`$<>\n]*)?$/,

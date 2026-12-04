@@ -29,3 +29,13 @@ This is a public community project provided **as is**, under the MIT license.
 The author is not responsible for how it is used or for any damage it may
 cause. Use it at your own risk and follow your organization's policies.
 Ideas, issues and pull requests are welcome.
+
+## Linux
+
+The app is the same page on Windows and Linux; platform differences are handled in code (shells, quoting, token storage, clipboard).
+
+1. Install the app from the published artifact through Claude's "install as app" option on Linux and allow the `full-access` permission when asked (it is asked again after each new version).
+2. Run `scripts/linux-check.sh` to see which tools are missing: `bash`, `ssh`, `git`, `node` and `claude` are required; `curl`, `code` (VS Code), `ansible-inventory`, `wl-paste` or `xclip` (clipboard screenshots), `nvidia-smi`, `ollama` are optional.
+3. Differences from Windows: provider tokens live in `~/.ops-deck/secrets/<id>.token` with mode 600 (Windows uses DPAPI); provider launchers are `sh` scripts; SecureCRT sessions are read from `~/.vandyke/SecureCRT/Config/Sessions` by default.
+
+Not verified on a real Linux desktop yet: I could only run the core modules and tests on Linux. Please report what fails; the handoff prompt in `docs/handoff/` is the place to describe it.
