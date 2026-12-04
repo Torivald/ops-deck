@@ -5,7 +5,7 @@ const path = require('path');
 const root = path.join(__dirname, '..');
 const wrap = (name, file) =>
   `(function(){var module={exports:{}};\n${fs.readFileSync(path.join(root, file), 'utf8')}\n;(window.OpsCore=window.OpsCore||{}).${name}=module.exports;})();`;
-const core = [wrap('sshconfig', 'src/core/sshconfig.js'), wrap('tree', 'src/core/tree.js')].join('\n');
+const core = [wrap('sshconfig', 'src/core/sshconfig.js'), wrap('tree', 'src/core/tree.js'), wrap('sessions', 'src/core/sessions.js')].join('\n');
 const app = fs.readFileSync(path.join(root, 'app/app.js'), 'utf8');
 let html = fs.readFileSync(path.join(root, 'app/index.template.html'), 'utf8');
 html = html.replace('/*CORE*/', () => core.replace(/<\/script/gi, '<\\/script')).replace('/*APP*/', () => app.replace(/<\/script/gi, '<\\/script'));

@@ -87,10 +87,18 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
  </div>
  <div id="main">
   <div id="side">
+   <div id="modes" style="display:flex;gap:6px"><button class="chip on" id="m-hosts">Хосты</button><button class="chip" id="m-claude">Claude</button></div>
+   <div id="hostpane" style="display:contents">
    <input id="q" placeholder="Быстрый поиск хоста  ( / )" aria-label="Быстрый поиск по хостам">
    <div id="chips"></div>
    <div id="meta"><span id="count"></span><span><button class="btn" id="b-new" style="padding:2px 8px">+ папка</button> <button class="btn" id="b-imp" style="padding:2px 8px">Импорт ssh</button></span></div>
    <div id="tree" role="tree"></div>
+   </div>
+   <div id="claudepane" style="display:none;flex:1;min-height:0;flex-direction:column;gap:8px">
+    <input id="sq" placeholder="Поиск по сессиям и проектам" aria-label="Поиск по сессиям">
+    <div id="meta2" style="display:flex;justify-content:space-between;color:var(--muted);font-size:12px"><span id="scount"></span><span><button class="btn" id="b-proj" style="padding:2px 8px">+ проект</button> <button class="btn" id="b-rescan" style="padding:2px 8px">Обновить</button></span></div>
+    <div id="slist" style="flex:1;overflow:auto;min-height:0"></div>
+   </div>
   </div>
   <div id="work"><div id="tabs"></div><div id="terms"><div id="empty"><div style="font-size:16px;color:var(--text)">Откройте хост слева или запустите claude</div><div>Двойной клик по хосту открывает SSH. Ctrl+K — поиск по всему.</div></div></div></div>
  </div>

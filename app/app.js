@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -311,6 +311,110 @@ $('mi').onkeydown = (e) => {
 };
 $('modal').onclick = (e) => { if (e.target === $('modal')) closePalette(); };
 
+
+/* ---------- Claude: projects and session history ---------- */
+let sessionsAll = [];
+let sessionQ = '';
+const CLAUDE_DIR = '~/.claude/projects';
+
+function setMode(mode) {
+  state.ui.mode = mode; save();
+  $('hostpane').style.display = mode === 'hosts' ? 'contents' : 'none';
+  $('claudepane').style.display = mode === 'claude' ? 'flex' : 'none';
+  $('m-hosts').classList.toggle('on', mode === 'hosts');
+  $('m-claude').classList.toggle('on', mode === 'claude');
+  if (mode === 'claude' && !sessionsAll.length) scanSessions();
+}
+
+async function scanSessions() {
+  $('scount').textContent = 'Читаю историю…';
+  const found = [];
+  try {
+    const dirs = await desktop.fs.readdir(CLAUDE_DIR).catch(() => []);
+    for (const d of dirs) {
+      if (!d.isDirectory && d.isDirectory !== undefined) continue;
+      const files = await desktop.fs.readdir(CLAUDE_DIR + '/' + d.name).catch(() => []);
+      for (const f of files) {
+        if (!f.isFile || !f.name.endsWith('.jsonl')) continue;
+        const p = CLAUDE_DIR + '/' + d.name + '/' + f.name;
+        const st = await desktop.fs.stat(p).catch(() => ({}));
+        if ((st.size || 0) > 30e6) { found.push({ id: f.name.slice(0, -6), cwd: '', title: '(большой файл, не читал)', started: 0, size: st.size, mtime: st.mtimeMs || 0 }); continue; }
+        const text = await desktop.fs.readFile(p, 'utf8').catch(() => '');
+        const s = S.parseSessionHead(text.slice(0, 20000), f.name, st.size, st.mtimeMs);
+        if (s) found.push(s);
+      }
+    }
+  } catch (e) { note('История недоступна: ' + e.message); }
+  sessionsAll = found; renderSessions();
+}
+
+function ago(ms) {
+  if (!ms) return '';
+  const m = Math.round((Date.now() - ms) / 60000);
+  if (m < 60) return m + ' мин'; if (m < 1440) return Math.round(m / 60) + ' ч'; return Math.round(m / 1440) + ' дн';
+}
+
+function renderSessions() {
+  const box = $('slist'); box.textContent = '';
+  state.pinned = state.pinned || {}; state.projects = state.projects || {};
+  const list = S.searchSessions(sessionsAll, sessionQ, state.pinned);
+  $('scount').textContent = `Сессий: ${list.length} из ${sessionsAll.length}`;
+  const projs = Object.values(state.projects).filter((p) => !sessionQ || (p.name + p.dir).toLowerCase().includes(sessionQ.toLowerCase()));
+  if (projs.length) {
+    box.appendChild(el('div', 'row folder', 'Проекты')).style.cursor = 'default';
+    for (const p of projs) {
+      const r = el('div', 'row host'); r.append(el('span', 'dot'), el('span', 'name', p.name), el('span', 'tag', p.provider));
+      r.title = p.dir + (p.extraDirs.length ? '\n+ ' + p.extraDirs.join('\n+ ') : '');
+      r.ondblclick = () => launchProject(p);
+      r.oncontextmenu = (e) => { e.preventDefault(); projectMenu(p); };
+      box.appendChild(r);
+    }
+  }
+  for (const g of S.groupByProject(list)) {
+    const h = el('div', 'row folder', (g.cwd.replace(/\\/g, '/').split('/').filter(Boolean).pop() || g.cwd)); h.title = g.cwd; h.appendChild(el('span', 'n', String(g.sessions.length)));
+    box.appendChild(h);
+    for (const s of g.sessions.slice(0, 40)) {
+      const r = el('div', 'row host'); r.style.paddingLeft = '20px';
+      r.append(el('span', 'name', (state.pinned[s.id] ? '📌 ' : '') + s.title), el('span', 'n', ago(s.mtime)));
+      r.title = s.title + '\n' + s.cwd + '\n' + s.id;
+      r.ondblclick = () => resumeSession(s);
+      r.oncontextmenu = (e) => { e.preventDefault(); desktop.Menu.popup([
+        { label: 'Продолжить сессию', click: () => resumeSession(s) },
+        { label: state.pinned[s.id] ? 'Открепить' : 'Закрепить', click: () => { state.pinned[s.id] = !state.pinned[s.id]; save(); renderSessions(); } },
+        { label: 'Создать проект из папки', click: () => addProjectFrom(s.cwd) },
+      ]).catch(() => {}); };
+      box.appendChild(r);
+    }
+  }
+  if (!list.length && !projs.length) box.appendChild(el('div', '', 'Ничего нет. Создайте проект или запустите claude.')).style.cssText = 'color:var(--muted);padding:12px';
+}
+
+function runClaude(command, args, dir, title) {
+  if (isWin) addTab(title, 'claude', 'cmd.exe', ['/c', command, ...args], dir || undefined);
+  else addTab(title, 'claude', command, args, dir || undefined);
+}
+function providerCmd(p) { return p === 'nauclaude' ? 'nauclaude' : 'claude'; }
+function launchProject(p, resumeId) { runClaude(providerCmd(p.provider), S.claudeArgs(p, resumeId), p.dir, p.provider + ' · ' + p.name); }
+function resumeSession(s) {
+  const p = Object.values(state.projects || {}).find((x) => x.dir === s.cwd) || { dir: s.cwd, extraDirs: [], provider: 'claude', name: s.cwd.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'сессия' };
+  launchProject(p, s.id);
+}
+async function addProjectFrom(dir) {
+  const name = await dialog({ title: 'Название проекта', value: (dir || '').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '', ok: 'Далее' });
+  if (name === null) return;
+  const d = await dialog({ title: 'Основная папка', value: dir || state.ui.lastCwd || '', ok: 'Далее' }); if (!d) return;
+  const extra = await dialog({ title: 'Дополнительные папки для доступа', text: 'Через ; (необязательно). Claude получит их как --add-dir.', value: '', ok: 'Далее' }); if (extra === null) return;
+  const prov = await dialog({ title: 'Провайдер по умолчанию', text: 'claude или nauclaude', value: 'claude', ok: 'Создать' }); if (!prov) return;
+  S.addProject(state, { name: name.trim() || d, dir: d.trim(), extraDirs: extra.split(';').map((x) => x.trim()), provider: prov.trim() === 'nauclaude' ? 'nauclaude' : 'claude' });
+  save(); renderSessions();
+}
+function projectMenu(p) {
+  desktop.Menu.popup([
+    { label: 'Запустить', click: () => launchProject(p) },
+    { label: 'Удалить проект (папки не трогаю)', click: async () => { if (await dialog({ title: 'Удалить проект «' + p.name + '»?', ok: 'Удалить', danger: true })) { delete state.projects[p.id]; save(); renderSessions(); } } },
+  ]).catch(() => {});
+}
+
 /* ---------- wiring ---------- */
 function icon() {
   const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
@@ -335,6 +439,11 @@ async function main() {
   $('b-nau').onclick = () => openClaude('nauclaude', 'nauclaude');
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
+  $('m-hosts').onclick = () => setMode('hosts'); $('m-claude').onclick = () => setMode('claude');
+  $('sq').oninput = (e) => { sessionQ = e.target.value; renderSessions(); };
+  $('b-proj').onclick = () => addProjectFrom('');
+  $('b-rescan').onclick = scanSessions;
+  if (state.ui.mode === 'claude') setMode('claude');
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
     else if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) && !document.activeElement?.classList.contains('xterm-helper-textarea')) { e.preventDefault(); $('q').focus(); }
