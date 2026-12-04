@@ -32,3 +32,11 @@ test('placeIntoTree builds source/group folders, no duplicates, keeps manual pla
   assert.equal(again.added, 0);
   assert.equal(s.root.length, 1); assert.equal(s.folders[s.root[0]].name, 'it');
 });
+
+test('classifyFolder: folder with hosts file is one inventory; loose ini files otherwise; skips service dirs', () => {
+  const a = I.classifyFolder([{ name: 'hosts.yml' }, { name: 'group_vars', isDir: true }, { name: 'sub', isDir: true }, { name: 'README.md' }]);
+  assert.equal(a.asDir, true); assert.deepEqual(a.dirs, ['sub']); assert.deepEqual(a.files, []);
+  const b = I.classifyFolder([{ name: 'prod.ini' }, { name: 'ansible.cfg' }, { name: 'requirements.yml' }, { name: 'roles', isDir: true }]);
+  assert.equal(b.asDir, false); assert.deepEqual(b.files, ['prod.ini']); assert.deepEqual(b.dirs, []);
+  assert.equal(I.baseName('C:\\a\\b\\'), 'b'); assert.equal(I.stripExt('x.ini'), 'x');
+});

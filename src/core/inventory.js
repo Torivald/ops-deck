@@ -75,4 +75,23 @@ function placeIntoTree(T, s, hosts, { byGroup = true } = {}) {
   return { added, unsorted };
 }
 
-module.exports = { fromAnsibleJson, applyRules, merge, placeIntoTree };
+const SKIP_DIRS = /^(\.|group_vars$|host_vars$|roles$|playbooks?$|node_modules$|templates?$|files$|molecule$|library$|plugins$|vars$|tasks$|handlers$)/i;
+const DIR_FILES = /^(hosts|inventory)(\.(ini|ya?ml|json|cfg))?$/i;   // file inside an inventory folder: use the whole folder (keeps group_vars)
+const LOOSE_FILE = /\.(ini|ya?ml|inv)$/i;                            // standalone inventory file
+
+// entries: [{name, isDir}] of one folder. Returns {dirs: names to descend into, inventory: 'dir'|{file}|null}
+function classifyFolder(entries) {
+  const files = entries.filter((e) => !e.isDir);
+  const hasDirFile = files.some((f) => DIR_FILES.test(f.name));
+  const loose = files.filter((f) => LOOSE_FILE.test(f.name) && !DIR_FILES.test(f.name) && !/^(ansible|requirements|docker-compose|\.gitlab-ci|.*playbook.*)\./i.test(f.name));
+  return {
+    dirs: entries.filter((e) => e.isDir && !SKIP_DIRS.test(e.name)).map((e) => e.name),
+    asDir: hasDirFile,
+    files: hasDirFile ? [] : loose.map((f) => f.name),
+  };
+}
+
+const baseName = (p) => String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+const stripExt = (n) => n.replace(/\.[^.]+$/, '');
+
+module.exports = { fromAnsibleJson, applyRules, merge, placeIntoTree, classifyFolder, baseName, stripExt };

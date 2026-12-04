@@ -535,30 +535,86 @@ async function readExistingEntries() {
   }
   return entries;
 }
-async function listInventories(dir) {
-  // Each subfolder of `dir` is one inventory (name = folder name). If `dir` has no subfolders, `dir` itself is one inventory.
-  const items = await desktop.fs.readdir(dir).catch(() => null);
-  if (!items) throw new Error('папка недоступна: ' + dir);
-  const skip = /^(\.|group_vars$|host_vars$|roles$|playbooks?$)/i;
-  const subs = items.filter((i) => (i.isDirectory || i.type === 'dir') && !skip.test(i.name));
+const SKIP_COPY = /(^|[\\/])(\.git|node_modules|\.idea|\.vscode)([\\/]|$)/;
+// Folder picker: a browser folder input. If the page gets no real path from it, the picked tree is copied into ~/.ops-deck/inventories.
+function pickDirectory() {
+  return new Promise((resolve) => {
+    const i = document.createElement('input'); i.type = 'file'; i.webkitdirectory = true; i.multiple = true;
+    i.onchange = async () => {
+      const files = [...i.files]; if (!files.length) return resolve(null);
+      const rel0 = files[0].webkitRelativePath; const top = rel0.split('/')[0];
+      if (files[0].path) { const p = files[0].path; return resolve({ path: p.slice(0, p.length - (rel0.length - top.length)), snapshot: false }); }
+      const home = await resolveHome();
+      const root = '~/.ops-deck/inventories/' + top.replace(/[^\p{L}\p{N}._ -]/gu, '_');
+      let n = 0;
+      note('Копирую файлы inventory…', 60000);
+      for (const f of files) {
+        const rel = f.webkitRelativePath.slice(top.length + 1);
+        if (!rel || SKIP_COPY.test(rel) || f.size > 2e6 || n > 5000) continue;
+        const dest = root + '/' + rel; const dir = dest.slice(0, dest.lastIndexOf('/'));
+        try { await desktop.fs.mkdir(dir, { recursive: true }); await desktop.fs.writeFile(dest, new Uint8Array(await f.arrayBuffer())); n++; } catch (e) { if (permHint(e)) return resolve(null); }
+      }
+      const full = home ? home.replace(/[\\/]+$/, '') + '/' + root.slice(2) : root;
+      resolve({ path: isWin ? full.replace(/\//g, '\\') : full, snapshot: true, count: n });
+    };
+    i.addEventListener('cancel', () => resolve(null));
+    i.click();
+  });
+}
+// Walk a folder (depth <= 5) and find everything that looks like an ansible inventory.
+async function discoverInventories(dir) {
   const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
-  const base = dir.replace(/[\\/]+$/, '');
-  if (!subs.length) return [{ name: base.split(/[\\/]/).pop(), path: base }];
-  return subs.map((i) => ({ name: i.name, path: base + sep + i.name }));
+  const join = (a, b) => a.replace(/[\\/]+$/, '') + sep + b;
+  const found = [];
+  const walk = async (path, depth) => {
+    const list = await desktop.fs.readdir(path).catch(() => null);
+    if (!list) return;
+    const entries = list.map((x) => ({ name: x.name, isDir: !!(x.isDirectory || x.type === 'dir' || x.isDir) }));
+    const c = INV.classifyFolder(entries);
+    if (c.asDir) found.push({ name: INV.baseName(path), path });
+    for (const f of c.files) found.push({ name: path === dir ? INV.stripExt(f) : INV.baseName(path) + '-' + INV.stripExt(f), path: join(path, f) });
+    if (depth < 5) for (const d of c.dirs) await walk(join(path, d), depth + 1);
+  };
+  await walk(dir, 0);
+  const uniq = new Map(); for (const f of found) if (!uniq.has(f.path)) uniq.set(f.path, f);
+  return [...uniq.values()];
+}
+function inventoryDialog(initial) {
+  return new Promise((resolve) => {
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:140px;z-index:80';
+    const box = el('div'); box.style.cssText = 'width:520px;max-width:92%;height:fit-content;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
+    box.appendChild(el('div', '', 'Обновить хосты из ansible')).style.fontWeight = '600';
+    box.appendChild(el('div', '', 'Выберите папку с репозиториями inventory — приложение само найдёт в ней все inventory, прочитает хосты и разложит по папкам (имя папки = имя inventory).')).style.color = 'var(--muted)';
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px';
+    const input = el('input'); input.value = initial || ''; input.placeholder = 'C:\\path\\to\\inventories  или  /path/to/inventories'; input.setAttribute('aria-label', 'Папка с inventory');
+    input.style.cssText = 'flex:1;background:var(--raise);border:1px solid var(--line2);border-radius:6px;color:var(--text);padding:8px 10px';
+    const browse = el('button', 'btn', 'Обзор…');
+    row.append(input, browse); box.appendChild(row);
+    const hint = el('div', '', ''); hint.style.cssText = 'color:var(--muted);font-size:12px'; box.appendChild(hint);
+    const btns = el('div'); btns.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+    const no = el('button', 'btn', 'Отмена'); const yes = el('button', 'btn primary', 'Найти и добавить');
+    btns.append(no, yes); box.appendChild(btns); wrap.appendChild(box); document.body.appendChild(wrap);
+    const done = (v) => { wrap.remove(); resolve(v); };
+    browse.onclick = async () => { const r = await pickDirectory(); if (r) { input.value = r.path; hint.textContent = r.snapshot ? `Выбрана папка, скопировано файлов: ${r.count}. Копия лежит в ~/.ops-deck/inventories — после изменений в репозитории выберите папку заново.` : ''; } };
+    no.onclick = () => done(null); yes.onclick = () => done(input.value.trim());
+    wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') done(null); if (e.key === 'Enter') yes.click(); });
+    input.focus();
+  });
 }
 async function updateFromAnsible() {
   state.ui.inventoryDir = state.ui.inventoryDir || '';
   state.ui.inventories = state.ui.inventories || '';
-  const dir = await dialog({ title: 'Папка с inventory', text: 'Путь на этом компьютере. Каждая подпапка — отдельный inventory (имя станет папкой в дереве: it, uni, ai…).', value: state.ui.inventoryDir, ok: 'Дальше' });
+  const dir = await inventoryDialog(state.ui.inventoryDir);
   if (dir === null) return;
-  const extra = await dialog({ title: 'Дополнительно (необязательно)', text: 'Отдельные inventory вне этой папки: имя=путь, через ; . Правила (drop/forceSource/proxyJump) — в ~/.ops-deck/state.json → ui.rules.', value: state.ui.inventories.replace(/\n/g, ' ; '), ok: 'Обновить' });
-  if (extra === null) return;
-  state.ui.inventoryDir = dir.trim();
-  state.ui.inventories = extra.split(';').map((x) => x.trim()).filter(Boolean).join('\n'); save();
+  state.ui.inventoryDir = dir; save();
   const rules = state.ui.rules || {};
   const lists = []; const errors = [];
   const sources = [];
-  if (state.ui.inventoryDir) { try { sources.push(...await listInventories(state.ui.inventoryDir)); } catch (e) { errors.push(e.message); } }
+  if (state.ui.inventoryDir) {
+    try { sources.push(...await discoverInventories(state.ui.inventoryDir)); } catch (e) { errors.push(e.message); }
+    if (!sources.length && !errors.length) errors.push('в папке не нашёл ни одного inventory (ищу hosts/inventory/*.ini/*.yml на глубину до 5 уровней)');
+    else if (sources.length) note('Найдено inventory: ' + sources.map((s) => s.name).join(', '), 8000);
+  }
   for (const line of state.ui.inventories.split('\n')) { const i = line.indexOf('='); if (i > 0) sources.push({ name: line.slice(0, i).trim(), path: line.slice(i + 1).trim() }); }
   for (const { name, path } of sources) {
     try {
