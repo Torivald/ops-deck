@@ -28,6 +28,7 @@ function parseConfig(text, file = '') {
   const entries = [];
   const includes = [];
   let hasMatch = false;
+  let cur = null;
   text.split(/\r?\n/).forEach((raw, i) => {
     const line = raw.replace(/#.*$/, '').trim();
     if (!line) return;
@@ -36,11 +37,16 @@ function parseConfig(text, file = '') {
     const key = m[1].toLowerCase();
     const value = m[2].trim();
     if (key === 'host') {
-      entries.push({ patterns: value.split(/\s+/).map((s) => s.replace(/^"|"$/g, '')), file, line: i + 1, text: line });
-    } else if (key === 'include') {
-      includes.push(...value.split(/\s+/));
+      cur = { patterns: value.split(/\s+/).map((s) => s.replace(/^"|"$/g, '')), file, line: i + 1, text: line, options: {} };
+      entries.push(cur);
     } else if (key === 'match') {
       hasMatch = true;
+      cur = null;
+    } else if (cur && key !== 'include') {
+      if (!(key in cur.options)) cur.options[key] = value;
+    }
+    if (key === 'include') {
+      includes.push(...value.split(/\s+/));
     }
   });
   return { entries, includes, hasMatch };

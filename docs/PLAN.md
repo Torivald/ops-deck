@@ -18,6 +18,7 @@
 8. Updates: check GitHub releases, show changes, install on click, verify checksum.
 9. Providers: built-in Anthropic subscription plus user-defined Anthropic-compatible endpoints (name, base URL, token, model mapping with context-size flags). Applied as per-tab environment variables only; tokens in the OS secret store; per-project default provider; connection test; "continue on another provider" button (handoff + new tab). Profiles export providers without tokens.
 10. Local models: manage local runtimes (Ollama first): status, installed models, load/unload, start/stop, GPU memory guard (for example unload before image generation). Routing policy editor: what is delegated to the local model (bulk reading, drafts, logs) and what stays with Claude (decisions, security, money). The app exposes a local-model tool to Claude sessions (MCP) so Claude can delegate and then verify the draft. Usage stats per project.
+11. Projects and sessions (Claude side, organized like hosts): projects with a main folder, extra folders Claude may access (`--add-dir`), default provider and notes; folders/lists/sub-lists with drag and drop and search, same as the host tree. Session history read locally from `~/.claude/projects` (title from the first prompt, date, size, project), searchable across all projects, resume with `claude --resume <id>`, pin/archive, new session in a project with its folders and provider. Nothing leaves the computer.
 
 ## Order
 1. Launchers, provider cleanup, hooks, secrets plan.

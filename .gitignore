@@ -9,3 +9,4 @@ worklog-journal/
 *.key
 node_modules/
 dist/
+dist/

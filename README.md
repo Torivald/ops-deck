@@ -20,6 +20,7 @@ Credentials and keys stay in your local environment.
 - Worklog and handoff helpers
 - First-run wizard to choose modules; settings to toggle them later
 - Provider manager: add and switch Anthropic-compatible providers per project
+- Projects and session history for Claude, organized like hosts
 - Local models: manage Ollama-style runtimes and let Claude delegate routine work to them
 - Update check from GitHub releases (checksum verified)
 
