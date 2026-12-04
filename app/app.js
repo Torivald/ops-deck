@@ -452,16 +452,32 @@ async function readExistingEntries() {
   }
   return entries;
 }
+async function listInventories(dir) {
+  // Each subfolder of `dir` is one inventory (name = folder name). If `dir` has no subfolders, `dir` itself is one inventory.
+  const items = await desktop.fs.readdir(dir).catch(() => null);
+  if (!items) throw new Error('папка недоступна: ' + dir);
+  const skip = /^(\.|group_vars$|host_vars$|roles$|playbooks?$)/i;
+  const subs = items.filter((i) => (i.isDirectory || i.type === 'dir') && !skip.test(i.name));
+  const sep = dir.includes('\\') && !dir.includes('/') ? '\\' : '/';
+  const base = dir.replace(/[\\/]+$/, '');
+  if (!subs.length) return [{ name: base.split(/[\\/]/).pop(), path: base }];
+  return subs.map((i) => ({ name: i.name, path: base + sep + i.name }));
+}
 async function updateFromAnsible() {
+  state.ui.inventoryDir = state.ui.inventoryDir || '';
   state.ui.inventories = state.ui.inventories || '';
-  const cfg = await dialog({ title: 'Инвентари ansible', text: 'По одному на строку: имя=путь. Имя станет папкой (it, uni, ai…). Правила (drop/forceSource/proxyJump) — в ~/.ops-deck/state.json → ui.rules.', value: state.ui.inventories.replace(/\n/g, ' ; '), ok: 'Обновить' });
-  if (cfg === null) return;
-  state.ui.inventories = cfg.split(';').map((x) => x.trim()).filter(Boolean).join('\n'); save();
+  const dir = await dialog({ title: 'Папка с inventory', text: 'Путь на этом компьютере. Каждая подпапка — отдельный inventory (имя станет папкой в дереве: it, uni, ai…).', value: state.ui.inventoryDir, ok: 'Дальше' });
+  if (dir === null) return;
+  const extra = await dialog({ title: 'Дополнительно (необязательно)', text: 'Отдельные inventory вне этой папки: имя=путь, через ; . Правила (drop/forceSource/proxyJump) — в ~/.ops-deck/state.json → ui.rules.', value: state.ui.inventories.replace(/\n/g, ' ; '), ok: 'Обновить' });
+  if (extra === null) return;
+  state.ui.inventoryDir = dir.trim();
+  state.ui.inventories = extra.split(';').map((x) => x.trim()).filter(Boolean).join('\n'); save();
   const rules = state.ui.rules || {};
   const lists = []; const errors = [];
-  for (const line of state.ui.inventories.split('\n')) {
-    const i = line.indexOf('='); if (i < 1) continue;
-    const name = line.slice(0, i).trim(); const path = line.slice(i + 1).trim();
+  const sources = [];
+  if (state.ui.inventoryDir) { try { sources.push(...await listInventories(state.ui.inventoryDir)); } catch (e) { errors.push(e.message); } }
+  for (const line of state.ui.inventories.split('\n')) { const i = line.indexOf('='); if (i > 0) sources.push({ name: line.slice(0, i).trim(), path: line.slice(i + 1).trim() }); }
+  for (const { name, path } of sources) {
     try {
       const r = await runCmd('ansible-inventory', ['-i', path, '--list']);
       lists.push(INV.applyRules(INV.fromAnsibleJson(JSON.parse(r.stdout ?? r)), name, rules));
