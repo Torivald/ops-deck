@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -1240,6 +1240,74 @@ function grantDialog(prefillPattern) {
   });
 }
 
+/* ---------- settings, first-run wizard, update check ---------- */
+const cfg = () => (state.ui.settings = state.ui.settings || { updateCheck: true });
+async function checkUpdates(manual) {
+  let rel = null, err = '';
+  try { const r = await fetch(UPD.releaseUrl(), { headers: { Accept: 'application/vnd.github+json' } }); if (r.status === 404) rel = null; else if (r.ok) rel = await r.json(); else err = 'HTTP ' + r.status; }
+  catch (e) {
+    const r = await runCmd('curl', ['-sS', '-m', '15', '-H', 'Accept: application/vnd.github+json', UPD.releaseUrl()]);
+    const j = tryJson(r.out); if (j && j.tag_name) rel = j; else if (!j) err = firstLine(r.err) || 'нет связи с GitHub';
+  }
+  state.ui.lastUpdateCheck = Date.now(); save();
+  if (err) { if (manual) note('Проверка обновлений не удалась: ' + err); return { state: 'error', text: err }; }
+  const res = UPD.evaluate(APP_VERSION, rel);
+  state.ui.updateInfo = res.state === 'newer' ? res : null; save();
+  if (manual || res.state === 'newer') note(res.text + (res.url ? ' ' + res.url : ''), 15000);
+  return res;
+}
+async function toolChecks() {
+  const out = [];
+  for (const [name, cmd, args, why] of [['claude', providerCmd('claude'), ['--version'], 'без него нет вкладок claude'], ['git', 'git', ['--version'], 'клонирование проектов'], ['ssh', 'ssh', ['-V'], 'подключения к хостам'], ['ansible-inventory', 'ansible-inventory', ['--version'], 'иначе inventory читается встроенным разбором'], ...(isWin ? [['wsl', 'wsl', ['--status'], 'запасной путь для ansible']] : [])]) {
+    const r = await runCmd(cmd, args); const text = (r.out + ' ' + r.err).trim();
+    out.push({ name, why, ok: !!text && !/not recognized|не является|ENOENT|not found|не найден|cannot find/i.test(text), text: firstLine(text) });
+  }
+  return out;
+}
+function toggleRow(box, label, hint, get, set) {
+  const r = el('label'); r.style.cssText = 'display:flex;gap:10px;align-items:flex-start;cursor:pointer';
+  const c = el('input'); c.type = 'checkbox'; c.checked = !!get(); c.onchange = () => { set(c.checked); save(); };
+  const t = el('div'); t.appendChild(el('div', '', label)); if (hint) t.appendChild(el('div', '', hint)).style.cssText = 'font-size:12px;color:var(--muted)';
+  r.append(c, t); box.appendChild(r);
+}
+async function settingsDialog() {
+  return modal((box, close) => {
+    box.appendChild(el('div', '', 'Настройки · Ops Deck ' + APP_VERSION)).style.fontWeight = '600';
+    toggleRow(box, 'Проверять обновления раз в сутки', 'Запрос к GitHub (releases/latest). Ничего не отправляется, кроме самого запроса.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
+    const um = el('div'); um.style.cssText = 'font-size:12px;color:var(--muted);min-height:16px'; um.textContent = state.ui.updateInfo ? state.ui.updateInfo.text + ' ' + state.ui.updateInfo.url : (state.ui.lastUpdateCheck ? 'Последняя проверка: ' + new Date(state.ui.lastUpdateCheck).toLocaleString() : '');
+    box.appendChild(um);
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+    const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; row.appendChild(b); return b; };
+    mk('Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); });
+    mk('Разрешения (full-access)', () => permissionsPanel(false));
+    mk('Провайдеры', providersDialog); mk('Менеджер Claude', () => claudeManager());
+    mk('Мастер первого запуска', async () => { close(); await wizard(); });
+    box.appendChild(row);
+    const c = el('button', 'btn', 'Закрыть'); c.style.alignSelf = 'flex-end'; c.onclick = () => close(); box.appendChild(c);
+  }, 560);
+}
+async function wizard() {
+  return modal((box, close) => {
+    box.appendChild(el('div', '', 'Добро пожаловать в Ops Deck')).style.cssText = 'font-weight:600;font-size:15px';
+    box.appendChild(el('div', '', 'Короткая проверка окружения и первые шаги. Всё необязательно: к мастеру можно вернуться из «Настройки».')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
+    const tools = el('div'); tools.textContent = 'Проверяю установленные программы…'; tools.style.cssText = 'font-size:13px;line-height:1.7'; box.appendChild(tools);
+    toolChecks().then((list) => { tools.textContent = ''; for (const t of list) { const d = el('div', '', (t.ok ? '✓ ' : '✗ ') + t.name + ' — ' + (t.ok ? t.text.slice(0, 50) : t.why)); d.style.color = t.ok ? '#4cc9b0' : 'var(--muted)'; tools.appendChild(d); } });
+    box.appendChild(el('div', '', 'Первые шаги')).style.cssText = 'font-weight:600;margin-top:4px';
+    const steps = el('div'); steps.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
+    const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; steps.appendChild(b); };
+    mk('Импорт хостов из ~/.ssh/config', () => { close(); importSsh(); });
+    mk('Папка с ansible inventory', () => { close(); updateFromAnsible(); });
+    mk('Импорт SecureCRT', () => { close(); importSecureCrt(); });
+    mk('Провайдеры', providersDialog);
+    mk('Доступ Claude к хостам', () => grantDialog(''));
+    box.appendChild(steps);
+    toggleRow(box, 'Проверять обновления раз в сутки', 'Только запрос к GitHub.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
+    const done = el('button', 'btn primary', 'Готово'); done.style.alignSelf = 'flex-end';
+    done.onclick = () => { state.ui.wizardDone = true; save(); close(); };
+    box.appendChild(done);
+  }, 600);
+}
+
 /* ---------- settings / permissions ---------- */
 function apiSurface(obj, prefix = 'desktop', depth = 0, out = []) {
   if (!obj || depth > 2) return out;
@@ -1308,6 +1376,8 @@ async function main() {
   await detectNauclaude(); providers();
   await seedProjects();
   render(); renderTabs();
+  if (!state.ui.wizardDone) setTimeout(wizard, 400);
+  else if (cfg().updateCheck && UPD.shouldCheck(state.ui.lastUpdateCheck, Date.now())) setTimeout(() => checkUpdates(false), 3000);
   $('q').oninput = (e) => { filter.q = e.target.value; render(); };
   $('b-new').onclick = () => newFolder(null);
   $('b-imp').onclick = importSsh;
@@ -1323,7 +1393,7 @@ async function main() {
   $('b-mgr').onclick = () => claudeManager();
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
-  $('b-set').onclick = () => permissionsPanel(false);
+  $('b-set').onclick = settingsDialog;
   $('b-file').onclick = pickFiles;
   $('b-shot').onclick = () => pasteScreenshot().then((ok) => { if (!ok) note('Картинку из буфера получить не удалось.' + shotErr + ' Win+Shift+S копирует в буфер; если уже копировали — пришлите этот текст.', 15000); });
   $('note').onclick = async () => { if (window.getSelection().toString()) return; if (await copyText($('note').textContent)) $('note').style.borderColor = '#4cc9b0'; };
