@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -445,6 +445,7 @@ function palette() {
     ['Действие', 'Новый claude', () => openClaude('claude', 'claude')],
     ['Действие', 'Новый nauclaude', () => openClaude(providerCmd('nauclaude'), 'nauclaude')],
     ['Действие', 'Провайдеры', () => providersDialog()],
+    ['Действие', 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)', () => claudeManager()],
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
     ['Действие', 'Импорт из ~/.ssh/config', importSsh],
@@ -761,6 +762,112 @@ async function continueElsewhere(s) {
   const p = Object.values(state.projects || {}).find((x) => x.dir === s.cwd) || { dir: s.cwd, extraDirs: [], name: s.cwd.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'сессия' };
   await launchProject({ ...p, provider: to }, null, false, 'Прочитай файл ' + bp + ' — это выжимка предыдущей сессии. Продолжи работу с того места, где она остановилась.');
   note('Новая вкладка на «' + provName(to) + '». Выжимка: ' + bp, 10000);
+}
+
+/* ---------- Claude manager: MCP / skills / plugins / CLAUDE.md ---------- */
+const claudeHome = async () => ((await resolveHome()) || '').replace(/[\\/]+$/, '') + '/.claude';
+async function readText(path) { return desktop.fs.readFile(path, 'utf8').catch(() => null); }
+// backup next to the file, then write
+async function safeWrite(path, text) {
+  const old = await readText(path);
+  if (old !== null) await desktop.fs.writeFile(path + '.bak-opsdeck-' + new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19), old, 'utf8');
+  await desktop.fs.writeFile(path, text, 'utf8');
+}
+function diffView(d) {
+  const box = el('div'); box.style.cssText = 'font:12px/1.5 ui-monospace,Consolas,monospace;background:#0f1218;border:1px solid var(--line2);border-radius:6px;padding:8px;max-height:260px;overflow:auto;white-space:pre-wrap';
+  for (const l of CC.foldDiff(d, 2)) {
+    const r = el('div', '', (l.t === '…' ? '⋯' : l.t + ' ' + l.s));
+    r.style.color = l.t === '+' ? '#4cc9b0' : l.t === '-' ? '#ff8a80' : 'var(--muted)'; box.appendChild(r);
+  }
+  if (!d.added && !d.removed) box.textContent = 'Изменений нет.';
+  return box;
+}
+function confirmBox(title, lines, ok) {
+  return modal((box, close) => {
+    box.appendChild(el('div', '', title)).style.fontWeight = '600';
+    for (const l of lines) { const d = el('div', 'mono', l); d.style.cssText = 'background:#0f1218;border-radius:6px;padding:8px;word-break:break-all;font-size:12px'; box.appendChild(d); }
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+    const no = el('button', 'btn', 'Отмена'), yes = el('button', 'btn primary', ok || 'Выполнить');
+    no.onclick = () => close(false); yes.onclick = () => close(true); row.append(no, yes); box.appendChild(row);
+  }, 560).then((v) => !!v);
+}
+async function claudeManager(tab0) {
+  let tab = tab0 || 'mcp';
+  const ch = await claudeHome();
+  return modal((box, close) => {
+    const body = el('div'); body.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+    const draw = async () => {
+      box.textContent = '';
+      const bar = el('div'); bar.style.cssText = 'display:flex;gap:6px;align-items:center';
+      for (const [id, l] of [['mcp', 'MCP-серверы'], ['skills', 'Skills'], ['plugins', 'Плагины'], ['md', 'CLAUDE.md']]) { const b = el('button', 'btn' + (id === tab ? ' primary' : ''), l); b.onclick = () => { tab = id; draw(); }; bar.appendChild(b); }
+      const x = el('button', 'btn', 'Закрыть'); x.style.marginLeft = 'auto'; x.onclick = () => close(); bar.appendChild(x);
+      box.append(bar, body); body.textContent = '';
+      body.appendChild(el('div', '', 'Установка, удаление и правки — только после вашего подтверждения; перед записью файлы копируются в .bak-opsdeck-*.')).style.cssText = 'color:var(--muted);font-size:12px';
+      if (tab === 'mcp') await drawMcp(); else if (tab === 'skills') await drawSkills(); else if (tab === 'plugins') await drawPlugins(); else await drawMd();
+    };
+    const msgBox = () => { const m = el('div'); m.style.cssText = 'font-size:12px;white-space:pre-wrap;min-height:16px'; return m; };
+    async function drawMcp() {
+      const m = msgBox(); const list = el('div'); body.append(list, m);
+      list.textContent = 'Проверяю серверы (claude mcp list)…';
+      const r = await runCmd(providerCmd('claude'), ['mcp', 'list']);
+      const items = CC.parseMcpList(r.out); list.textContent = '';
+      if (!items.length) list.appendChild(el('div', '', r.err ? 'Не удалось получить список: ' + firstLine(r.err) : 'Серверов нет.')).style.color = 'var(--muted)';
+      for (const it of items) {
+        const row = el('div', 'row host'); row.append(el('span', 'name', it.name), el('span', 'tag', { ok: 'работает', fail: 'не отвечает', auth: 'нужна авторизация', unknown: '?' }[it.status]), el('span', 'n mono', it.target.slice(0, 60)));
+        row.title = it.target + '\n' + it.raw;
+        const del = el('button', 'btn', 'Удалить'); del.onclick = async () => { if (await confirmBox('Удалить MCP-сервер «' + it.name + '»?', ['claude mcp remove ' + it.name], 'Удалить')) { const rr = await runCmd(providerCmd('claude'), ['mcp', 'remove', it.name]); m.textContent = firstLine(rr.out + rr.err); draw(); } };
+        row.appendChild(del); list.appendChild(row);
+      }
+      const f = el('div'); f.style.cssText = 'display:grid;grid-template-columns:130px 100px 1fr auto;gap:8px;margin-top:6px';
+      const name = el('input'); name.placeholder = 'имя'; const tr = el('select'); for (const t of ['stdio', 'http', 'sse']) { const o = el('option', '', t); o.value = t; tr.appendChild(o); }
+      const tg = el('input'); tg.placeholder = 'команда (npx -y пакет) или URL'; for (const i of [name, tr, tg]) i.style.cssText = fieldCss;
+      const add = el('button', 'btn primary', 'Добавить');
+      add.onclick = async () => {
+        let args; try { args = CC.mcpAddArgs({ name: name.value.trim(), transport: tr.value, target: tg.value.trim() }); } catch (e) { m.style.color = '#ff8a80'; m.textContent = e.message; return; }
+        if (!(await confirmBox('Добавить MCP-сервер', ['claude ' + args.join(' '), 'Сервер получит доступ к тому, что умеет сам: проверьте источник.'], 'Добавить'))) return;
+        const rr = await runCmd(providerCmd('claude'), args); m.style.color = 'var(--muted)'; m.textContent = firstLine(rr.out + rr.err) || 'Готово.'; draw();
+      };
+      f.append(name, tr, tg, add); body.insertBefore(f, m);
+    }
+    async function drawSkills() {
+      const list = el('div'); body.appendChild(list);
+      const dirs = await desktop.fs.readdir(ch + '/skills').catch(() => []);
+      let n = 0;
+      for (const d of dirs) {
+        const md = await readText(ch + '/skills/' + d.name + '/SKILL.md'); if (md === null) continue; n++;
+        const k = CC.skillInfo(d.name, md); const row = el('div', 'row host'); row.append(el('span', 'name', k.name), el('span', 'n', k.description.slice(0, 110))); row.title = k.description; list.appendChild(row);
+      }
+      if (!n) list.appendChild(el('div', '', 'В ~/.claude/skills ничего нет. Skills из плагинов — на вкладке «Плагины».')).style.color = 'var(--muted)';
+    }
+    async function drawPlugins() {
+      const path = ch + '/settings.json'; const txt = await readText(path); const m = msgBox();
+      if (txt === null) return body.appendChild(el('div', '', 'Файл ~/.claude/settings.json не найден.'));
+      const st = CC.parseSettings(txt);
+      if (!st.ok) return body.appendChild(el('div', '', 'settings.json не читается: ' + st.error));
+      body.appendChild(el('div', '', 'Хуков: ' + st.hooks + ' · правил deny: ' + st.deny.length + ' · allow: ' + st.allow.length + (st.model ? ' · модель: ' + st.model : ''))).style.cssText = 'font-size:12px';
+      if (!st.plugins.length) body.appendChild(el('div', '', 'Включённых плагинов нет.')).style.color = 'var(--muted)';
+      for (const p of st.plugins) {
+        const row = el('div', 'row host'); row.append(el('span', 'name', p.id), el('span', 'tag', p.enabled ? 'включён' : 'выключен'));
+        const b = el('button', 'btn', p.enabled ? 'Выключить' : 'Включить');
+        b.onclick = async () => { const next = CC.setPluginEnabled(txt, p.id, !p.enabled); if (await confirmBox((p.enabled ? 'Выключить' : 'Включить') + ' плагин ' + p.id + '?', ['Изменится только enabledPlugins в ~/.claude/settings.json', 'Копия: settings.json.bak-opsdeck-…', 'Действует в новых сессиях.'])) { await safeWrite(path, next); draw(); } };
+        row.appendChild(b); body.appendChild(row);
+      }
+      body.appendChild(m);
+    }
+    async function drawMd() {
+      const sel = el('input'); sel.value = state.ui.mdPath || (ch + '/CLAUDE.md'); sel.style.cssText = fieldCss; sel.setAttribute('aria-label', 'Путь к CLAUDE.md');
+      const ta = el('textarea'); ta.rows = 16; ta.style.cssText = fieldCss + ';font:12px/1.5 ui-monospace,Consolas,monospace';
+      const view = el('div'); const m = msgBox(); let orig = '';
+      const load = async () => { const t = await readText(sel.value.trim()); orig = t === null ? '' : t; ta.value = orig; state.ui.mdPath = sel.value.trim(); save(); view.textContent = ''; m.style.color = 'var(--muted)'; m.textContent = t === null ? 'Файла нет — будет создан при сохранении.' : t.split('\n').length + ' строк, ' + t.length + ' знаков.'; };
+      const row = el('div'); row.style.cssText = 'display:flex;gap:8px';
+      const ld = el('button', 'btn', 'Открыть'), df = el('button', 'btn', 'Показать изменения'), sv = el('button', 'btn primary', 'Сохранить');
+      ld.onclick = load;
+      df.onclick = () => { view.textContent = ''; view.appendChild(diffView(CC.lineDiff(orig, ta.value))); };
+      sv.onclick = async () => { const d = CC.lineDiff(orig, ta.value); if (!d.added && !d.removed) { m.textContent = 'Изменений нет.'; return; } if (!(await confirmBox('Сохранить ' + sel.value.trim() + '?', ['+' + d.added + ' / −' + d.removed + ' строк', 'Предыдущая версия сохранится рядом как .bak-opsdeck-…']))) return; await safeWrite(sel.value.trim(), ta.value); await load(); m.style.color = '#4cc9b0'; m.textContent = 'Сохранено.'; };
+      row.append(ld, df, sv); body.append(sel, row, ta, view, m); await load();
+    }
+    draw();
+  }, 760);
 }
 
 async function launchProject(p, resumeId, withPrompt, customPrompt) {
@@ -1213,6 +1320,7 @@ async function main() {
   $('b-claude').onclick = () => openClaude('claude', 'claude');
   $('b-nau').onclick = () => openClaude(providerCmd('nauclaude'), 'nauclaude');
   $('b-prov').onclick = providersDialog;
+  $('b-mgr').onclick = () => claudeManager();
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
   $('b-set').onclick = () => permissionsPanel(false);
