@@ -5,6 +5,9 @@ CLI, SSH sessions and everyday DevOps tools into one window.
 
 **Status: 0.0.1 Init.** Planning stage, no code yet. See [docs/PLAN.md](docs/PLAN.md).
 
+## Install
+Two forms, same code: the claude.ai artifact ("install as app" in Claude) and a standalone desktop app with installers — Windows `OpsDeck-Setup-x.y.z.exe` (+ portable exe), Linux AppImage and `.deb` — attached to [GitHub releases](https://github.com/Torivald/ops-deck/releases). The standalone shell needs no Claude account; see [docs/DESKTOP.md](docs/DESKTOP.md).
+
 ## Idea
 Ops Deck is a thin shell around tools you already use: it embeds the real
 `claude` CLI and your system `ssh` in terminal tabs and adds an inventory,

@@ -1,0 +1,83 @@
+'use strict';
+// Preload: exposes `claude.use('desktop')` with the same surface the Ops Deck page uses in Claude's installed app.
+// Nothing else is exposed to the page; contextIsolation stays on.
+const { contextBridge, ipcRenderer } = require('electron');
+
+const unwrap = (r) => {
+  if (r && r.error) { const e = new Error(r.error.message); e.code = r.error.code; throw e; }
+  return r ? r.value : undefined;
+};
+const call = (ch, ...args) => ipcRenderer.invoke(ch, ...args).then(unwrap);
+
+/* ---------- terminals (pty): spawn is synchronous like in Claude's runtime, then events stream in ---------- */
+const ptys = new Map();
+ipcRenderer.on('pty:data', (_e, id, chunk) => { const h = ptys.get(id); if (h) h._cbs.data.forEach((cb) => cb(chunk)); });
+ipcRenderer.on('pty:exit', (_e, id, info) => { const h = ptys.get(id); if (h) { ptys.delete(id); h._cbs.exit.forEach((cb) => cb(info)); } });
+ipcRenderer.on('pty:error', (_e, id, err) => { const h = ptys.get(id); if (h) h._cbs.error.forEach((cb) => cb(Object.assign(new Error(err.message), { code: err.code }))); });
+
+function ptySpawn(file, args, opts) {
+  const r = ipcRenderer.sendSync('pty:spawn', file, args, opts); // synchronous: the page relies on spawn throwing
+  if (!r || r.error) { const e = new Error(r ? r.error : 'pty spawn failed'); if (r && r.error && r.code) e.code = r.code; throw e; }
+  const h = {
+    _cbs: { data: [], exit: [], error: [] },
+    onData(cb) { this._cbs.data.push(cb); },
+    onExit(cb) { this._cbs.exit.push(cb); },
+    onError(cb) { this._cbs.error.push(cb); },
+    write(d) { return call('pty:write', r.id, d); },
+    resize(cols, rows) { return call('pty:resize', r.id, cols, rows); },
+    kill() { return call('pty:kill', r.id); },
+  };
+  ptys.set(r.id, h);
+  return h;
+}
+
+/* ---------- context menus: clicks come back by index ---------- */
+const menuCbs = new Map();
+ipcRenderer.on('menu:click', (_e, key) => { const cb = menuCbs.get(key); if (cb) { menuCbs.delete(key); try { cb(); } catch (e) { console.error(e); } } });
+function menuPopup(items) {
+  const flat = [];
+  const walk = (arr, prefix) => arr.map((it, i) => {
+    const key = prefix + String(i);
+    const out = { ...it };
+    if (typeof it.click === 'function') { menuCbs.set(key, it.click); out.click = key; }
+    if (Array.isArray(it.submenu)) out.submenu = walk(it.submenu, key + '/');
+    flat.push(key);
+    return out;
+  });
+  return call('menu:popup', walk(items || [], ''));
+}
+
+/* ---------- the desktop object ---------- */
+const fsProxy = {};
+for (const op of ['readFile', 'writeFile', 'appendFile', 'readdir', 'stat', 'lstat', 'exists', 'mkdir', 'rm'])
+  fsProxy[op] = (p, ...rest) => call('fsCall', op, [p, ...rest]);
+
+const desktop = {
+  install: { state: async () => 'installed', open: async () => ({ ok: true }), request: async () => ({ ok: true }) },
+  fs: fsProxy,
+  os: {
+    platform: () => call('osCall', 'platform'),
+    homedir: () => call('osCall', 'homedir'),
+    hostname: () => call('osCall', 'hostname'),
+    tmpdir: () => call('osCall', 'tmpdir'),
+  },
+  childProcess: {
+    execFile: (cmd, args, opts) => call('cpCall', 'execFile', [cmd, args, opts]),
+    exec: (cmd, opts) => call('cpCall', 'exec', [cmd, opts]),
+  },
+  pty: { spawn: ptySpawn },
+  Menu: { popup: menuPopup },
+  window: { setOptions: (o) => call('win:setOptions', o) },
+  app: { dock: { setIcon: (dataUrl) => call('app:setIcon', dataUrl) } },
+  notification: { show: (n) => call('notify', n) },
+  // The shell has direct access (it is the app itself); report everything as granted.
+  permissions: {
+    state: async () => ({ permissions: { 'full-access': 'granted', notifications: 'granted' } }),
+    request: async () => ({ ok: true, granted: ['full-access', 'notifications'], note: 'оболочка Ops Deck имеет доступ напрямую' }),
+    manage: async () => ({ note: 'права выдаются самим приложением Ops Deck, внешних разрешений нет' }),
+  },
+};
+
+contextBridge.exposeInMainWorld('claude', {
+  use: (name) => (name === 'desktop' ? Promise.resolve(desktop) : Promise.reject(new Error('unknown capability: ' + name))),
+});

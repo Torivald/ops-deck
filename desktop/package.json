@@ -1,0 +1,97 @@
+{
+  "name": "ops-deck-desktop",
+  "productName": "Ops Deck",
+  "version": "0.0.1",
+  "description": "Ops Deck: терминалы, SSH-хосты и сессии Claude в одном окне",
+  "main": "main.js",
+  "author": "Torivald",
+  "license": "MIT",
+  "private": true,
+  "desktopName": "ops-deck.desktop",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Torivald/ops-deck.git"
+  },
+  "homepage": "https://github.com/Torivald/ops-deck",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "prepare-app": "cd .. && node scripts/build.js && node scripts/build-desktop.js",
+    "smoke": "electron . --no-sandbox",
+    "dist": "electron-builder"
+  },
+  "dependencies": {
+    "node-pty": "^1.1.0"
+  },
+  "devDependencies": {
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0",
+    "js-yaml": "4.1.0",
+    "@xterm/xterm": "5.5.0",
+    "@xterm/addon-fit": "0.10.0"
+  },
+  "build": {
+    "appId": "io.github.torivald.opsdeck",
+    "productName": "Ops Deck",
+    "executableName": "ops-deck",
+    "asar": true,
+    "icon": "build/icon.png",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "api.js",
+      "app/**",
+      "build/icon.png"
+    ],
+    "npmRebuild": false,
+    "publish": null,
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "OpsDeck-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "OpsDeck-Portable-${version}.${ext}"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "syncDesktopName": true,
+      "artifactName": "ops-deck-${version}-${arch}.${ext}"
+    },
+    "deb": {
+      "artifactName": "ops-deck_${version}_${arch}.${ext}"
+    }
+  },
+  "allowScripts": {
+    "electron@35.7.5": true,
+    "node-pty@1.1.0": true,
+    "electron-winstaller@5.4.0": true
+  }
+}
