@@ -1,4 +1,7 @@
 # Changelog
 
+## Unreleased
+- Providers: own Anthropic-compatible endpoints (encrypted token, per-tab environment, model map), connection test, per-project provider, "continue on another provider" via a session brief. See docs/PROVIDERS.md.
+
 ## 0.0.1 - Init
 - Project plan and scope fixed (see docs/PLAN.md). No code yet.

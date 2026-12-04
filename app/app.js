@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -444,6 +444,7 @@ function palette() {
   const actions = [
     ['Действие', 'Новый claude', () => openClaude('claude', 'claude')],
     ['Действие', 'Новый nauclaude', () => openClaude(providerCmd('nauclaude'), 'nauclaude')],
+    ['Действие', 'Провайдеры', () => providersDialog()],
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
     ['Действие', 'Импорт из ~/.ssh/config', importSsh],
@@ -571,6 +572,7 @@ function renderSessions() {
     r.oncontextmenu = (e) => { e.preventDefault(); desktop.Menu.popup([
       { label: live ? 'Перейти к открытой вкладке' : 'Продолжить сессию', click: () => resumeSession(s) },
       { label: state.pinned[s.id] ? 'Открепить' : 'Закрепить', click: () => { state.pinned[s.id] = !state.pinned[s.id]; save(); renderSessions(); } },
+      { label: 'Продолжить на другом провайдере…', click: () => continueElsewhere(s) },
       { label: 'Скопировать ID сессии', click: () => copyText(s.id) },
     ]).catch(() => {}); };
     box.appendChild(r);
@@ -601,15 +603,178 @@ async function detectNauclaude() {
     if (await desktop.fs.exists(full).catch(() => false)) { state.ui.nauclaudePath = full.replace(/\//g, '\\'); save(); return; }
   }
 }
-async function launchProject(p, resumeId, withPrompt) {
+/* ---------- providers ---------- */
+function providers() {
+  if (!state.providers || !state.providers.claude) state.providers = { ...PV.defaultProviders(state.ui.nauclaudePath), ...(state.providers || {}) };
+  if (state.providers.nauclaude && state.providers.nauclaude.kind === 'launcher' && state.ui.nauclaudePath) state.providers.nauclaude.cmd = state.ui.nauclaudePath;
+  return state.providers;
+}
+const provName = (id) => (providers()[id] || { name: id }).name;
+async function opsPath(rel) { const h = ((await resolveHome()) || '').replace(/[\\/]+$/, ''); const full = h + '/.ops-deck/' + rel; return isWin ? full.replace(/\//g, '\\') : full; }
+const secretFile = (id) => opsPath('secrets/' + id + (isWin ? '.dpapi' : '.token'));
+async function hasToken(id) { return desktop.fs.exists(await secretFile(id)).catch(() => false); }
+async function saveToken(id, token) {
+  await desktop.fs.mkdir('~/.ops-deck/secrets', { recursive: true });
+  const dest = await secretFile(id);
+  if (isWin) {
+    // DPAPI: only this Windows user on this PC can decrypt the file. The plain temp file is removed right away.
+    const tmp = await opsPath('secrets/.in-' + id);
+    await desktop.fs.writeFile(tmp, token, 'utf8');
+    const ps = "$t=Get-Content -Raw -LiteralPath '" + tmp.replace(/'/g, "''") + "'; ConvertTo-SecureString $t.Trim() -AsPlainText -Force | ConvertFrom-SecureString | Set-Content -LiteralPath '" + dest.replace(/'/g, "''") + "'";
+    const r = await runCmd('powershell', ['-NoProfile', '-Command', ps]);
+    await desktop.fs.rm(tmp).catch(() => {});
+    if (!(await desktop.fs.exists(dest).catch(() => false))) throw new Error('не удалось зашифровать токен: ' + firstLine(r.err));
+  } else {
+    await desktop.fs.writeFile(dest, token.trim(), 'utf8');
+    await runCmd('chmod', ['600', dest]);
+  }
+}
+async function deleteToken(id) { await desktop.fs.rm(await secretFile(id)).catch(() => {}); }
+async function writeScripts(p) {
+  await desktop.fs.mkdir('~/.ops-deck/run', { recursive: true });
+  const secretPath = await secretFile(p.id);
+  const script = await opsPath('run/' + p.id + (isWin ? '.ps1' : '.sh'));
+  await desktop.fs.writeFile(script, PV.renderLauncher(p, { platform: isWin ? 'win32' : 'linux', secretPath }), 'utf8');
+  return script;
+}
+// {command, prefix} for starting claude through provider `id`; endpoint providers go through a generated script.
+async function providerSpec(id) {
+  const p = providers()[id] || providers().claude;
+  if (p.kind === 'endpoint') {
+    if (!(await hasToken(p.id))) throw new Error('для «' + p.name + '» не сохранён токен — откройте «Провайдеры»');
+    return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p) });
+  }
+  return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', nauPath: state.ui.nauclaudePath });
+}
+async function testProvider(p) {
+  if (p.kind !== 'endpoint') return { ok: true, text: 'Для этого типа проверка не нужна — проверьте запуском.' };
+  if (!(await hasToken(p.id))) return { ok: false, text: 'Токен не сохранён.' };
+  const script = await opsPath('run/test-' + p.id + (isWin ? '.ps1' : '.sh'));
+  await desktop.fs.mkdir('~/.ops-deck/run', { recursive: true });
+  await desktop.fs.writeFile(script, PV.renderTest(p, { platform: isWin ? 'win32' : 'linux', secretPath: await secretFile(p.id) }), 'utf8');
+  const r = isWin ? await runCmd('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script]) : await runCmd('sh', [script]);
+  await desktop.fs.rm(script).catch(() => {});
+  return PV.interpretTest(r.out + '\n' + r.err);
+}
+const fieldCss = 'background:var(--raise);border:1px solid var(--line2);border-radius:6px;color:var(--text);padding:7px 8px;width:100%';
+function modal(build, width = 560) {
+  return new Promise((resolve) => {
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:60px;z-index:90';
+    const box = el('div'); box.style.cssText = 'width:' + width + 'px;max-width:94%;height:fit-content;max-height:86vh;overflow:auto;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
+    const close = (v) => { wrap.remove(); resolve(v); };
+    wrap.appendChild(box); document.body.appendChild(wrap);
+    wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
+    build(box, close);
+  });
+}
+function labeled(box, label, input, hint) {
+  const l = el('label'); l.style.cssText = 'display:flex;flex-direction:column;gap:4px';
+  l.appendChild(el('span', '', label)).style.cssText = 'font-size:12px;color:var(--muted)';
+  input.style.cssText = fieldCss; input.setAttribute('aria-label', label); l.appendChild(input);
+  if (hint) l.appendChild(el('span', '', hint)).style.cssText = 'font-size:11px;color:var(--muted)';
+  box.appendChild(l); return input;
+}
+async function pickProvider(title, current) {
+  return modal((box, close) => {
+    box.appendChild(el('div', '', title)).style.fontWeight = '600';
+    for (const p of Object.values(providers())) {
+      const b = el('button', 'btn' + (p.id === current ? ' primary' : ''), p.name + (p.kind === 'endpoint' ? '  ·  ' + p.baseUrl.replace(/^https?:\/\//, '') : ''));
+      b.style.textAlign = 'left'; b.onclick = () => close(p.id); box.appendChild(b);
+    }
+    const c = el('button', 'btn', 'Отмена'); c.onclick = () => close(null); box.appendChild(c);
+  }, 460);
+}
+async function editProvider(existing) {
+  const p0 = existing || { kind: 'endpoint', authVar: 'ANTHROPIC_AUTH_TOKEN', extraEnv: {} };
+  return modal((box, close) => {
+    box.appendChild(el('div', '', existing ? 'Провайдер: ' + existing.name : 'Новый провайдер')).style.fontWeight = '600';
+    box.appendChild(el('div', '', 'Любой Anthropic-совместимый endpoint (GLM, Kimi, свой прокси, LiteLLM, Ollama и т. п.). Настройки действуют только в вкладках, запущенных через этого провайдера.')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
+    const name = labeled(box, 'Название', el('input')); name.value = p0.name || '';
+    const url = labeled(box, 'Базовый URL', el('input'), 'Например https://open.bigmodel.cn/api/anthropic — без /v1/messages'); url.value = p0.baseUrl || '';
+    const tok = labeled(box, 'Токен', el('input'), existing && existing.hasToken ? 'Токен сохранён. Оставьте пустым, чтобы не менять.' : 'Хранится зашифрованно на этом компьютере, в state.json не попадает.'); tok.type = 'password'; tok.autocomplete = 'off';
+    const auth = labeled(box, 'Как передавать токен', el('select'));
+    for (const [v, l] of [['ANTHROPIC_AUTH_TOKEN', 'Authorization: Bearer (ANTHROPIC_AUTH_TOKEN)'], ['ANTHROPIC_API_KEY', 'x-api-key (ANTHROPIC_API_KEY)']]) { const o = el('option', '', l); o.value = v; auth.appendChild(o); } auth.value = p0.authVar || 'ANTHROPIC_AUTH_TOKEN';
+    const g = el('div'); g.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px';
+    const mk = (label, key) => { const i = labeled(g, label, el('input')); i.value = p0[key] || ''; return i; };
+    const model = mk('Основная модель', 'model'), small = mk('Быстрая модель (small)', 'small'), opus = mk('Вместо opus', 'opus'), sonnet = mk('Вместо sonnet', 'sonnet'), haiku = mk('Вместо haiku', 'haiku');
+    box.appendChild(g);
+    const extra = labeled(box, 'Доп. переменные окружения', el('textarea'), 'По одной в строке: ИМЯ=значение, например API_TIMEOUT_MS=3000000'); extra.rows = 3; extra.value = Object.entries(p0.extraEnv || {}).map(([k, v]) => k + '=' + v).join('\n');
+    const msg = el('div'); msg.style.cssText = 'min-height:18px;font-size:12px;line-height:1.4;white-space:pre-wrap'; box.appendChild(msg);
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+    const no = el('button', 'btn', 'Отмена'); const test = el('button', 'btn', 'Проверить соединение'); const yes = el('button', 'btn primary', 'Сохранить');
+    row.append(no, test, yes); box.appendChild(row);
+    const collect = () => {
+      const extraEnv = {}; for (const ln of extra.value.split('\n')) { const m = /^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*)$/.exec(ln); if (m) extraEnv[m[1]] = m[2].trim(); }
+      return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind: 'endpoint', baseUrl: url.value, authVar: auth.value, model: model.value, small: small.value, opus: opus.value, sonnet: sonnet.value, haiku: haiku.value, extraEnv });
+    };
+    const store = async (p) => {
+      const errs = PV.validate(p); if (errs.length) { msg.style.color = '#ff8a80'; msg.textContent = errs.join('; '); return false; }
+      if (!existing) { let id = p.id, n = 1; while (providers()[id]) id = p.id + '-' + (++n); p.id = id; }
+      if (tok.value.trim()) { try { await saveToken(p.id, tok.value); } catch (e) { msg.style.color = '#ff8a80'; msg.textContent = e.message; return false; } tok.value = ''; }
+      providers()[p.id] = p; save(); return p;
+    };
+    test.onclick = async () => { const p = collect(); const s = await store(p); if (!s) return; msg.style.color = 'var(--muted)'; msg.textContent = 'Проверяю…'; const r = await testProvider(s); msg.style.color = r.ok ? '#4cc9b0' : '#ff8a80'; msg.textContent = r.text; };
+    yes.onclick = async () => { const s = await store(collect()); if (s) close(s.id); };
+    no.onclick = () => close(null);
+    name.focus();
+  }, 600);
+}
+async function providersDialog() {
+  const render1 = async (box, close) => {
+    box.textContent = '';
+    box.appendChild(el('div', '', 'Провайдеры')).style.fontWeight = '600';
+    box.appendChild(el('div', '', 'Куда claude отправляет запросы. Провайдер выбирается для проекта или для отдельной сессии; окружение задаётся только для вкладки и не меняет остальные.')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
+    for (const p of Object.values(providers())) {
+      const r = el('div', 'row host');
+      r.append(el('span', 'name', p.name), el('span', 'tag', p.kind === 'official' ? 'официальный' : p.kind === 'launcher' ? 'свой скрипт' : 'endpoint'));
+      if (p.kind === 'endpoint') { r.appendChild(el('span', 'n mono', p.baseUrl.replace(/^https?:\/\//, ''))); r.appendChild(el('span', 'tag', (await hasToken(p.id)) ? 'токен есть' : 'нет токена')); }
+      if (p.kind === 'launcher') r.appendChild(el('span', 'n mono', p.cmd));
+      if (p.kind === 'endpoint') {
+        const e = el('button', 'btn', 'Изменить'); e.onclick = async () => { await editProvider({ ...p, hasToken: await hasToken(p.id) }); render1(box, close); };
+        const d = el('button', 'btn', 'Удалить'); d.onclick = async () => { if (await dialog({ title: 'Удалить провайдер «' + p.name + '»?', text: 'Сохранённый токен тоже будет удалён.', ok: 'Удалить', danger: true })) { delete providers()[p.id]; await deleteToken(p.id); save(); render1(box, close); } };
+        r.append(e, d);
+      }
+      box.appendChild(r);
+    }
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between;margin-top:6px';
+    const add = el('button', 'btn primary', '+ Добавить endpoint'); add.onclick = async () => { await editProvider(null); render1(box, close); };
+    const done = el('button', 'btn', 'Закрыть'); done.onclick = () => close();
+    row.append(add, done); box.appendChild(row);
+  };
+  return modal((box, close) => { render1(box, close); }, 720);
+}
+async function findSessionFile(id) {
+  const dirs = await desktop.fs.readdir(CLAUDE_DIR).catch(() => []);
+  for (const d of dirs) { const f = CLAUDE_DIR + '/' + d.name + '/' + id + '.jsonl'; if (await desktop.fs.exists(f).catch(() => false)) return f; }
+  return null;
+}
+// New tab on another provider that starts from a brief of the old session.
+async function continueElsewhere(s) {
+  const to = await pickProvider('Продолжить «' + s.title + '» на провайдере:', null); if (!to) return;
+  const f = await findSessionFile(s.id);
+  if (!f) return note('Файл сессии не найден.');
+  const text = await desktop.fs.readFile(f, 'utf8').catch(() => '');
+  const brief = PV.handoffBrief(text, { title: s.title });
+  await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true });
+  const bp = await opsPath('handoff/' + s.id.slice(0, 8) + '-' + to + '.md');
+  await desktop.fs.writeFile(bp, brief, 'utf8');
+  const p = Object.values(state.projects || {}).find((x) => x.dir === s.cwd) || { dir: s.cwd, extraDirs: [], name: s.cwd.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'сессия' };
+  await launchProject({ ...p, provider: to }, null, false, 'Прочитай файл ' + bp + ' — это выжимка предыдущей сессии. Продолжи работу с того места, где она остановилась.');
+  note('Новая вкладка на «' + provName(to) + '». Выжимка: ' + bp, 10000);
+}
+
+async function launchProject(p, resumeId, withPrompt, customPrompt) {
   if (p.repo && !(await desktop.fs.exists(p.dir).catch(() => false))) {
     note('Клонирую ' + p.repo + ' в ' + p.dir + '…', 60000);
     const r = await runCmd('git', ['clone', p.repo, p.dir]);
     if (!(await desktop.fs.exists(p.dir).catch(() => false))) return note('Не удалось клонировать: ' + (firstLine(r.err) || 'git не найден'), 15000);
   }
-  const args = S.claudeArgs(p, resumeId);
-  if (withPrompt && p.promptFile) args.push('Прочитай файл ' + p.promptFile + ' и выполни описанную в нём задачу.');
-  const tab = runClaude(providerCmd(p.provider), args, p.dir, p.provider + ' · ' + p.name);
+  let spec;
+  try { spec = await providerSpec(p.provider || 'claude'); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+  const args = [...spec.prefix, ...S.claudeArgs(p, resumeId)];
+  if (customPrompt) args.push(customPrompt);
+  else if (withPrompt && p.promptFile) args.push('Прочитай файл ' + p.promptFile + ' и выполни описанную в нём задачу.');
+  const tab = runClaude(spec.command, args, p.dir, provName(p.provider || 'claude') + ' · ' + p.name);
   if (resumeId && tab) tab.sessionId = resumeId;
   renderSessions();
 }
@@ -624,8 +789,8 @@ async function addProjectFrom(dir) {
   if (name === null) return;
   const d = await dialog({ title: 'Основная папка', value: dir || state.ui.lastCwd || '', ok: 'Далее' }); if (!d) return;
   const extra = await dialog({ title: 'Дополнительные папки для доступа', text: 'Через ; (необязательно). Claude получит их как --add-dir.', value: '', ok: 'Далее' }); if (extra === null) return;
-  const prov = await dialog({ title: 'Провайдер по умолчанию', text: 'claude или nauclaude', value: 'claude', ok: 'Создать' }); if (!prov) return;
-  S.addProject(state, { name: name.trim() || d, dir: d.trim(), extraDirs: extra.split(';').map((x) => x.trim()), provider: prov.trim() === 'nauclaude' ? 'nauclaude' : 'claude' });
+  const prov = await pickProvider('Провайдер проекта по умолчанию', 'claude'); if (!prov) return;
+  S.addProject(state, { name: name.trim() || d, dir: d.trim(), extraDirs: extra.split(';').map((x) => x.trim()), provider: prov });
   save(); renderSessions();
 }
 function projectMenu(v) {
@@ -634,6 +799,7 @@ function projectMenu(v) {
   desktop.Menu.popup([
     { label: 'Запустить', click: () => launchProject(p) },
     ...(p.promptFile ? [{ label: 'Новый чат с задачей (' + p.promptFile.split('/').pop() + ')', click: () => launchProject(p, null, true) }] : []),
+    { label: 'Провайдер проекта: ' + provName(p.provider || 'claude') + '…', click: async () => { const to = await pickProvider('Провайдер проекта «' + p.name + '»', p.provider || 'claude'); if (to) { p.provider = to; save(); renderSessions(); } } },
     { label: 'Удалить проект (папки не трогаю)', click: async () => { if (await dialog({ title: 'Удалить проект «' + p.name + '»?', ok: 'Удалить', danger: true })) { delete state.projects[p.id]; save(); renderSessions(); } } },
   ]).catch(() => {});
 }
@@ -1032,7 +1198,7 @@ async function main() {
   desktop.app.dock.setIcon(icon()).catch(() => {});
   desktop.window.setOptions({ width: 1280, height: 800, minWidth: 900, minHeight: 560 }).catch(() => {});
   await load();
-  await detectNauclaude();
+  await detectNauclaude(); providers();
   await seedProjects();
   render(); renderTabs();
   $('q').oninput = (e) => { filter.q = e.target.value; render(); };
@@ -1046,6 +1212,7 @@ async function main() {
   window.addEventListener('ops-broker-on', () => setInterval(pollBroker, 800), { once: true });
   $('b-claude').onclick = () => openClaude('claude', 'claude');
   $('b-nau').onclick = () => openClaude(providerCmd('nauclaude'), 'nauclaude');
+  $('b-prov').onclick = providersDialog;
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
   $('b-set').onclick = () => permissionsPanel(false);
