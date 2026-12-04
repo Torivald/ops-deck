@@ -669,6 +669,8 @@ function modal(build, width = 560) {
     build(box, close);
   });
 }
+// Hides the modal while another dialog works on top of it, then brings it back.
+async function aside(box, f) { const w = box.parentElement; w.style.display = 'none'; try { await f(); } catch (e) { note('Ошибка: ' + e.message, 10000); } finally { w.style.display = 'flex'; } }
 function labeled(box, label, input, hint) {
   const l = el('label'); l.style.cssText = 'display:flex;flex-direction:column;gap:4px';
   l.appendChild(el('span', '', label)).style.cssText = 'font-size:12px;color:var(--muted)';
@@ -1341,8 +1343,8 @@ async function settingsDialog() {
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
     const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; row.appendChild(b); return b; };
     mk('Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); });
-    mk('Разрешения (full-access)', () => permissionsPanel(false));
-    mk('Провайдеры', providersDialog); mk('Менеджер Claude', () => claudeManager()); mk('Локальные модели', localModelsDialog);
+    mk('Разрешения (full-access)', () => aside(box, () => permissionsPanel(false)));
+    mk('Провайдеры', () => aside(box, providersDialog)); mk('Менеджер Claude', () => aside(box, () => claudeManager())); mk('Локальные модели', () => aside(box, localModelsDialog));
     mk('Мастер первого запуска', async () => { close(); await wizard(); });
     box.appendChild(row);
     const c = el('button', 'btn', 'Закрыть'); c.style.alignSelf = 'flex-end'; c.onclick = () => close(); box.appendChild(c);
@@ -1357,15 +1359,18 @@ async function wizard() {
     box.appendChild(el('div', '', 'Первые шаги')).style.cssText = 'font-weight:600;margin-top:4px';
     const steps = el('div'); steps.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
     const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; steps.appendChild(b); };
-    mk('Импорт хостов из ~/.ssh/config', () => { close(); importSsh(); });
-    mk('Папка с ansible inventory', () => { close(); updateFromAnsible(); });
-    mk('Импорт SecureCRT', () => { close(); importSecureCrt(); });
-    mk('Провайдеры', providersDialog);
-    mk('Доступ Claude к хостам', () => grantDialog(''));
+    mk('Импорт хостов из ~/.ssh/config', () => aside(box, importSsh));
+    mk('Папка с ansible inventory', () => aside(box, updateFromAnsible));
+    mk('Импорт SecureCRT', () => aside(box, importSecureCrt));
+    mk('Провайдеры', () => aside(box, providersDialog));
+    mk('Доступ Claude к хостам', () => aside(box, () => grantDialog('')));
+    mk('Менеджер Claude', () => aside(box, () => claudeManager()));
+    mk('Локальные модели', () => aside(box, localModelsDialog));
     box.appendChild(steps);
     toggleRow(box, 'Проверять обновления раз в сутки', 'Только запрос к GitHub.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
+    state.ui.wizardDone = true; save();
     const done = el('button', 'btn primary', 'Готово'); done.style.alignSelf = 'flex-end';
-    done.onclick = () => { state.ui.wizardDone = true; save(); close(); };
+    done.onclick = () => close();
     box.appendChild(done);
   }, 600);
 }
