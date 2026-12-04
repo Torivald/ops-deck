@@ -53,10 +53,10 @@ function searchSessions(sessions, q, pinned = {}) {
 }
 
 // Project = { id, name, dir, extraDirs[], provider, notes }
-function addProject(state, { name, dir, extraDirs = [], provider = 'claude', notes = '' }) {
+function addProject(state, { name, dir, extraDirs = [], provider = 'claude', notes = '', repo, promptFile }) {
   state.projects = state.projects || {};
   const id = 'p' + Math.random().toString(36).slice(2, 9);
-  state.projects[id] = { id, name: name || dir, dir, extraDirs: [...new Set(extraDirs.filter(Boolean))], provider, notes };
+  state.projects[id] = { id, name: name || dir, dir, extraDirs: [...new Set(extraDirs.filter(Boolean))], provider, notes, repo, promptFile };
   return id;
 }
 

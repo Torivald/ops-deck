@@ -378,7 +378,7 @@ function palette() {
   const q = $('mi').value.trim().toLowerCase();
   const actions = [
     ['Действие', 'Новый claude', () => openClaude('claude', 'claude')],
-    ['Действие', 'Новый nauclaude', () => openClaude('nauclaude', 'nauclaude')],
+    ['Действие', 'Новый nauclaude', () => openClaude(providerCmd('nauclaude'), 'nauclaude')],
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
     ['Действие', 'Импорт из ~/.ssh/config', importSsh],
@@ -493,8 +493,28 @@ function runClaude(command, args, dir, title) {
     return 'cd ' + q(dir) + ' && ' + cmd;
   });
 }
-function providerCmd(p) { return p === 'nauclaude' ? 'nauclaude' : 'claude'; }
-function launchProject(p, resumeId) { runClaude(providerCmd(p.provider), S.claudeArgs(p, resumeId), p.dir, p.provider + ' · ' + p.name); }
+function providerCmd(p) {
+  if (p === 'nauclaude') return state.ui.nauclaudePath || 'nauclaude';
+  return 'claude';
+}
+async function detectNauclaude() {
+  if (state.ui.nauclaudePath || !isWin) return;
+  const home = (await resolveHome()) || '';
+  for (const rel of ['Documents/Devops/claude-setup/nauclaude.cmd', 'Documents/claude-setup/nauclaude.cmd']) {
+    const full = home.replace(/[\\/]+$/, '') + '/' + rel;
+    if (await desktop.fs.exists(full).catch(() => false)) { state.ui.nauclaudePath = full.replace(/\//g, '\\'); save(); return; }
+  }
+}
+async function launchProject(p, resumeId, withPrompt) {
+  if (p.repo && !(await desktop.fs.exists(p.dir).catch(() => false))) {
+    note('Клонирую ' + p.repo + ' в ' + p.dir + '…', 60000);
+    const r = await runCmd('git', ['clone', p.repo, p.dir]);
+    if (!(await desktop.fs.exists(p.dir).catch(() => false))) return note('Не удалось клонировать: ' + (firstLine(r.err) || 'git не найден'), 15000);
+  }
+  const args = S.claudeArgs(p, resumeId);
+  if (withPrompt && p.promptFile) args.push('Прочитай файл ' + p.promptFile + ' и выполни описанную в нём задачу.');
+  runClaude(providerCmd(p.provider), args, p.dir, p.provider + ' · ' + p.name);
+}
 function resumeSession(s) {
   const p = Object.values(state.projects || {}).find((x) => x.dir === s.cwd) || { dir: s.cwd, extraDirs: [], provider: 'claude', name: s.cwd.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'сессия' };
   launchProject(p, s.id);
@@ -511,6 +531,7 @@ async function addProjectFrom(dir) {
 function projectMenu(p) {
   desktop.Menu.popup([
     { label: 'Запустить', click: () => launchProject(p) },
+    ...(p.promptFile ? [{ label: 'Новый чат с задачей (' + p.promptFile.split('/').pop() + ')', click: () => launchProject(p, null, true) }] : []),
     { label: 'Удалить проект (папки не трогаю)', click: async () => { if (await dialog({ title: 'Удалить проект «' + p.name + '»?', ok: 'Удалить', danger: true })) { delete state.projects[p.id]; save(); renderSessions(); } } },
   ]).catch(() => {});
 }
@@ -720,6 +741,16 @@ async function permissionsPanel(action) {
   row.append(cp, close, mg, again); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
 }
 
+async function seedProjects() {
+  state.projects = state.projects || {};
+  if (Object.values(state.projects).some((p) => p.repo === 'https://github.com/Torivald/ops-deck')) return;
+  const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
+  const dir = home ? (home + '/Documents/ops-deck').replace(/\//g, isWin ? '\\' : '/') : '';
+  if (!dir) return;
+  S.addProject(state, { name: 'Ops Deck (разработка)', dir, provider: 'claude', repo: 'https://github.com/Torivald/ops-deck', promptFile: 'docs/handoff/0001-fixes-and-next.md', notes: 'Исправление ошибок приложения' });
+  save();
+}
+
 /* ---------- wiring ---------- */
 function icon() {
   const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
@@ -736,13 +767,15 @@ async function main() {
   desktop.app.dock.setIcon(icon()).catch(() => {});
   desktop.window.setOptions({ width: 1280, height: 800, minWidth: 900, minHeight: 560 }).catch(() => {});
   await load();
+  await detectNauclaude();
+  await seedProjects();
   render(); renderTabs();
   $('q').oninput = (e) => { filter.q = e.target.value; render(); };
   $('b-new').onclick = () => newFolder(null);
   $('b-imp').onclick = importSsh;
   $('b-ans').onclick = updateFromAnsible;
   $('b-claude').onclick = () => openClaude('claude', 'claude');
-  $('b-nau').onclick = () => openClaude('nauclaude', 'nauclaude');
+  $('b-nau').onclick = () => openClaude(providerCmd('nauclaude'), 'nauclaude');
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
   $('b-set').onclick = () => permissionsPanel(false);
