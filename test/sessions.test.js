@@ -30,3 +30,17 @@ test('projects and args', () => {
   assert.deepEqual(st.projects[id].extraDirs, ['/x']);
   assert.deepEqual(S.claudeArgs(st.projects[id], 'sid'), ['--resume', 'sid', '--add-dir', '/x']);
 });
+
+test('ai-title: last record wins; slash-only first prompts are skipped', () => {
+  const body = '{"type":"ai-title","aiTitle":"Старое"}\n{"type":"ai-title","aiTitle":"Обновление \\"Tengine\\" из-за CVE"}\n';
+  assert.equal(S.lastAiTitle(body), 'Обновление "Tengine" из-за CVE');
+  const head = [JSON.stringify({ type: 'user', message: { content: '/clear clear' }, cwd: '/p', timestamp: '2026-12-01T10:00:00Z' }), JSON.stringify({ type: 'user', message: { content: 'Почини сборку CI в репозитории' } })].join('\n');
+  assert.equal(S.parseSessionHead(head, 'a.jsonl').title, 'Почини сборку CI в репозитории');
+  assert.equal(S.parseSession(head + '\n' + body, 'a.jsonl').title, 'Обновление "Tengine" из-за CVE');
+  assert.equal(S.parseSessionHead(JSON.stringify({ type: 'user', message: { content: '/model sonnet' } }), 'b.jsonl').title, '/model sonnet');
+});
+test('projectKey normalizes slashes, case, trailing slash', () => {
+  assert.equal(S.projectKey('C:\\Users\\Me\\Proj\\'), 'c:/users/me/proj');
+  assert.equal(S.projectKey('c:/Users/me/proj'), 'c:/users/me/proj');
+  assert.equal(S.projectKey(''), '~');
+});

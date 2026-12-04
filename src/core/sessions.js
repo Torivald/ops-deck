@@ -26,12 +26,16 @@ function parseSessionHead(head, fileName, size, mtimeMs) {
     if (o.type === 'summary' && o.summary && !out.title) out.title = cleanTitle(o.summary);
     if (!out.title && o.type === 'user' && o.message && !o.isMeta) {
       const t = cleanTitle(textOf(o.message.content));
-      if (t && !t.startsWith('Caveat:') && !t.startsWith('[Request interrupted')) out.title = t;
+      if (t && !t.startsWith('Caveat:') && !t.startsWith('[Request interrupted')) {
+        if (!out.fallback) out.fallback = t;
+        if (!t.startsWith('/') && t.length >= 12) out.title = t;
+      }
     }
     if (out.title && out.cwd && out.started) break;
   }
   if (!out.id) return null;
-  if (!out.title) out.title = '(без названия)';
+  if (!out.title) out.title = out.fallback || '(без названия)';
+  delete out.fallback;
   return out;
 }
 
@@ -68,4 +72,27 @@ function claudeArgs(project, resumeId) {
   return a;
 }
 
-module.exports = { parseSessionHead, groupByProject, searchSessions, addProject, claudeArgs };
+// Claude Code writes {"type":"ai-title","aiTitle":"..."} records into the session file; the last one describes the work.
+function lastAiTitle(text) {
+  const re = /"type":"ai-title","aiTitle":"((?:[^"\\]|\\.)*)"/g;
+  let m; let last = null;
+  while ((m = re.exec(text))) last = m[1];
+  if (last === null) return '';
+  try { return cleanTitle(JSON.parse('"' + last + '"')); } catch (e) { return cleanTitle(last); }
+}
+
+// Whole-file parse: cwd/start/first prompt from the head, meaningful title from ai-title records.
+function parseSession(full, fileName, size, mtimeMs) {
+  const s = parseSessionHead(String(full).slice(0, 60000), fileName, size, mtimeMs);
+  if (!s) return null;
+  const ai = lastAiTitle(full);
+  if (ai) { s.title = ai; s.ai = true; }
+  return s;
+}
+
+// Stable key of a project folder: same folder written differently gives one key.
+function projectKey(cwd) {
+  return String(cwd || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() || '~';
+}
+
+module.exports = { parseSessionHead, groupByProject, searchSessions, addProject, claudeArgs, lastAiTitle, parseSession, projectKey };
