@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -534,6 +534,134 @@ async function copyFileDialog() {
   if (!(await confirmBox(dry ? 'Пробный запуск rsync' : 'Скопировать файл?', [up ? local + '  →  ' + alias + ':' + remote : alias + ':' + remote + '  →  ' + local, 'Команда: ' + args.join(' '), 'Откроется терминал: пароль или ключ спросит он сам.'], dry ? 'Показать, что изменится' : 'Копировать'))) return;
   const line = args.join(' ');
   const tb = addTab((useRsync ? 'rsync · ' : 'scp · ') + alias, 'scp', shellCandidates(), undefined, () => line); tb.sshAlias = null;
+}
+
+/* ---------- Docker panel: this computer or any host over ssh (docker runs on the host, no open daemon port) ---------- */
+async function dockerRun(target, argv) {
+  const r = target === '' ? await runCmd(argv[0], argv.slice(1)) : await runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', target, DK.shellLine(argv)]);
+  return r;
+}
+async function dockerGuard(target, kind, what) {
+  const p = DK.policy(kind, target ? state.hosts[target] : null);
+  if (p.level === 'free') return true;
+  const where = target || 'этот компьютер';
+  if (!(await confirmBox(p.level === 'strong' ? 'Опасное действие на PROD' : 'Подтвердите действие', [what, 'Где: ' + where + (p.reason.startsWith('prod') ? '  (хост с тегом prod)' : '')], 'Выполнить'))) return false;
+  if (p.level === 'strong') { const w = await dialog({ title: 'Введите prod для подтверждения', text: what + ' на ' + where, value: '', ok: 'Подтвердить', danger: true }); return w && w.trim() === 'prod'; }
+  return true;
+}
+function dockerSpark(arr, key, max) {
+  const w = 120, h = 24; const vals = (arr || []).map((x) => x[key]); const m = max || Math.max(1, ...vals);
+  const pts = vals.map((v, i) => (vals.length < 2 ? 0 : (i / (vals.length - 1)) * w).toFixed(1) + ',' + (h - Math.min(1, v / m) * (h - 2) - 1).toFixed(1)).join(' ');
+  return '<svg width="' + w + '" height="' + h + '" viewBox="0 0 ' + w + ' ' + h + '" style="background:#0b0d11;border-radius:4px"><polyline fill="none" stroke="#4cc9b0" stroke-width="1.5" points="' + pts + '"/></svg>';
+}
+async function dockerDialog(startTarget) {
+  let target = startTarget || ''; let list = []; let fstate = 'all'; let ftext = ''; let grouped = true; let sel = null; let view = 'logs';
+  let checkedLocal = false; let logs = []; let logFilter = { text: '', levels: null }; let follow = false; let since = ''; let hist = {}; let timer = null; let statsMap = {};
+  return modal((box, close) => {
+    box.style.cssText += ';min-height:70vh';
+    const top = el('div'); top.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap'; box.appendChild(top);
+    const targetBtn = el('button', 'btn', '⌂ ' + (target || 'Этот компьютер') + ' ▾');
+    targetBtn.onclick = async () => { const names = ['Этот компьютер', ...Object.keys(state.hosts || {}).sort()]; const p = await pickFrom('Где смотреть Docker?', names); if (p === null || p === undefined) return; target = p === 'Этот компьютер' ? '' : p; targetBtn.textContent = '⌂ ' + (target || 'Этот компьютер') + ' ▾'; sel = null; await load(); };
+    const search = el('input'); search.placeholder = 'Поиск: имя, образ, проект, порт'; search.style.cssText = 'flex:1;min-width:160px'; search.oninput = () => { ftext = search.value; draw(); };
+    const stSel = el('select'); for (const [v, t] of [['all', 'Все'], ['running', 'Работают'], ['exited', 'Остановлены'], ['paused', 'На паузе']]) { const o = el('option', '', t); o.value = v; stSel.appendChild(o); } stSel.onchange = () => { fstate = stSel.value; draw(); };
+    const grpBtn = el('button', 'btn', 'Проекты: вкл'); grpBtn.onclick = () => { grouped = !grouped; grpBtn.textContent = 'Проекты: ' + (grouped ? 'вкл' : 'выкл'); draw(); };
+    const refresh = el('button', 'btn', '⟳'); refresh.title = 'Обновить'; refresh.onclick = () => load();
+    top.append(targetBtn, search, stSel, grpBtn, refresh);
+    const msg = el('div', '', ''); msg.style.cssText = 'font-size:12px;color:var(--muted)'; box.appendChild(msg);
+    const listBox = el('div'); listBox.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:34vh;overflow:auto;border:1px solid #2a3040;border-radius:8px;padding:6px'; box.appendChild(listBox);
+    const tabsRow = el('div'); tabsRow.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center'; box.appendChild(tabsRow);
+    const detail = el('div'); detail.style.cssText = 'flex:1;display:flex;flex-direction:column;gap:6px;min-height:220px'; box.appendChild(detail);
+    const foot = el('div'); foot.style.cssText = 'display:flex;gap:8px;justify-content:space-between'; box.appendChild(foot);
+    const inv = el('div'); inv.style.cssText = 'display:flex;gap:6px'; for (const [t, f] of [['Образы', () => dockerList('images')], ['Тома', () => dockerList('volumes')], ['Сети', () => dockerList('networks')], ['События', () => dockerList('events')]]) { const b = el('button', 'btn', t); b.onclick = f; inv.appendChild(b); }
+    const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => { stop(); close(null); };
+    foot.append(inv, cl);
+    const stop = () => { if (timer) { clearInterval(timer); timer = null; } };
+    async function load() {
+      msg.textContent = 'Загружаю…';
+      if (target === '' && !checkedLocal) { checkedLocal = true; await ensureComponent('docker', 'Для панели на этом компьютере нужен docker.'); }
+      const r = await dockerRun(target, DK.cmd('ps'));
+      if (!r.out.trim() && r.err.trim()) { list = []; msg.textContent = 'Не получилось: ' + firstLine(r.err) + (target ? ' (в фоне нужен вход по ключу)' : ''); draw(); return; }
+      list = DK.parsePs(r.out); msg.textContent = list.length + ' контейнеров, работают: ' + list.filter((c) => c.state === 'running').length; draw();
+    }
+    function act(c, kind, label) {
+      return async () => {
+        if (!(await dockerGuard(target, kind, label + ': ' + c.name))) return;
+        const r = await dockerRun(target, DK.cmd(kind, { id: c.name }));
+        note((r.err && !r.out ? 'Ошибка: ' + firstLine(r.err) : label + ': готово'), 6000); await load();
+      };
+    }
+    function rowFor(c) {
+      const r = el('div'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:4px 6px;border-radius:6px;cursor:pointer;' + (sel === c.name ? 'background:#1f2633' : '');
+      const dot = el('span', 'dot'); dot.style.background = c.state === 'running' ? (c.health === 'unhealthy' ? '#ff8a80' : '#4cc9b0') : c.state === 'paused' ? '#e6c07b' : '#6b7385'; r.appendChild(dot);
+      const nm = el('span', 'name', c.name); nm.style.cssText = 'min-width:150px;font-weight:600'; r.appendChild(nm);
+      const im = el('span', 'n', c.image); im.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted)'; r.appendChild(im);
+      r.appendChild(el('span', 'tag', c.state + (c.health ? ' · ' + c.health : '')));
+      const st = statsMap[c.name]; if (st) r.appendChild(el('span', 'n', 'CPU ' + st.cpu.toFixed(1) + '%  ' + DK.fmtBytes(st.mem)));
+      const ports = el('span', 'n', c.ports.length > 40 ? c.ports.slice(0, 40) + '…' : c.ports); r.appendChild(ports);
+      const mk = (t, tip, f) => { const b = el('button', 'btn', t); b.title = tip; b.style.padding = '2px 8px'; b.onclick = (e) => { e.stopPropagation(); f(); }; r.appendChild(b); };
+      if (c.state === 'running') { mk('⏹', 'Остановить', act(c, 'stop', 'Остановить')); mk('↻', 'Перезапустить', act(c, 'restart', 'Перезапустить')); mk('>_', 'Открыть оболочку в контейнере', () => dockerShell(c)); }
+      else mk('▶', 'Запустить', act(c, 'start', 'Запустить'));
+      mk('🗑', 'Удалить', act(c, 'rm', 'Удалить контейнер'));
+      r.onclick = () => { sel = c.name; draw(); showDetail(); };
+      return r;
+    }
+    function draw() {
+      listBox.textContent = '';
+      const items = DK.filterContainers(list, { state: fstate, text: ftext });
+      if (!items.length) listBox.appendChild(el('div', 'n', 'Ничего не найдено.'));
+      if (!grouped) for (const c of items) listBox.appendChild(rowFor(c));
+      else for (const g of DK.groupByProject(items)) {
+        const hd = el('div'); hd.style.cssText = 'display:flex;gap:8px;align-items:center;margin-top:4px'; hd.appendChild(el('b', '', g.project || 'Без compose-проекта')); hd.appendChild(el('span', 'n', g.running + '/' + g.items.length));
+        if (g.project) for (const [t, k, lb] of [['▶ up', 'composeUp', 'Поднять проект'], ['⟳', 'composeRestart', 'Перезапустить проект'], ['⬇ pull', 'composePull', 'Скачать образы проекта'], ['⏹ down', 'composeDown', 'Остановить и удалить проект']]) { const b = el('button', 'btn', t); b.style.padding = '1px 8px'; b.onclick = async () => { if (!(await dockerGuard(target, k, lb + ': ' + g.project))) return; msg.textContent = lb + '…'; const r = await dockerRun(target, DK.cmd(k, { project: g.project })); note(r.err && !r.out ? firstLine(r.err) : lb + ': готово', 8000); await load(); }; hd.appendChild(b); }
+        listBox.appendChild(hd); for (const c of g.items) listBox.appendChild(rowFor(c));
+      }
+    }
+    async function dockerShell(c) {
+      if (!(await dockerGuard(target, 'exec', 'Открыть оболочку в ' + c.name))) return;
+      const line = target ? 'ssh -t ' + target + ' ' + DK.q(DK.shellLine(DK.cmd('exec', { id: c.name, shell: 'sh -c "command -v bash >/dev/null && exec bash || exec sh"' }))) : DK.shellLine(DK.cmd('exec', { id: c.name })).replace(/'/g, '');
+      const tb = addTab('docker · ' + c.name, 'scp', shellCandidates(), undefined, () => line); tb.sshAlias = null; stop(); close(null);
+    }
+    function showDetail() {
+      stop(); tabsRow.textContent = ''; detail.textContent = ''; if (!sel) return;
+      for (const [v, t] of [['logs', 'Логи'], ['stats', 'Нагрузка'], ['inspect', 'Inspect'], ['exec', 'Команда']]) { const b = el('button', 'tab pin' + (view === v ? ' on' : ''), t); b.onclick = () => { view = v; showDetail(); }; tabsRow.appendChild(b); }
+      if (view === 'logs') logsView(); else if (view === 'stats') statsView(); else if (view === 'inspect') inspectView(); else execView();
+    }
+    function logsView() {
+      const bar = el('div'); bar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap;align-items:center'; detail.appendChild(bar);
+      const f = el('input'); f.placeholder = 'Поиск в логе'; f.value = logFilter.text; f.oninput = () => { logFilter.text = f.value; paint(); };
+      const lv = el('select'); for (const [v, t] of [['', 'Все уровни'], ['error', 'Только ошибки'], ['error,warn', 'Ошибки и предупреждения']]) { const o = el('option', '', t); o.value = v; lv.appendChild(o); } lv.onchange = () => { logFilter.levels = lv.value ? lv.value.split(',') : null; paint(); };
+      const sn = el('select'); for (const [v, t] of [['', 'Последние 500'], ['10m', 'За 10 минут'], ['1h', 'За час'], ['24h', 'За сутки']]) { const o = el('option', '', t); o.value = v; sn.appendChild(o); } sn.value = since; sn.onchange = () => { since = sn.value; pull(); };
+      const fo = el('button', 'btn' + (follow ? ' primary' : ''), follow ? '● Следить' : '○ Следить'); fo.onclick = () => { follow = !follow; showDetail(); };
+      const sv = el('button', 'btn', 'Сохранить в файл'); sv.onclick = async () => { const p = await dialog({ title: 'Путь файла для лога', text: 'Полный путь на этом компьютере.', value: '', ok: 'Сохранить' }); if (!p) return; try { await desktop.fs.writeFile(p.trim(), logs.map((l) => (l.ts ? l.ts + ' ' : '') + l.msg).join('\n'), 'utf8'); note('Лог сохранён.'); } catch (e) { note('Не сохранилось: ' + e.message, 8000); } };
+      bar.append(f, lv, sn, fo, sv);
+      const out = el('pre'); out.style.cssText = 'flex:1;overflow:auto;background:#0b0d11;border-radius:8px;padding:8px;margin:0;font-size:12px;max-height:34vh;white-space:pre-wrap'; detail.appendChild(out);
+      function paint() { out.textContent = ''; for (const l of DK.filterLogs(logs, logFilter)) { const s = el('div', '', (l.ts ? l.ts.slice(11, 23) + '  ' : '') + l.msg); if (l.level === 'error') s.style.color = '#ff8a80'; else if (l.level === 'warn') s.style.color = '#e6c07b'; out.appendChild(s); } out.scrollTop = out.scrollHeight; }
+      async function pull() { const r = await dockerRun(target, DK.cmd('logs', { id: sel, since, tail: 500 })); logs = (r.out + (r.err || '')).split(/\r?\n/).filter(Boolean).map(DK.parseLogLine); paint(); }
+      pull(); if (follow) timer = setInterval(pull, 2000);
+    }
+    function statsView() {
+      const t = el('div'); detail.appendChild(t);
+      async function tick() {
+        const r = await dockerRun(target, DK.cmd('stats')); const s = DK.parseStats(r.out); statsMap = {}; for (const x of s) statsMap[x.name] = x; DK.pushStats(hist, s, Date.now());
+        t.textContent = ''; const names = list.filter((c) => statsMap[c.name]).map((c) => c.name);
+        for (const n of names) { const x = statsMap[n]; const row = el('div'); row.style.cssText = 'display:flex;gap:10px;align-items:center;padding:3px 0;' + (n === sel ? 'font-weight:600' : ''); row.appendChild(el('span', '', n)).style.minWidth = '150px'; const g = el('span'); g.innerHTML = dockerSpark(hist[n], 'cpu', 100); row.appendChild(g); row.appendChild(el('span', 'n', 'CPU ' + x.cpu.toFixed(1) + '%')); const g2 = el('span'); g2.innerHTML = dockerSpark(hist[n], 'mem', x.memLimit); row.appendChild(g2); row.appendChild(el('span', 'n', DK.fmtBytes(x.mem) + ' / ' + DK.fmtBytes(x.memLimit))); row.appendChild(el('span', 'n', 'сеть ↓' + DK.fmtBytes(x.netIn) + ' ↑' + DK.fmtBytes(x.netOut))); row.appendChild(el('span', 'n', 'диск ' + DK.fmtBytes(x.blkIn) + '/' + DK.fmtBytes(x.blkOut))); t.appendChild(row); }
+        if (!names.length) t.appendChild(el('div', 'n', 'Нет работающих контейнеров.')); t.appendChild(el('div', 'n', 'График за последние 5 минут, только в памяти: на диск ничего не пишется.'));
+      }
+      tick(); timer = setInterval(tick, 2000);
+    }
+    async function inspectView() { const pre = el('pre'); pre.style.cssText = 'overflow:auto;background:#0b0d11;border-radius:8px;padding:8px;margin:0;font-size:12px;max-height:40vh'; pre.textContent = 'Загружаю…'; detail.appendChild(pre); const r = await dockerRun(target, DK.cmd('inspect', { id: sel })); pre.textContent = r.out || r.err; }
+    function execView() {
+      const i = el('input'); i.placeholder = 'Команда внутри контейнера, например: ls -la /app'; detail.appendChild(i); const out = el('pre'); out.style.cssText = 'overflow:auto;background:#0b0d11;border-radius:8px;padding:8px;margin:0;font-size:12px;max-height:34vh'; detail.appendChild(out);
+      i.onkeydown = async (e) => { if (e.key !== 'Enter' || !i.value.trim()) return; if (!(await dockerGuard(target, 'exec', 'Команда в ' + sel + ': ' + i.value.trim()))) return; out.textContent = 'Выполняю…'; const r = await dockerRun(target, DK.cmd('execCmd', { id: sel, command: i.value.trim() })); out.textContent = r.out + (r.err ? '\n' + r.err : ''); };
+    }
+    async function dockerList(what) {
+      stop(); sel = null; tabsRow.textContent = ''; detail.textContent = ''; const pre = el('pre'); pre.style.cssText = 'overflow:auto;background:#0b0d11;border-radius:8px;padding:8px;margin:0;font-size:12px;max-height:40vh'; pre.textContent = 'Загружаю…'; detail.appendChild(pre);
+      const r = await dockerRun(target, DK.cmd(what, { since: '30m' })); const rows = DK.jsonLines(r.out);
+      pre.textContent = rows.length ? rows.map((x) => Object.values(x).filter((v) => typeof v !== 'object').join('   ')).join('\n') : (r.err || 'Пусто.');
+      if (what !== 'events') { const b = el('button', 'btn', 'Очистить неиспользуемое (prune)…'); b.onclick = async () => { if (!(await dockerGuard(target, 'prune', 'docker ' + (what === 'images' ? 'image' : what === 'volumes' ? 'volume' : 'system') + ' prune -f'))) return; const rr = await dockerRun(target, DK.cmd('prune', { what })); note(firstLine(rr.out || rr.err) || 'Готово', 8000); dockerList(what); }; detail.appendChild(b); }
+    }
+    load();
+  }, 1040);
 }
 
 // Old logs are removed once a day (default: older than 30 days; 0 = keep forever).
@@ -2988,6 +3116,8 @@ async function main() {
     { label: 'SSH-туннель (проброс порта)…', click: tunnelDialog },
     { label: 'Копировать файлы на хост / с хоста (scp, rsync)…', click: copyFileDialog },
     { label: 'Сохранённые команды…', click: snippetsDialog },
+    { type: 'separator' },
+    { label: 'Docker: контейнеры, логи, нагрузка…', click: () => dockerDialog() },
   ]).catch(() => {});
   $('b-int-menu').onclick = () => desktop.Menu.popup([
     { label: 'Подключения (Jira, GitLab, GitHub)…', click: integrationsDialog },
@@ -3019,4 +3149,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { testSource: async (p) => { sources().push({ name: 'тест', path: p }); await loadSources(); }, sourcesDialog, openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { dockerDialog, testSource: async (p) => { sources().push({ name: 'тест', path: p }); await loadSources(); }, sourcesDialog, openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

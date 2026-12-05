@@ -1,6 +1,11 @@
 # Changelog
 
 ## Unreleased
+
+### Added
+- Docker panel (Commands → Docker): this computer or any host over ssh (docker runs on the host, no open daemon port). Containers grouped by compose project with state, health, ports; start/stop/restart/remove; shell in a container (terminal tab); arbitrary command; logs with search, level filter, "since", follow, save to file; live CPU/memory/network/disk with 5-minute graphs kept only in memory; inspect; images, volumes, networks, events; prune; compose up/pull/restart/down. Destructive actions ask, on `prod` hosts also stop/restart/exec (prune/rm on prod require typing `prod`).
+- Core module `src/core/docker.js` with tests (parsers, command builders with id validation, policy for people and for Claude).
+
 - Источники команд: можно подключить репозиторий git (клонируется, кнопка «Обновить» делает pull) или обычную папку; читаются .json со списком команд и скрипты .sh, .ps1, .txt (подпапка становится папкой команд, шапка `# tags:`, `# only:`, `# name:`, `# env:`). Свои команды всегда зеркалятся в обычный файл commands.json (по умолчанию ~/.ops-deck/commands/local, папку можно сменить, например на клон своего репозитория) и восстанавливаются из него.
 - При отзыве токена интеграции приложение спрашивает, удалять ли запомненные разрешения Claude (можно оставить).
 - «Подготовить VS Code» ставит и расширение-компаньон Ops Deck: файл .vsix собирается при сборке без сторонних утилит и лежит внутри приложения (Windows и Linux одинаково).
