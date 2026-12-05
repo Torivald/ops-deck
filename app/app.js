@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -593,6 +593,7 @@ function palette() {
     ['Действие', 'Подготовить VS Code (Remote-SSH, Claude Code)', () => prepareVSCode()],
     ['Действие', 'Разрешения приложения', () => permissionsPanel(false)],
     ['Действие', 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)', () => claudeManager()],
+    ['Действие', 'Расход токенов', usageDialog],
     ['Действие', 'Локальные модели (Ollama)', () => localModelsDialog()],
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
@@ -1665,6 +1666,62 @@ async function installLocalMcp() {
   const r = await runCmd(isWin ? 'cmd.exe' : 'sh', isWin ? ['/c', 'claude', 'mcp', 'add', '--scope', 'user', 'ops-deck-local', '--', 'node', mcpPath] : ['-c', 'claude mcp add --scope user ops-deck-local -- node "' + mcpPath + '"']);
   note('Локальные модели подключены. ' + (firstLine(r.out) || firstLine(r.err) || 'Перезапустите claude.'), 12000);
 }
+async function usageDialog() {
+  return modal((box, close) => {
+    let days = 30;
+    const draw = async () => {
+      box.textContent = '';
+      box.appendChild(el('div', '', 'Расход токенов (по локальной истории Claude)')).style.fontWeight = '600';
+      const st = el('div'); st.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5;margin:4px 0 8px'; st.textContent = 'Читаю историю…'; box.appendChild(st);
+      const bar = el('div'); bar.style.cssText = 'display:flex;gap:6px;margin-bottom:8px';
+      for (const d of [7, 30, 90]) { const b = el('button', 'btn' + (d === days ? ' on' : ''), d + ' дн'); b.onclick = () => { days = d; draw(); }; bar.appendChild(b); }
+      const cl = el('button', 'btn', 'Закрыть'); cl.style.marginLeft = 'auto'; cl.onclick = () => close(); bar.appendChild(cl); box.appendChild(bar);
+      state.ui.usageCache = state.ui.usageCache || {};
+      const items = []; let fresh = 0;
+      const dirs = await desktop.fs.readdir(CLAUDE_DIR).catch(() => []);
+      for (const d of dirs) {
+        if (d.isDirectory === false) continue;
+        const files = await desktop.fs.readdir(CLAUDE_DIR + '/' + d.name).catch(() => []);
+        for (const f of files) {
+          if (!f.isFile || !f.name.endsWith('.jsonl')) continue;
+          const p = CLAUDE_DIR + '/' + d.name + '/' + f.name;
+          const s = await desktop.fs.stat(p).catch(() => ({}));
+          const key = d.name + '/' + f.name; const c = state.ui.usageCache[key];
+          let u;
+          if (c && c.mtime === (s.mtimeMs || 0) && c.size === (s.size || 0) && c.cwd !== undefined) u = c.days;
+          else { if ((s.size || 0) > 200e6) continue; const txt = await desktop.fs.readFile(p, 'utf8').catch(() => ''); u = US.parseUsage(txt); state.ui.usageCache[key] = { mtime: s.mtimeMs || 0, size: s.size || 0, days: u, cwd: US.cwdOf(txt) }; fresh++; }
+          items.push({ project: baseOf(state.ui.usageCache[key].cwd) !== '~' ? baseOf(state.ui.usageCache[key].cwd) : d.name, days: u });
+        }
+      }
+      if (fresh) save();
+      const since = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
+      const r = US.aggregate(items, since);
+      const t = r.total;
+      st.textContent = 'За ' + days + ' дн: ответов ' + t.messages + ' · вход ' + US.fmt(t.input) + ' · выход ' + US.fmt(t.output) + ' · кэш: чтение ' + US.fmt(t.cacheRead) + ', запись ' + US.fmt(t.cacheWrite) + '. Деньги не считаются: подписка и провайдеры считают по-разному.';
+      const max = Math.max(1, ...r.byDay.map((x) => x.input + x.output + x.cacheWrite));
+      const sec = (title, rows, label) => {
+        if (!rows.length) return;
+        box.appendChild(el('div', '', title)).style.cssText = 'font-weight:600;margin:10px 0 4px;font-size:12px';
+        for (const x of rows) {
+          const row = el('div', 'row'); const w = Math.round(100 * (x.input + x.output + x.cacheWrite) / max);
+          const name = el('span', 'name', label(x)); name.style.cssText = 'flex:0 0 190px;overflow:hidden;text-overflow:ellipsis';
+          const track = el('span'); track.style.cssText = 'flex:1;height:8px;background:var(--panel2,#1b222c);border-radius:4px;overflow:hidden';
+          const fill = el('span'); fill.style.cssText = 'display:block;height:100%;width:' + Math.min(100, w) + '%;background:var(--accent,#3ecfb0)'; track.appendChild(fill);
+          const num = el('span', 'tag', US.fmt(x.input + x.output + x.cacheWrite)); num.title = 'вход ' + x.input + ', выход ' + x.output + ', запись кэша ' + x.cacheWrite + ', чтение кэша ' + x.cacheRead;
+          row.append(name, track, num); box.appendChild(row);
+        }
+      };
+      const wrap = el('div'); wrap.style.cssText = 'max-height:52vh;overflow:auto'; box.appendChild(wrap);
+      const keep = box; box = wrap; // sections go into the scroll area
+      sec('По дням', r.byDay.slice(-days), (x) => x.day);
+      sec('По проектам', r.byProject.slice(0, 12), (x) => x.project);
+      sec('По моделям', r.byModel, (x) => x.model);
+      box = keep;
+      if (!t.messages) st.textContent += ' Данных за период нет.';
+    };
+    draw();
+  }, 680);
+}
 async function localModelsDialog() {
   return modal((box, close) => {
     const draw = async () => {
@@ -1884,6 +1941,7 @@ async function main() {
   $('b-menu').onclick = () => desktop.Menu.popup([
     { label: 'Провайдеры…', click: providersDialog },
     { label: 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)…', click: () => claudeManager() },
+    { label: 'Расход токенов…', click: usageDialog },
     { label: 'Локальные модели (Ollama)…', click: localModelsDialog },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
     { label: 'Настройки и обновления…', click: settingsDialog },
@@ -1912,4 +1970,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

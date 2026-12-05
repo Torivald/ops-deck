@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- «Расход токенов…» (Меню, Ctrl+K): вход, выход и кэш по дням, проектам и моделям за 7/30/90 дней, из локальной истории `~/.claude/projects`. Ничего не отправляется; деньги не считаются.
 - Import from PuTTY (Windows registry) and MobaXterm (MobaXterm.ini) through the same matching pipeline. Written from the documented formats, tested on samples only, not on real data. .ppk keys get a hint to convert them for OpenSSH.
 - SecureCRT: the session key file is read; the key is written to the ssh config as IdentityFile.
 - Host passwords: when ssh asks for a password, Ops Deck offers to enter it and keep it encrypted on this PC (DPAPI on Windows, mode-600 file on Linux). It is typed only into the ssh prompt and is never shown to Claude. Host menu: «Забыть сохранённый пароль»; «Сбросить…» can delete all of them.
