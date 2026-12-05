@@ -1,0 +1,221 @@
+[
+ {
+  "id": "gitlab-ci",
+  "name": "gitlab-ci",
+  "group": "always",
+  "fileMatch": [
+   "**/.gitlab-ci.yml",
+   "**/.gitlab-ci.yaml",
+   "**/*.gitlab-ci.yml",
+   "**/*.gitlab-ci.yaml",
+   "**/.gitlab/ci/*.yml",
+   "**/.gitlab/ci/*.yaml"
+  ],
+  "ref": "",
+  "source": "https://gitlab.com/gitlab-org/gitlab-foss/-/raw/master/app/assets/javascripts/editor/schema/ci.json"
+ },
+ {
+  "id": "docker-compose",
+  "name": "docker-compose.yml",
+  "group": "always",
+  "fileMatch": [
+   "**/docker-compose.yml",
+   "**/docker-compose.yaml",
+   "**/docker-compose.*.yml",
+   "**/docker-compose.*.yaml",
+   "**/compose.yml",
+   "**/compose.yaml",
+   "**/compose.*.yml",
+   "**/compose.*.yaml"
+  ],
+  "ref": "",
+  "source": "https://raw.githubusercontent.com/compose-spec/compose-go/master/schema/compose-spec.json"
+ },
+ {
+  "id": "github-workflow",
+  "name": "GitHub Workflow",
+  "group": "always",
+  "fileMatch": [
+   "**/.github/workflows/*.yml",
+   "**/.github/workflows/*.yaml",
+   "**/.gitea/workflows/*.yml",
+   "**/.gitea/workflows/*.yaml",
+   "**/.forgejo/workflows/*.yml",
+   "**/.forgejo/workflows/*.yaml"
+  ],
+  "ref": "",
+  "source": "https://www.schemastore.org/github-workflow.json"
+ },
+ {
+  "id": "github-action",
+  "name": "GitHub Action",
+  "group": "always",
+  "fileMatch": [
+   "action.yml",
+   "action.yaml"
+  ],
+  "ref": "",
+  "source": "https://www.schemastore.org/github-action.json"
+ },
+ {
+  "id": "prometheus",
+  "name": "prometheus.json",
+  "group": "always",
+  "fileMatch": [
+   "prometheus.yml",
+   "prometheus.yaml"
+  ],
+  "ref": "",
+  "source": "https://www.schemastore.org/prometheus.json"
+ },
+ {
+  "id": "prometheus-rules",
+  "name": "prometheus.rules.json",
+  "group": "always",
+  "fileMatch": [
+   "*.prometheus.rules.yml",
+   "*.prometheus.rules.yaml",
+   "*prometheus-rules.yml",
+   "*prometheus-rules.yaml",
+   "*prometheus_rules.yml",
+   "*prometheus_rules.yaml",
+   "prometheus.rules.yml",
+   "prometheus.rules.yaml"
+  ],
+  "ref": "",
+  "source": "https://www.schemastore.org/prometheus.rules.json"
+ },
+ {
+  "id": "alertmanager",
+  "name": "prometheus-alertmanager.json",
+  "group": "always",
+  "fileMatch": [
+   "alertmanager.yml",
+   "alertmanager.yaml"
+  ],
+  "ref": "",
+  "source": "https://www.schemastore.org/prometheus-alertmanager.json"
+ },
+ {
+  "id": "pre-commit",
+  "name": ".pre-commit-config.yml",
+  "group": "always",
+  "fileMatch": [
+   ".pre-commit-config.yml",
+   ".pre-commit-config.yaml"
+  ],
+  "ref": "",
+  "source": "https://www.schemastore.org/pre-commit-config.json"
+ },
+ {
+  "id": "yamllint",
+  "name": "yamllint",
+  "group": "always",
+  "fileMatch": [
+   "**/.yamllint",
+   "**/.yamllint.yaml",
+   "**/.yamllint.yml"
+  ],
+  "ref": "",
+  "source": "https://www.schemastore.org/yamllint.json"
+ },
+ {
+  "id": "helm-chart",
+  "name": "Helm Chart.yaml",
+  "group": "always",
+  "fileMatch": [
+   "Chart.yaml"
+  ],
+  "ref": "",
+  "source": "https://www.schemastore.org/chart.json"
+ },
+ {
+  "id": "openapi",
+  "name": "openapi.json",
+  "group": "always",
+  "fileMatch": [
+   "openapi.json",
+   "openapi.yml",
+   "openapi.yaml",
+   "*.openapi.json",
+   "*.openapi.yml",
+   "*.openapi.yaml"
+  ],
+  "ref": "",
+  "source": "https://www.schemastore.org/openapi-3.X.json"
+ },
+ {
+  "id": "ansible-playbook",
+  "name": "Ansible Playbook",
+  "group": "ansible",
+  "fileMatch": [
+   "playbook.yml",
+   "playbook.yaml",
+   "site.yml",
+   "site.yaml",
+   "**/playbooks/*.yml",
+   "**/playbooks/*.yaml"
+  ],
+  "ref": "/$defs/playbook",
+  "source": "https://raw.githubusercontent.com/ansible/ansible-lint/main/src/ansiblelint/schemas/ansible.json#/$defs/playbook"
+ },
+ {
+  "id": "ansible-tasks",
+  "name": "Ansible Tasks File",
+  "group": "ansible",
+  "fileMatch": [
+   "**/tasks/*.yml",
+   "**/tasks/*.yaml",
+   "**/handlers/*.yml",
+   "**/handlers/*.yaml"
+  ],
+  "ref": "/$defs/tasks",
+  "source": "https://raw.githubusercontent.com/ansible/ansible-lint/main/src/ansiblelint/schemas/ansible.json#/$defs/tasks"
+ },
+ {
+  "id": "ansible-vars",
+  "name": "Ansible Vars File",
+  "group": "ansible",
+  "fileMatch": [
+   "**/vars/*.yml",
+   "**/vars/*.yaml",
+   "**/host_vars/*.yml",
+   "**/host_vars/*.yaml",
+   "**/group_vars/*.yml",
+   "**/group_vars/*.yaml"
+  ],
+  "ref": "",
+  "source": "https://raw.githubusercontent.com/ansible/ansible-lint/main/src/ansiblelint/schemas/vars.json"
+ },
+ {
+  "id": "ansible-meta",
+  "name": "Ansible Meta",
+  "group": "ansible",
+  "fileMatch": [
+   "**/meta/main.yml"
+  ],
+  "ref": "",
+  "source": "https://raw.githubusercontent.com/ansible/ansible-lint/main/src/ansiblelint/schemas/meta.json"
+ },
+ {
+  "id": "ansible-requirements",
+  "name": "Ansible Requirements",
+  "group": "ansible",
+  "fileMatch": [
+   "requirements.yml"
+  ],
+  "ref": "",
+  "source": "https://raw.githubusercontent.com/ansible/ansible-lint/main/src/ansiblelint/schemas/requirements.json"
+ },
+ {
+  "id": "ansible-inventory",
+  "name": "Ansible Inventory",
+  "group": "ansible",
+  "fileMatch": [
+   "inventory.yml",
+   "inventory.yaml"
+  ],
+  "ref": "",
+  "source": "https://raw.githubusercontent.com/ansible/ansible-lint/main/src/ansiblelint/schemas/inventory.json"
+ }
+]

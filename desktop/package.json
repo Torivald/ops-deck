@@ -1,0 +1,128 @@
+{
+  "name": "ops-deck-desktop",
+  "productName": "Ops Deck",
+  "version": "1.0.0",
+  "description": "Ops Deck: терминалы, SSH-хосты и сессии Claude в одном окне",
+  "main": "main.js",
+  "author": "Torivald",
+  "license": "MIT",
+  "private": true,
+  "desktopName": "ops-deck.desktop",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/Torivald/ops-deck.git"
+  },
+  "homepage": "https://github.com/Torivald/ops-deck",
+  "scripts": {
+    "start": "electron .",
+    "test": "node --test test/*.test.js",
+    "prepare-app": "cd .. && node scripts/build.js && node scripts/build-desktop.js",
+    "smoke": "OPSDECK_SMOKE=1 electron . --no-sandbox --disable-gpu",
+    "dist": "electron-builder"
+  },
+  "dependencies": {
+    "node-pty": "^1.1.0"
+  },
+  "devDependencies": {
+    "@fontsource-variable/inter": "^5.3.0",
+    "@fontsource/cascadia-code": "^5.3.0",
+    "@fontsource/fira-code": "^5.3.0",
+    "@fontsource/jetbrains-mono": "^5.3.0",
+    "@xterm/addon-fit": "0.10.0",
+    "@xterm/xterm": "5.5.0",
+    "electron": "^35.0.0",
+    "electron-builder": "^26.0.0",
+    "esbuild": "^0.28.2",
+    "js-yaml": "4.1.0",
+    "monaco-editor": "^0.52.2",
+    "monaco-yaml": "^5.5.1"
+  },
+  "build": {
+    "appId": "io.github.torivald.opsdeck",
+    "productName": "Ops Deck",
+    "executableName": "ops-deck",
+    "asar": true,
+    "icon": "build/icon.png",
+    "directories": {
+      "output": "release",
+      "buildResources": "build"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "api.js",
+      "app/**",
+      "build/icon.png"
+    ],
+    "npmRebuild": false,
+    "publish": null,
+    "win": {
+      "icon": "build/icon.png",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "OpsDeck-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "OpsDeck-Portable-${version}.${ext}"
+    },
+    "linux": {
+      "icon": "build/icon.png",
+      "category": "Utility",
+      "maintainer": "Torivald <Torivald@gmail.com>",
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "syncDesktopName": true,
+      "artifactName": "ops-deck-${version}-${arch}.${ext}"
+    },
+    "deb": {
+      "artifactName": "ops-deck_${version}_${arch}.${ext}"
+    },
+    "mac": {
+      "icon": "build/icon.png",
+      "category": "public.app-category.developer-tools",
+      "identity": "-",
+      "hardenedRuntime": false,
+      "target": [
+        {
+          "target": "dmg",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        },
+        {
+          "target": "zip",
+          "arch": [
+            "x64",
+            "arm64"
+          ]
+        }
+      ],
+      "artifactName": "OpsDeck-${version}-mac-${arch}.${ext}"
+    }
+  },
+  "allowScripts": {
+    "electron@35.7.5": true,
+    "node-pty@1.1.0": true,
+    "electron-winstaller@5.4.0": true
+  }
+}

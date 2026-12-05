@@ -1,0 +1,110 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const A = require('../src/core/activity.js');
+const H = require('../src/core/hostdiag.js');
+
+test('notifications: ask once, done after a long busy spell, exit', () => {
+  const tab = { id: 't', kind: 'claude', title: 'claude · x', alive: true, got: true };
+  let mem = {};
+  let r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 1000 })], 1500); mem = r.next; assert.deepStrictEqual(r.events, []);
+  r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 9000 })], 9500); mem = r.next; assert.deepStrictEqual(r.events, []);
+  r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 9000 })], 15000); mem = r.next; assert.strictEqual(r.events[0].kind, 'done');
+  r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 20000, tail: 'Do you want to proceed?' })], 23000); assert.strictEqual(r.events[0].kind, 'ask'); mem = r.next;
+  r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 20000, tail: 'Do you want to proceed?' })], 24000); assert.deepStrictEqual(r.events, []);
+  r = A.transitions(mem, [Object.assign({}, tab, { alive: false })], 30000); assert.strictEqual(r.events[0].kind, 'exit');
+  r = A.transitions({}, [{ id: 's', kind: 'ssh', alive: false }], 1); assert.deepStrictEqual(r.events, []);
+  assert.strictEqual(A.badge([Object.assign({}, tab, { lastOut: 1, tail: 'Allow once? (y/n)' })], 9000), '(1) ');
+});
+test('a short busy spell does not notify', () => {
+  const tab = { id: 't', kind: 'claude', alive: true, got: true };
+  let r = A.transitions({}, [Object.assign({}, tab, { lastOut: 1000 })], 1500);
+  r = A.transitions(r.next, [Object.assign({}, tab, { lastOut: 1000 })], 6000); assert.deepStrictEqual(r.events, []);
+});
+test('journal parsing, who and outcome', () => {
+  const t = [
+    '2026-12-05T10:00:00.000Z RUN dev-services: df -h',
+    '2026-12-05T10:01:00.000Z DENY prod-1: rm -rf / — запрещено',
+    '2026-12-05T10:02:00.000Z USER-REFUSED pg-01: systemctl restart pg',
+    '2026-12-05T10:03:00.000Z DOCKER dev-services docker ps',
+    '2026-12-05T10:04:00.000Z ANSIBLE check ansible-playbook a.yml --check',
+    '2026-12-05T10:05:00.000Z USER-ANSIBLE run ansible-playbook a.yml',
+    'garbage line',
+  ].join('\n');
+  const e = A.parseJournal(t); assert.strictEqual(e.length, 6);
+  assert.deepStrictEqual([e[0].by, e[0].host, e[0].outcome, e[0].text], ['Claude', 'dev-services', 'выполнено', 'df -h']);
+  assert.deepStrictEqual([e[1].outcome, e[2].outcome, e[2].by], ['запрещено правилами', 'отклонено вами', 'Claude']);
+  assert.strictEqual(e[3].host, 'dev-services'); assert.strictEqual(e[5].by, 'вы');
+  assert.strictEqual(A.filterJournal(e, { by: 'вы' }).length, 1);
+  assert.strictEqual(A.filterJournal(e, { q: 'prod-1' }).length, 1);
+  assert.strictEqual(A.filterJournal(e, { since: Date.parse('2026-12-05T10:03:30Z') }).length, 2);
+  assert.ok(A.journalReport(e).split('\n').length === 6);
+});
+test('preflight: prod without check is danger, secrets values hidden', () => {
+  const p = { mode: 'run', limit: 'proxy', playbook: 'a.yml', extraVars: { token: 'S3CR3T', ver: '1' } };
+  const hosts = [{ name: 'p1', tags: ['prod'], known: true }, { name: 'p2', tags: [], known: false }];
+  const r = A.preflight(p, hosts, { needs: ['check-or-type-prod'] }, null, 'ansible-playbook a.yml', 1e6);
+  assert.strictEqual(r.level, 'danger'); assert.ok(r.needsCheckWord); assert.deepStrictEqual(r.prod, ['p1']);
+  const txt = r.lines.join('\n'); assert.ok(!/S3CR3T/.test(txt)); assert.ok(/token, ver/.test(txt)); assert.ok(/не из вашего списка SSH: 1/.test(txt));
+  const ok = A.preflight(Object.assign({}, p, { mode: 'run' }), hosts, {}, { ok: true, at: 1e6 - 120000, params: Object.assign({}, p, { mode: 'check' }) }, 'x', 1e6);
+  assert.ok(/Check с теми же параметрами прошёл 2 мин/.test(ok.lines.join('\n'))); assert.strictEqual(ok.level, 'warn');
+  assert.strictEqual(A.preflight({ mode: 'run' }, [], {}, null, 'x').level, 'warn');
+});
+test('host notes', () => {
+  assert.deepStrictEqual(A.noteSummary({ text: 'a', items: [{ t: 'x', done: true }, { t: 'y' }] }), { has: true, open: 1, total: 2 });
+  assert.ok(!A.noteSummary(null).has);
+  const c = A.cleanNotes({ text: 't', items: [{ t: ' ' }, { t: ' ok ', done: 1 }] }); assert.deepStrictEqual(c.items, [{ t: 'ok', done: true }]);
+  assert.deepStrictEqual(A.searchNotes({ a: { notes: { text: 'Перезапуск по пятницам' } }, b: {} }, 'пятниц'), ['a']);
+});
+
+const DIAG = ['@@OPSDECK@@os', 'Debian GNU/Linux 12', '6.1.0-18-amd64', ' 10:00:01 up 12 days,  3:04,  1 user,  load average: 0.5', '@@OPSDECK@@cpu', '4', '7.50 3.00 1.00 1/200 123',
+  '@@OPSDECK@@mem', '              total        used        free      shared  buff/cache   available', 'Mem:           8000        7500          50          10         450         300', 'Swap:          2048        1024        1024',
+  '@@OPSDECK@@disk', 'Filesystem Type 1024-blocks Used Available Capacity Mounted on', '/dev/sda1 ext4 100000 97000 3000 97% /', '/dev/sdb1 xfs 100000 50000 50000 50% /data',
+  '@@OPSDECK@@inodes', 'Filesystem Inodes IUsed IFree IUse% Mounted on', '/dev/sda1 1000 950 50 95% /',
+  '@@OPSDECK@@failed', 'nginx.service loaded failed failed A high performance web server', '@@OPSDECK@@errors', 'Dec 05 sshd: error x', '@@OPSDECK@@ports', 'LISTEN 0 128 0.0.0.0:22 0.0.0.0:*', 'LISTEN 0 128 *:8080 *:*',
+  '@@OPSDECK@@docker', 'web\tUp 2 hours', 'db\tExited (1) 3 minutes ago', '@@OPSDECK@@end'].join('\n');
+test('diagnostics parse and problems', () => {
+  const d = H.parseDiag(DIAG);
+  assert.strictEqual(d.os, 'Debian GNU/Linux 12'); assert.strictEqual(d.cores, 4); assert.deepStrictEqual(d.load, [7.5, 3, 1]);
+  assert.strictEqual(d.memAvail, 300); assert.strictEqual(d.disks[0].usedPct, 97); assert.deepStrictEqual(d.failed, ['nginx.service']); assert.deepStrictEqual(d.ports, ['0.0.0.0:22', '*:8080']);
+  const p = H.problems(d).map((x) => x.text).join('|');
+  assert.ok(/Диск \/ заполнен на 97%/.test(p) && /Упавшие юниты: nginx/.test(p) && /Нагрузка 7.5/.test(p) && /Свободной памяти 4%/.test(p) && /Контейнеры не в порядке: db/.test(p));
+  assert.strictEqual(H.problems(d)[0].level, 'error');
+  assert.strictEqual(H.problems(H.parseDiag('')).length, 1);
+  assert.ok(H.DIAG_CMD.split(';').every((c) => !/\b(rm|mv|dd|mkfs|sudo|chmod|chown|kill|tee|>\s*\/)/.test(c.replace(/2>\/dev\/null|2>&1/g, ''))));
+});
+test('comparison helpers', () => {
+  const a = H.parseKv('nginx\t1.24\ncurl\t7.88\nvim\t9'); const b = H.parseKv('nginx\t1.26\ncurl\t7.88\nhtop\t3');
+  assert.deepStrictEqual(H.diffMaps(a, b), { onlyA: ['vim'], onlyB: ['htop'], differ: [{ k: 'nginx', a: '1.24', b: '1.26' }], same: 1 });
+  const d = H.lineDiff('a\nb\nc\nd\ne', 'a\nB\nc\nd\ne\nf'); assert.deepStrictEqual(d.filter((x) => x[0] !== ' '), ['- b', '+ B', '+ f']);
+  assert.strictEqual(H.lineDiff(new Array(2000).fill('x').join('\n'), 'y'), null);
+  assert.ok(H.diffHunks(['  a', '  b', '  c', '  d', '  e', '  f', '- g', '+ G'], 1).join('|') === '…|  f|- g|+ G');
+  assert.ok(H.fileHashCmd(['/etc/nginx/nginx.conf', '../x', '/a b', '/etc/x;rm']).includes("'/etc/nginx/nginx.conf'") && !/rm|\.\./.test(H.fileHashCmd(['/etc/nginx/nginx.conf', '../x', '/etc/x;rm'])));
+  assert.strictEqual(H.fileCatCmd('/etc/a;b'), ''); assert.ok(H.fileCatCmd('/etc/hosts').startsWith('head -c'));
+});
+test('ansible history filters and replay never reuse masked secrets', () => {
+  const AN = require('../src/core/ansible.js');
+  const e1 = AN.historyEntry({ playbook: 'a.yml', mode: 'run', limit: 'web', extraVars: { api_token: 'x', ver: '2' } }, ['w1'], { failed: true, changed: 1 }, 'log', 1000, 'Claude');
+  const e2 = AN.historyEntry({ playbook: 'b.yml', mode: 'check', extraVars: {} }, ['db1'], { failed: false, changed: 0 }, 'log', 2000);
+  assert.strictEqual(e1.by, 'Claude'); assert.strictEqual(e2.by, 'вы'); assert.strictEqual(e1.params.extraVars.api_token, '***');
+  assert.strictEqual(AN.replayParams(e1.params).extraVars.api_token, ''); assert.strictEqual(AN.replayParams(e1.params).extraVars.ver, '2');
+  assert.deepStrictEqual(AN.filterHistory([e1, e2], { onlyFailed: true }).map((x) => x.params.playbook), ['a.yml']);
+  assert.deepStrictEqual(AN.filterHistory([e1, e2], { by: 'вы' }).map((x) => x.params.playbook), ['b.yml']);
+  assert.deepStrictEqual(AN.filterHistory([e1, e2], { q: 'db1' }).map((x) => x.params.playbook), ['b.yml']);
+});
+test('host notes are searched by the host filter', () => {
+  const T = require('../src/core/tree.js');
+  const st = (notes) => ({ hosts: { a: { alias: 'a', tags: [], notes } }, folders: {}, root: [], ui: {} });
+  const find = (notes, q) => T.flatten(Object.assign(T.emptyState(), { hosts: { a: { alias: 'a', hostName: '', tags: [], notes } } }), { q, tags: [], fav: false }).filter((r) => r.kind === 'host').length;
+  assert.strictEqual(find({ text: 'перезапуск по пятницам', items: [{ t: 'проверить бэкап' }] }, 'бэкап'), 1);
+  assert.strictEqual(find(undefined, 'бэкап'), 0);
+});
+test('free-text masking for host output', () => {
+  const m = H.maskText('app: token=ABCDEFGHIJKLMNOP12345678 failed\nurl https://u:hunter2@git.example.com/x\nAuthorization: Bearer abcdefgh12345678\npassword: "p w"\nid 0123456789abcdef0123456789abcdef01234567x9 ok\nsha ' + 'a'.repeat(64) + '\n-----BEGIN RSA PRIVATE KEY-----\nMIIE\n-----END RSA PRIVATE KEY-----\nplain line /var/lib/docker/overlay2/x');
+  assert.ok(!/ABCDEFGHIJKLMNOP|hunter2|abcdefgh12345678|p w|MIIE|0123456789abcdef0123456789abcdef01234567x9/.test(m), m);
+  assert.ok(/plain line \/var\/lib\/docker\/overlay2\/x/.test(m) && m.includes('a'.repeat(64)) && /failed/.test(m));
+});
+test('secret paths on hosts are never read or hashed', () => {
+  for (const s of ['/etc/shadow', '/etc/gshadow-', '/root/.ssh/id_rsa', '/home/u/.ssh/id_ed25519', '/etc/ssl/private/a.pem', '/srv/app/.env', '/srv/app/.env.prod', '/etc/app/vault.yml', '/etc/x/api_token', '/root/.pgpass', '/etc/app/credentials.json', '/etc/nginx/.htpasswd']) { assert.ok(H.isSecretPath(s), s); assert.strictEqual(H.fileHashCmd([s]), '', s); assert.strictEqual(H.fileCatCmd(s), '', s); }
+  for (const s of ['/etc/hosts', '/etc/nginx/nginx.conf', '/root/.ssh/authorized_keys', '/etc/ssh/sshd_config', '/etc/passwd']) assert.ok(!H.isSecretPath(s), s);
+});
