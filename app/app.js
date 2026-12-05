@@ -852,7 +852,25 @@ async function testProvider(p) {
   return PV.interpretTest(r.out + '\n' + r.err);
 }
 const fieldCss = 'width:100%';
+// A dialog opened with embed() renders into a pane (settings window) instead of an overlay. Only the first modal() call takes the pane.
+let embedTarget = null;
+function embed(pane, fn) {
+  embedTarget = pane; setTimeout(() => { if (embedTarget === pane) embedTarget = null; }, 3000);
+  Promise.resolve().then(fn).catch((e) => note('Ошибка: ' + e.message, 9000));
+}
 function modal(build, width = 560) {
+  if (embedTarget) {
+    const pane = embedTarget; embedTarget = null;
+    return new Promise((resolve) => {
+      pane.textContent = '';
+      const box = el('div'); box.style.cssText = 'display:flex;flex-direction:column;gap:10px;width:100%'; pane.appendChild(box);
+      const close = (v) => { if (pane.__reopen) pane.__reopen(); resolve(v); };
+      // A pane has no window to close: hide the dialogs' own «Закрыть» buttons (they get redrawn, so watch for it).
+      const hideClose = () => { for (const b of box.querySelectorAll('button')) if (b.textContent === 'Закрыть') b.style.display = 'none'; };
+      new MutationObserver(hideClose).observe(box, { childList: true, subtree: true });
+      build(box, close); hideClose();
+    });
+  }
   return new Promise((resolve) => {
     const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:60px;z-index:90';
     const box = el('div'); box.style.cssText = 'width:' + width + 'px;max-width:94%;height:fit-content;max-height:86vh;overflow:auto;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
@@ -2117,7 +2135,7 @@ async function jiraCall(id, req) {
 async function buildSummary(days) {
   const sessions = await readActivity(days[0]);
   const evidence = await pushEvidence(days);
-  const sum = WD.summarize(sessions, days, { evidence });
+  const sum = WD.summarize(sessions, days, { evidence, gapMin: state.ui.worklogGap || 15, leadMin: state.ui.worklogLead === undefined ? 3 : state.ui.worklogLead });
   const jid = IG.resolve(state, 'jira').id; const summaries = {};
   if (jid) for (const k of Object.keys(sum.tasks)) {
     const r = await jiraCall(jid, WD.jira.issue(k));
@@ -2177,7 +2195,7 @@ async function worklogDialog(startDay) {
     async function drawWeek(days, res) {
       const per = {}; // key -> day -> minutes
       for (const d of days) {
-        const s = WD.summarize(res.sessionData, [d], { evidence: [] });
+        const s = WD.summarize(res.sessionData, [d], { evidence: [], gapMin: state.ui.worklogGap || 15, leadMin: state.ui.worklogLead === undefined ? 3 : state.ui.worklogLead });
         const rows = WD.draftRows(s, state.ui.worklogStep || 15, {});
         for (const r of rows) { (per[r.key] = per[r.key] || {})[d] = r.minutes; }
       }
@@ -2332,35 +2350,92 @@ function toggleRow(box, label, hint, get, set) {
   const t = el('div'); t.appendChild(el('div', '', label)); if (hint) t.appendChild(el('div', '', hint)).style.cssText = 'font-size:12px;color:var(--muted)';
   r.append(c, t); box.appendChild(r);
 }
-async function settingsDialog() {
-  return modal((box, close) => {
-    box.appendChild(el('div', '', 'Настройки · Ops Deck ' + APP_VERSION)).style.fontWeight = '600';
-    toggleRow(box, 'Проверять обновления раз в сутки', 'Запрос к GitHub (releases/latest). Ничего не отправляется, кроме самого запроса.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
-    const um = el('div'); um.style.cssText = 'font-size:12px;color:var(--muted);min-height:16px'; um.textContent = state.ui.updateInfo ? state.ui.updateInfo.text + ' ' + state.ui.updateInfo.url : (state.ui.lastUpdateCheck ? 'Последняя проверка: ' + new Date(state.ui.lastUpdateCheck).toLocaleString() : '');
-    box.appendChild(um);
-    box.appendChild(el('div', '', 'Разрешения')).style.cssText = 'font-weight:600;margin-top:4px';
-    const pm = el('div'); pm.style.cssText = 'font-size:12px;color:var(--muted)'; pm.textContent = 'Проверяю…'; box.appendChild(pm);
-    permCall('state', [], ['full-access']).then((t) => {
-      const names = { 'full-access': 'Полный доступ (терминалы, файлы)', notifications: 'Уведомления' };
-      let obj = null; try { obj = JSON.parse(String(t).replace(/^[^{]*/, '')).permissions; } catch (e) { /* plain text */ }
-      pm.textContent = ''; pm.className = ''; pm.style.cssText = 'display:flex;flex-direction:column;gap:6px';
-      if (!obj) { pm.textContent = t; return; }
-      for (const [k, v] of Object.entries(obj)) {
-        const ok = /grant|true/i.test(String(v));
-        const r = el('div'); r.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:12.5px';
-        const b = el('span', 'tag' + (ok ? '' : ' prod'), ok ? 'выдано' : 'нет'); r.append(b, el('span', '', names[k] || k)); pm.appendChild(r);
+// Settings window: sections on the left, the chosen section on the right. Old dialogs (providers, manager, …) are embedded as they are.
+async function settingsDialog(startSection) {
+  const SECTIONS = [
+    ['Общие', [['general', 'Общие и обновления'], ['perms', 'Разрешения приложения'], ['about', 'О приложении']]],
+    ['Claude', [['providers', 'Провайдеры'], ['manager', 'Менеджер Claude'], ['local', 'Локальные модели'], ['grants', 'Доступ Claude к хостам']]],
+    ['Хосты', [['hosts', 'Импорт и ssh-конфиг'], ['vscode', 'VS Code']]],
+    ['Интеграции', [['int', 'Подключения'], ['worklog', 'Сводка времени']]],
+  ];
+  const flat = SECTIONS.flatMap(([, l]) => l);
+  return new Promise((resolve) => {
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;align-items:flex-start;padding-top:40px;z-index:90';
+    const win = el('div'); win.style.cssText = 'width:1020px;max-width:96%;height:min(660px,88vh);display:flex;background:#161a21;border:1px solid #2f3645;border-radius:12px;overflow:hidden';
+    const nav = el('div'); nav.style.cssText = 'width:210px;flex:none;border-right:1px solid #2a3140;padding:12px 8px;overflow:auto;display:flex;flex-direction:column;gap:2px;background:#12161c';
+    const pane = el('div'); pane.style.cssText = 'flex:1;min-width:0;padding:18px 20px;overflow:auto;display:flex;flex-direction:column;gap:10px';
+    const closeAll = () => { wrap.remove(); resolve(); };
+    wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeAll(); });
+    wrap.addEventListener('mousedown', (e) => { if (e.target === wrap) closeAll(); });
+    let cur = flat.some(([k]) => k === startSection) ? startSection : (state.ui.settingsSection && flat.some(([k]) => k === state.ui.settingsSection) ? state.ui.settingsSection : 'general');
+    const items = {};
+    const head = (t, sub) => { pane.appendChild(el('div', '', t)).style.cssText = 'font-size:16px;font-weight:600'; if (sub) { const s = el('div', '', sub); s.style.cssText = 'font-size:12.5px;color:var(--muted);line-height:1.5;margin-bottom:6px'; pane.appendChild(s); } };
+    const btnRow = (list) => { const r = el('div'); r.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap'; for (const [t, f, cls] of list) { const b = el('button', 'btn' + (cls ? ' ' + cls : ''), t); b.onclick = f; r.appendChild(b); } pane.appendChild(r); return r; };
+    const action = (title, hint, label, f) => { const r = el('div'); r.style.cssText = 'display:flex;gap:12px;align-items:center;padding:10px 0;border-bottom:1px solid #232a36'; const t = el('div'); t.style.flex = '1'; t.appendChild(el('div', '', title)); const hh = el('div', '', hint); hh.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.4'; t.appendChild(hh); const b = el('button', 'btn', label); b.onclick = f; r.append(t, b); pane.appendChild(r); };
+    const embedded = (fn) => { pane.__reopen = () => show(cur); embed(pane, fn); };
+    function show(key) {
+      cur = key; state.ui.settingsSection = key; for (const [k, b] of Object.entries(items)) { const on = k === key; b.style.background = on ? '#202733' : 'transparent'; b.style.color = on ? '#e6edf3' : '#aab4c0'; b.style.borderColor = on ? '#2f3645' : 'transparent'; }
+      pane.textContent = ''; pane.__reopen = null;
+      if (key === 'general') {
+        head('Общие и обновления');
+        toggleRow(pane, 'Проверять обновления раз в сутки', 'Запрос к GitHub (releases/latest). Ничего не отправляется, кроме самого запроса.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
+        const um = el('div'); um.style.cssText = 'font-size:12px;color:var(--muted);min-height:16px'; um.textContent = state.ui.updateInfo ? state.ui.updateInfo.text + ' ' + state.ui.updateInfo.url : (state.ui.lastUpdateCheck ? 'Последняя проверка: ' + new Date(state.ui.lastUpdateCheck).toLocaleString() : 'Обновления ещё не проверялись.'); pane.appendChild(um);
+        btnRow([['Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); }]]);
+        action('Мастер первого запуска', 'Проверка окружения и первые шаги: импорт хостов, провайдеры, доступ Claude.', 'Открыть', async () => { closeAll(); await wizard(); });
+      } else if (key === 'perms') {
+        head('Разрешения приложения', 'Что приложению разрешено на этом компьютере.');
+        const pm = el('div'); pm.style.cssText = 'font-size:12px;color:var(--muted)'; pm.textContent = 'Проверяю…'; pane.appendChild(pm);
+        permCall('state', [], ['full-access']).then((t) => {
+          const names = { 'full-access': 'Полный доступ (терминалы, файлы)', notifications: 'Уведомления', shortcuts: 'Глобальные сочетания', overlay: 'Окно поверх остальных', 'menu-bar': 'Значок в панели меню' };
+          let obj = null; try { obj = JSON.parse(String(t).replace(/^[^{]*/, '')).permissions; } catch (e) { /* plain text */ }
+          pm.textContent = ''; pm.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+          if (!obj) { pm.textContent = t; return; }
+          for (const [k, v] of Object.entries(obj)) { const ok = /grant|true/i.test(String(v)); const unavailable = /unavailable/i.test(String(v)); const r = el('div'); r.style.cssText = 'display:flex;align-items:center;gap:10px;font-size:13px;color:#e6edf3'; r.append(el('span', 'tag' + (ok || unavailable ? '' : ' prod'), ok ? 'выдано' : unavailable ? 'недоступно' : 'нет'), el('span', '', names[k] || k)); pm.appendChild(r); }
+          if (obj['full-access'] !== undefined && !/grant|true/i.test(String(obj['full-access']))) pm.appendChild(el('div', '', 'Без «Полного доступа» терминалы и файлы недоступны: нажмите «Запросить / управлять».'));
+        });
+        btnRow([['Запросить / управлять', () => embedded(() => permissionsPanel(false))]]);
+      } else if (key === 'about') {
+        head('О приложении', 'Ops Deck ' + APP_VERSION);
+        const t = el('div'); t.style.cssText = 'font-size:13px;line-height:1.7;color:#cbd5df'; t.innerHTML = ''; t.textContent = 'Центр управления: терминалы и SSH, сессии Claude, брокер доступа, провайдеры, интеграции с Jira, GitLab и GitHub.'; pane.appendChild(t);
+        const rp = el('div', 'mono', 'https://github.com/Torivald/ops-deck'); rp.style.cssText = 'font-size:12px;color:var(--muted)'; pane.appendChild(rp);
+        btnRow([['Копировать адрес репозитория', async () => { if (await copyText('https://github.com/Torivald/ops-deck')) note('Скопировано.'); }]]);
+      } else if (key === 'providers') embedded(providersDialog);
+      else if (key === 'manager') embedded(() => claudeManager());
+      else if (key === 'local') embedded(localModelsDialog);
+      else if (key === 'grants') embedded(() => grantDialog(''));
+      else if (key === 'int') embedded(integrationsDialog);
+      else if (key === 'hosts') {
+        head('Импорт и ssh-конфиг', 'Все источники хостов сливаются в один список: одинаковые адреса и имена объединяются, спорные пары идут в «Проверить совпадения». Ваши ~/.ssh/config, inventory и SecureCRT не меняются.');
+        action('Из ~/.ssh/config', 'Хосты из вашего ssh-конфига и подключённых config.d.', 'Импорт', importSsh);
+        action('Из ansible inventory', 'Папка inventories: группы, имена, адреса, переменные.', 'Выбрать папку', updateFromAnsible);
+        action('Из SecureCRT', 'Сессии SecureCRT, сопоставление с хостами inventory.', 'Импорт', importSecureCrt);
+        action('Из PuTTY (реестр Windows)', 'Не проверено на реальных данных.', 'Импорт', importPutty);
+        action('Из MobaXterm', 'MobaXterm.ini. Не проверено на реальных данных.', 'Импорт', importMobaXterm);
+        action('Проверить совпадения', 'Похожие хосты, которые не объединены автоматически.', 'Открыть', reviewDialog);
+        action('SSH-правила', 'Маски, опции и knock для групп хостов.', 'Править', sshRules);
+        action('Дополнить ssh-конфиг', 'Блоки и маски для хостов, которых нет в вашем конфиге.', 'Записать…', () => writeManagedConfig(Object.entries(state.hosts).map(([alias, h]) => ({ alias, hostName: h.hostName, user: h.user, port: h.port, proxyJump: h.proxyJump, keyFile: h.keyFile }))));
+        action('Сбросить', 'Убрать из Ops Deck хосты, файл ssh-конфига приложения и при желании пароли.', 'Сбросить…', resetDialog);
+      } else if (key === 'vscode') {
+        head('VS Code', 'Открытие папок, сессий и хостов (Remote-SSH) в установленном VS Code.');
+        action('Подготовить VS Code', 'Установит расширения Remote-SSH и Claude Code, только после подтверждения.', 'Подготовить…', prepareVSCode);
+      } else if (key === 'worklog') {
+        head('Сводка времени', 'Как считается время для сводки и ворклогов Jira. Время оценочное: оно показывает работу в консоли Claude.');
+        const num = (label, hint, get, set, min, max) => { const r = el('label'); r.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-width:320px'; r.appendChild(el('span', '', label)); const i = el('input'); i.type = 'number'; i.min = min; i.max = max; i.value = get(); i.onchange = () => { set(Math.min(max, Math.max(min, +i.value || min))); save(); }; r.appendChild(i); const hh = el('span', '', hint); hh.style.cssText = 'font-size:11.5px;color:var(--muted)'; r.appendChild(hh); pane.appendChild(r); };
+        num('Пауза, которая считается перерывом (минуты)', 'Промежуток между сообщениями длиннее этого в работу не засчитывается.', () => state.ui.worklogGap || 15, (v) => { state.ui.worklogGap = v; }, 1, 120);
+        num('Добавка на начало работы (минуты)', 'Время на обдумывание перед первым сообщением каждого отрезка работы.', () => (state.ui.worklogLead === undefined ? 3 : state.ui.worklogLead), (v) => { state.ui.worklogLead = v; }, 0, 30);
+        num('Шаг округления (минуты)', 'Время в таблице округляется до шага с сохранением итога.', () => state.ui.worklogStep || 15, (v) => { state.ui.worklogStep = v; }, 1, 60);
+        const r = el('label'); r.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-width:420px'; r.appendChild(el('span', '', 'Ключи проектов Jira')); const i = el('input'); i.placeholder = 'SCUNI, SC'; i.value = (state.ui.jiraPrefixes || []).join(', '); i.onchange = () => { state.ui.jiraPrefixes = i.value.split(/[\s,;]+/).map((x) => x.trim().toUpperCase()).filter(Boolean); save(); }; r.appendChild(i); const hh = el('span', '', 'Через запятую. Если задано, ключами считаются только задачи этих проектов (отсекает UTF-8, CVE-… и подобное). Пусто — любые.'); hh.style.cssText = 'font-size:11.5px;color:var(--muted)'; r.appendChild(hh); pane.appendChild(r);
+        btnRow([['Открыть сводку времени', () => worklogDialog()]]);
       }
-      if (obj['full-access'] !== undefined && !/grant|true/i.test(String(obj['full-access']))) pm.appendChild(el('div', '', 'Без «Полного доступа» терминалы и файлы недоступны: нажмите «Разрешения».'));
-    });
-    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
-    const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; row.appendChild(b); return b; };
-    mk('Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); });
-    mk('Разрешения (запросить / управлять)', () => aside(box, () => permissionsPanel(false)));
-    mk('Провайдеры', () => aside(box, providersDialog)); mk('Менеджер Claude', () => aside(box, () => claudeManager())); mk('Локальные модели', () => aside(box, localModelsDialog));
-    mk('Мастер первого запуска', async () => { close(); await wizard(); });
-    box.appendChild(row);
-    const c = el('button', 'btn', 'Закрыть'); c.style.alignSelf = 'flex-end'; c.onclick = () => close(); box.appendChild(c);
-  }, 560);
+    }
+    for (const [group, list] of SECTIONS) {
+      const g = el('div', '', group); g.style.cssText = 'font-size:11px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);padding:10px 10px 4px'; nav.appendChild(g);
+      for (const [k, t] of list) { const b = el('button', '', t); b.style.cssText = 'text-align:left;background:transparent;border:1px solid transparent;border-radius:7px;padding:7px 10px;font:inherit;font-size:13px;cursor:pointer;color:#aab4c0'; b.onclick = () => show(k); items[k] = b; nav.appendChild(b); }
+    }
+    const x = el('button', 'btn', 'Закрыть'); x.style.cssText = 'margin-top:auto;align-self:stretch'; x.onclick = closeAll; nav.appendChild(x);
+    win.append(nav, pane); wrap.appendChild(win); document.body.appendChild(wrap);
+    show(cur);
+  });
 }
 async function wizard() {
   return modal((box, close) => {
@@ -2478,20 +2553,23 @@ async function main() {
     { label: 'SSH-правила (knock, маски, конфиг)…', click: sshRules },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
   ]).catch(() => {});
-  $('b-menu').onclick = () => desktop.Menu.popup([
+  $('b-claude-menu').onclick = () => desktop.Menu.popup([
     { label: 'Провайдеры…', click: providersDialog },
     { label: 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)…', click: () => claudeManager() },
-    { label: 'Расход токенов…', click: usageDialog },
-    { label: 'Очередь передачи…', click: handoffQueueDialog },
-    { label: 'Интеграции (Jira, GitLab, GitHub)…', click: integrationsDialog },
-    { label: 'GitLab: пайплайны, файлы, раннеры…', click: () => gitlabDialog() },
-    { label: 'Сводка времени и ворклоги Jira…', click: () => worklogDialog() },
     { label: 'Локальные модели (Ollama)…', click: localModelsDialog },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
-    { label: 'Настройки и обновления…', click: settingsDialog },
-    { label: 'Подготовить VS Code (Remote-SSH, Claude Code)…', click: prepareVSCode },
-    { label: 'Разрешения приложения…', click: () => permissionsPanel(false) },
+    { type: 'separator' },
+    { label: 'Очередь передачи…', click: handoffQueueDialog },
+    { label: 'Расход токенов…', click: usageDialog },
   ]).catch(() => {});
+  $('b-int-menu').onclick = () => desktop.Menu.popup([
+    { label: 'Подключения (Jira, GitLab, GitHub)…', click: integrationsDialog },
+    { type: 'separator' },
+    { label: 'GitLab: пайплайны, файлы, раннеры…', click: () => gitlabDialog() },
+    { label: 'Сводка времени и ворклоги Jira…', click: () => worklogDialog() },
+    { label: 'Динамика бэклога Jira…', click: backlogDialog },
+  ]).catch(() => {});
+  $('b-settings').onclick = () => settingsDialog();
   $('b-shell').onclick = openShell;
   $('b-k').onclick = openPalette;
   $('b-file').onclick = pickFiles;
@@ -2514,4 +2592,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
