@@ -469,6 +469,18 @@ function logSession(tab, d) {
   }, 2500);
 }
 
+/* ---------- SSH tunnel (local port forward) ---------- */
+async function tunnelDialog() {
+  const names = Object.keys(state.hosts || {}).sort(); if (!names.length) return note('Нет хостов.');
+  const alias = await pickFrom('Через какой хост открыть туннель?', names); if (!alias) return;
+  const spec = await dialog({ title: 'Туннель через ' + alias, text: 'Формат: локальный_порт:адрес:порт, например 5433:localhost:5432. Слушает только 127.0.0.1 этого компьютера.', value: '', ok: 'Открыть' }); if (!spec) return;
+  const m = /^(\d{1,5}):([A-Za-z0-9_.-]+):(\d{1,5})$/.exec(spec.trim());
+  if (!m || +m[1] < 1 || +m[1] > 65535 || +m[3] < 1 || +m[3] > 65535) return note('Не похоже на локальный_порт:адрес:порт.', 8000);
+  if (+m[1] < 1024 && !(await confirmBox('Порт ниже 1024', ['Для него обычно нужны права администратора.'], 'Всё равно открыть'))) return;
+  if (!(await confirmBox('Открыть туннель?', ['127.0.0.1:' + m[1] + ' → ' + m[2] + ':' + m[3] + ' через ' + alias, 'Работает, пока открыта вкладка «tunnel». Закройте вкладку, чтобы остановить.'], 'Открыть'))) return;
+  await openSsh(alias, null, { spec: '127.0.0.1:' + m[1] + ':' + m[2] + ':' + m[3], local: m[1] });
+}
+
 /* ---------- Saved commands and broadcast ---------- */
 function snippets() { state.snippets = state.snippets || []; return state.snippets; }
 function sendToTab(t, text, enter) {
@@ -607,7 +619,7 @@ async function sshInfo(alias) {
   return { covered: specific.length > 0, user: pick('user'), hostName: pick('hostname'), port: pick('port'), proxyJump: pick('proxyjump'), keyFile: pick('identityfile') };
 }
 async function sshCovers(alias) { return (await sshInfo(alias)).covered; }
-async function openSsh(alias, force) {
+async function openSsh(alias, force, forward) {
   const h = state.hosts[alias] || {};
   const info = await sshInfo(alias).catch(() => ({ covered: false }));
   const known = state.hosts[alias] ? h : null;
@@ -633,7 +645,8 @@ async function openSsh(alias, force) {
     a.push((user ? user + '@' : '') + (addr || alias)); line = a.map(q).join(' ');
     note('В ~/.ssh/config нет записи для «' + alias + '», подключаюсь по данным inventory' + (h.linked ? ' (' + h.linked + ')' : '') + '. Чтобы работали knock и ключи, запишите конфиг: меню «Хосты» → «SSH-правила».', 12000);
   }
-  const tb = addTab('ssh · ' + alias, 'ssh', shellCandidates(), undefined, () => line); tb.sshAlias = alias; tb.forced = !!force;
+  if (forward) line = line.replace(/^ssh\b/, 'ssh -N -o ExitOnForwardFailure=yes -L ' + forward.spec);
+  const tb = addTab((forward ? 'tunnel · ' : 'ssh · ') + alias + (forward ? ' :' + forward.local : ''), forward ? 'tunnel' : 'ssh', shellCandidates(), undefined, () => line); tb.sshAlias = forward ? null : alias; tb.forced = !!force;
 }
 // ssh could not resolve the name: ask for the real address (suggesting similar hosts that have one), remember it and reconnect.
 async function resolveFix(tab) {
@@ -2656,6 +2669,7 @@ async function main() {
     ...snippets().map((s) => ({ label: s.name + (s.enter ? '  ⏎' : ''), click: () => runSnippet(s) })),
     ...(snippets().length ? [{ type: 'separator' }] : []),
     { label: 'Отправить во все SSH-вкладки…', click: () => broadcastDialog() },
+    { label: 'SSH-туннель (проброс порта)…', click: tunnelDialog },
     { label: 'Сохранённые команды…', click: snippetsDialog },
   ]).catch(() => {});
   $('b-int-menu').onclick = () => desktop.Menu.popup([
