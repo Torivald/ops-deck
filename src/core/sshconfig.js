@@ -200,4 +200,25 @@ function renderManaged({ rules = [], hosts = [], existing = [], matches = [] }) 
   return { text: out.join('\n'), toAdd: plan.toAdd, skipped: plan.skipped, knockAdded, knockExisting };
 }
 
-module.exports = { globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };
+/**
+ * Masks worth adding for hosts that the user's config does not cover: at least `min` uncovered hosts share a domain suffix AND
+ * identical settings (user, port, jump host, key). Hosts that differ stay as single blocks. Returns rules ready for the rules text.
+ */
+function suggestHostMasks(hosts, existing = [], min = 3) {
+  const plan = planHosts(hosts, existing);
+  const open = plan.toAdd.filter((h) => h.alias && !/[*?!\s]/.test(h.alias) && h.alias.includes('.') && (!h.hostName || String(h.hostName).toLowerCase() === h.alias.toLowerCase()));
+  const out = [];
+  for (const m of suggestMasks(open.map((h) => h.alias), min)) {
+    const suffix = m.mask.slice(1);
+    const group = open.filter((h) => h.alias.toLowerCase().endsWith(suffix.toLowerCase()));
+    const sig = (h) => JSON.stringify([h.user || '', h.port && Number(h.port) !== 22 ? Number(h.port) : '', h.proxyJump || '', h.keyFile || '']);
+    if (new Set(group.map(sig)).size !== 1) continue;
+    const h = group[0]; const options = {};
+    if (h.user) options.User = h.user; if (h.port && Number(h.port) !== 22) options.Port = String(h.port);
+    if (h.proxyJump) options.ProxyJump = h.proxyJump; if (h.keyFile) options.IdentityFile = h.keyFile;
+    out.push({ mask: m.mask, count: group.length, options, hosts: group.map((x) => x.alias) });
+  }
+  return out;
+}
+
+module.exports = { suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };

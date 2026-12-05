@@ -87,3 +87,18 @@ test('renderManaged: host covered by a mask but with a known address gets its ow
   const own = X.parseConfig('Host pg.ai.it.vm\n  HostName 9.9.9.9\n');
   assert.equal(X.renderManaged({ rules, hosts: [{ alias: 'pg.ai.it.vm', hostName: '10.0.0.7' }], existing: own.entries, matches: [] }).text.includes('HostName 10.0.0.7'), false);
 });
+
+test('suggestHostMasks: only uncovered hosts with identical settings become a mask', () => {
+  const S = require('../src/core/sshconfig');
+  const same = { user: 'staff', proxyJump: 'jump.it.vm' };
+  const hosts = [
+    { alias: 'a-01.ai.it.vm', ...same }, { alias: 'a-02.ai.it.vm', ...same }, { alias: 'a-03.ai.it.vm', ...same },
+    { alias: 'b-01.fo.it.vm', user: 'staff' }, { alias: 'b-02.fo.it.vm', user: 'root' }, { alias: 'b-03.fo.it.vm', user: 'staff' },
+    { alias: 'c-01.hr.it.vm', ...same }, { alias: 'c-02.hr.it.vm', ...same }, { alias: 'c-03.hr.it.vm', ...same },
+  ];
+  const existing = S.parseConfig('Host *.hr.it.vm\n    User x\n', 'cfg').entries;
+  const r = S.suggestHostMasks(hosts, existing, 3);
+  assert.deepStrictEqual(r.map((x) => x.mask), ['*.ai.it.vm']);
+  assert.deepStrictEqual(r[0].options, { User: 'staff', ProxyJump: 'jump.it.vm' });
+  assert.strictEqual(r[0].count, 3);
+});

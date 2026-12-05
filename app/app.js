@@ -1472,7 +1472,14 @@ async function updateFromAnsible() {
 
 async function writeManagedConfig(hosts) {
   const ex = await readExisting();
-  const rules = SSH.parseRulesText(state.ui.sshRulesText || '');
+  let rules = SSH.parseRulesText(state.ui.sshRulesText || '');
+  // Masks for hosts your own config does not cover (3+ hosts, same domain and identical settings): offered, never added silently.
+  const have = new Set(rules.map((x) => x.mask));
+  const sug = SSH.suggestHostMasks(hosts, [...ex.entries, ...rules.map((x) => ({ patterns: [x.mask], file: '(rules)', line: 0, text: 'Host ' + x.mask }))], 3).filter((x) => !have.has(x.mask));
+  if (sug.length && (await confirmBox('Добавить маски для хостов вне вашего ssh-конфига?', sug.map((x) => x.mask + '  (' + x.count + ' хостов)  ' + (Object.entries(x.options).map(([k, v]) => k + '=' + v).join(' ') || 'без особых опций')), 'Добавить маски'))) {
+    state.ui.sshRulesText = ((state.ui.sshRulesText || '').trim() ? state.ui.sshRulesText.trim() + '\n' : '') + SSH.rulesToText(sug.map((x) => ({ mask: x.mask, options: x.options, knock: '' }))); save();
+    rules = SSH.parseRulesText(state.ui.sshRulesText);
+  }
   const r = SSH.renderManaged({ rules, hosts, existing: ex.entries, matches: ex.matches });
   const text = `Масок из правил: ${rules.length}. Knock добавится для: ${r.knockAdded.join(', ') || '—'}; уже настроен в вашем конфиге для: ${r.knockExisting.join(', ') || '—'}. Одиночных хостов: ${r.toAdd.length}; уже покрыто масками или дублями: ${r.skipped.length}. Файл целиком принадлежит приложению.`;
   if (!(await dialog({ title: 'Обновить ~/.ssh/config.d/cmss-managed?', text, ok: 'Записать' }))) return;
