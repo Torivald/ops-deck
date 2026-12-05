@@ -68,6 +68,14 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 #terms{flex:1;position:relative;background:#0b0d11;min-height:0;min-width:0}
 #dock{display:none;width:42%;min-width:340px;flex-direction:column;border-left:1px solid var(--line);background:var(--panel)}
 #dock.on{display:flex}
+#main.dockbottom{flex-direction:column}
+#main.dockbottom #dock{width:auto;min-width:0;height:40%;min-height:160px;border-left:0;border-top:1px solid var(--line)}
+#dockgrip{position:absolute;z-index:5;background:transparent}
+#dock{position:relative}
+#dock .grip-r{left:-3px;top:0;bottom:0;width:7px;cursor:col-resize}
+#main.dockbottom #dock .grip-r{display:none}
+#dock .grip-b{display:none;left:0;right:0;top:-3px;height:7px;cursor:row-resize}
+#main.dockbottom #dock .grip-b{display:block}
 #dockbar{display:flex;align-items:center;gap:8px;padding:6px 10px;border-bottom:1px solid var(--line);font-size:12px;flex-wrap:wrap}
 #dockbody{flex:1;position:relative;background:#0b0d11;min-height:0}
 .btngrp{display:inline-flex}.btngrp .btn:first-child{border-top-right-radius:0;border-bottom-right-radius:0}.btngrp .btn:last-child{border-top-left-radius:0;border-bottom-left-radius:0;border-left:0;padding-left:8px;padding-right:8px}

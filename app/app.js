@@ -458,6 +458,20 @@ function hostOfTab(t) { const m = t && t.kind === 'ssh' ? /^ssh · (.+)$/.exec(t
 function syncDock() {
   const show = !!dockTab && state.ui.dockOn && state.ui.mode === 'hosts' && !!activeTab && !activeTab.docked;
   $('dock').classList.toggle('on', show);
+  const bottom = state.ui.dockPos === 'bottom';
+  $('main').classList.toggle('dockbottom', bottom);
+  if (bottom) { $('dock').style.height = (state.ui.dockSize || 40) + '%'; $('dock').style.width = ''; } else { $('dock').style.width = (state.ui.dockSize || 42) + '%'; $('dock').style.height = ''; }
+  if (!$('dock').querySelector('.grip-r')) {
+    for (const [cls, vertical] of [['grip-r', false], ['grip-b', true]]) {
+      const g = el('div', cls); g.id = 'dockgrip'; $('dock').appendChild(g);
+      g.onmousedown = (ev) => {
+        ev.preventDefault(); const r = $('main').getBoundingClientRect();
+        const mv = (e) => { const p = vertical ? (r.bottom - e.clientY) / r.height : (r.right - e.clientX) / r.width; state.ui.dockSize = Math.round(Math.min(75, Math.max(20, p * 100))); $('dock').style[vertical ? 'height' : 'width'] = state.ui.dockSize + '%'; try { dockTab.fit.fit(); activeTab.fit.fit(); } catch (x) { /* hidden */ } };
+        const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); save(); };
+        document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
+      };
+    }
+  }
   if (dockTab) dockTab.host.classList.toggle('on', show);
   const bar = $('dockbar'); bar.textContent = '';
   if (show) {
@@ -469,6 +483,7 @@ function syncDock() {
       const b = el('button', 'btn', g ? 'Права…' : 'Дать доступ'); b.style.padding = '2px 8px'; b.onclick = () => grantDialog(host); bar.appendChild(b);
     }
     bar.appendChild(el('span')).style.flex = '1';
+    const pos = el('button', 'btn', bottom ? '◨ Справа' : '⬓ Снизу'); pos.style.padding = '2px 8px'; pos.title = 'Где показывать Claude: справа от терминала или под ним'; pos.onclick = () => { state.ui.dockPos = bottom ? 'right' : 'bottom'; state.ui.dockSize = 0; save(); syncDock(); }; bar.appendChild(pos);
     const hide = el('button', 'btn', 'Скрыть'); hide.style.padding = '2px 8px'; hide.onclick = () => { state.ui.dockOn = false; save(); syncDock(); }; bar.appendChild(hide);
     const cl = el('button', 'btn', 'Закрыть claude'); cl.style.padding = '2px 8px'; cl.onclick = () => closeTab(dockTab); bar.appendChild(cl);
     setTimeout(() => { try { dockTab.fit.fit(); activeTab.fit.fit(); } catch (e) { /* hidden */ } }, 60);
