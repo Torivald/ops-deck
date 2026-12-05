@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -319,6 +319,15 @@ async function pasteInto(tab) {
   if (await pasteScreenshot(tab)) return;
   try { const t = await navigator.clipboard.readText(); if (t && tab.alive) tab.term.paste(t); } catch (e) { note('Вставка из буфера недоступна: нажмите Ctrl+V в терминале.'); }
 }
+// Selected text from one terminal goes to another one as a paste (never with Enter, so the user checks it first).
+function sendSelection(from, to, what) {
+  const t = from && from.term.hasSelection() ? from.term.getSelection() : '';
+  if (!t.trim()) return note('Сначала выделите текст в ' + what.from + '.');
+  if (!to || !to.alive) return note('Нет открытого терминала: ' + what.to + '.');
+  to.term.paste(t.replace(/\s+$/, '')); note('Отправлено: ' + what.to + ' (Enter не нажат).');
+}
+const toClaude = () => sendSelection(activeTab && !activeTab.docked ? activeTab : null, dockTab, { from: 'терминале хоста', to: 'Claude рядом' });
+const toConsole = () => sendSelection(dockTab, activeTab && !activeTab.docked ? activeTab : null, { from: 'окне Claude', to: 'терминал хоста' });
 let homeDir = null;
 async function resolveHome() {
   if (homeDir !== null) return homeDir;
@@ -369,6 +378,8 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
   term.attachCustomKeyEventHandler((ev) => {
     if (ev.type !== 'keydown' || !ev.ctrlKey) return true;
     const k = ev.key.toLowerCase();
+    if (ev.shiftKey && k === 'l') { (tab.docked ? toConsole : toClaude)(); return false; }
+    if (ev.shiftKey && k === 'd') { toggleDock(); return false; }
     if ((k === 'c' && (term.hasSelection() || ev.shiftKey))) { copyText(term.getSelection()); return false; }
     if (k === 'v' && ev.shiftKey) { pasteInto(tab); return false; }
     if (k === 'v' && !ev.shiftKey) { pasteScreenshot(tab).then((ok) => { if (!ok) pasteInto(tab); }); return false; }
@@ -382,6 +393,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
       { label: 'Вставить (текст или скриншот)', click: () => pasteInto(tab) },
       { label: 'Вставить скриншот из буфера', click: () => pasteScreenshot(tab).then((ok) => { if (!ok) note('Картинку из буфера получить не удалось.' + shotErr, 15000); }) },
       { label: 'Прикрепить файл…', click: pickFiles },
+      ...(dockTab && state.ui.dockOn ? [{ label: tab.docked ? 'Выделенное → в терминал хоста  (Ctrl+Shift+L)' : 'Выделенное → в Claude рядом  (Ctrl+Shift+L)', enabled: term.hasSelection(), click: tab.docked ? toConsole : toClaude }] : []),
       { label: 'Очистить экран', click: () => term.clear() },
     ]).catch(() => {});
   });
@@ -503,10 +515,109 @@ function sendToTab(t, text, enter) {
   if (!t || !t.alive || !t.pty) return false;
   t.pty.write(text.replace(/\r?\n/g, '\r') + (enter ? '\r' : '')).catch(() => {}); return true;
 }
-async function runSnippet(s) {
-  if (!activeTab || !activeTab.alive) return note('Нет открытой вкладки терминала.');
-  if (s.enter && !(await confirmBox('Выполнить в «' + activeTab.title + '»?', s.text.split(/\r?\n/), 'Выполнить'))) return;
-  sendToTab(activeTab, s.text, s.enter);
+const activeHostInfo = () => { const al = hostOfTab(activeTab); return al ? state.hosts[al] || null : null; };
+// Asks for the values of $NAME / {{NAME}} variables (prefilled from the snippet's .env file), returns the final text or null.
+async function fillSnippet(s, shell) {
+  const names = SN.findVars(s.text); if (!names.length) return s.text;
+  let values = {};
+  if (s.envFile) { try { values = SN.parseEnv(await desktop.fs.readFile(s.envFile, 'utf8')); } catch (e) { note('Файл переменных не прочитан: ' + e.message, 7000); } }
+  return modal((box, close) => {
+    box.appendChild(el('div', '', 'Значения для «' + s.name + '»')).style.fontWeight = '600';
+    const hint = el('div', '', 'Значения подставятся только в эту команду и нигде не сохраняются. Пароли вводите здесь, а не в тексте команды.'); hint.style.cssText = 'font-size:12px;color:var(--muted)'; box.appendChild(hint);
+    const inputs = {};
+    for (const n of names) { const i = el('input'); i.value = values[n] || ''; if (/pass|secret|token|key/i.test(n)) i.type = 'password'; inputs[n] = labeled(box, n, i); }
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between';
+    const fromFile = el('button', 'btn', 'Подтянуть из файла…'); fromFile.onclick = async () => {
+      const p = await dialog({ title: 'Файл с переменными (.env)', text: 'Полный путь. Формат: ИМЯ=значение, по строке на переменную. Путь запомнится в команде.', value: s.envFile || '', ok: 'Прочитать' }); if (!p) return;
+      try { const v = SN.parseEnv(await desktop.fs.readFile(p.trim(), 'utf8')); s.envFile = p.trim(); save(); for (const n of names) if (v[n] !== undefined) inputs[n].value = v[n]; } catch (e) { note('Не прочитан: ' + e.message, 7000); }
+    };
+    const right = el('div'); right.style.cssText = 'display:flex;gap:8px';
+    const no = el('button', 'btn', 'Отмена'); no.onclick = () => close(null);
+    const ok = el('button', 'btn primary', 'Дальше'); ok.onclick = () => { const v = {}; for (const n of names) v[n] = inputs[n].value; close(SN.applyVars(s.text, v, { shell })); };
+    right.append(no, ok); row.append(fromFile, right); box.appendChild(row);
+  }, 520);
+}
+// mode: 'paste' puts the text into the active terminal, 'run' also presses Enter after a confirmation, 'copy' only copies it
+async function useSnippet(s, mode) {
+  const t = activeTab && !activeTab.docked ? activeTab : null;
+  if (mode !== 'copy' && (!t || !t.alive)) return note('Нет открытой вкладки терминала.');
+  const text = await fillSnippet(s, t && t.kind !== 'ssh' && isWin ? 'powershell' : 'sh'); if (text === null) return;
+  if (mode === 'copy') { if (await copyText(text)) note('Скопировано.'); return; }
+  if (mode === 'run' && !(await confirmBox('Выполнить в «' + t.title + '»?', text.split(/\r?\n/).map((l) => l.replace(/^(export \w*(PASS|SECRET|TOKEN|KEY)\w*=).*/i, '$1…')), 'Выполнить'))) return;
+  sendToTab(t, text, mode === 'run');
+}
+async function snippetsDialog() {
+  let query = '', tag = '';
+  return modal((box, close) => {
+    const draw = () => {
+      box.textContent = '';
+      const top = el('div'); top.style.cssText = 'display:flex;gap:8px;align-items:center'; top.appendChild(el('div', '', 'Сохранённые команды')).style.cssText = 'font-weight:600;flex:1';
+      const addB = el('button', 'btn primary', '+ Команда'); addB.onclick = async () => { await editSnippet(null); draw(); };
+      const impB = el('button', 'btn', 'Импорт / экспорт…'); impB.onclick = async () => { await snippetsTransfer(); draw(); };
+      top.append(impB, addB); box.appendChild(top);
+      const hint = el('div', '', 'Переменные $ИМЯ, ${ИМЯ} и {{имя}} перед запуском спросят значения или возьмут их из .env-файла. Команда с пометкой «только для» показывается лишь на нужных хостах.'); hint.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5'; box.appendChild(hint);
+      const f = el('input'); f.placeholder = 'Поиск по названию, тексту, тегам, папкам'; f.value = query; f.style.cssText = fieldCss; f.oninput = () => { query = f.value; list(); }; box.appendChild(f);
+      const tagsAll = [...new Set(snippets().flatMap((x) => x.tags || []))].sort();
+      if (tagsAll.length) { const tr = el('div'); tr.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap'; for (const t of ['', ...tagsAll]) { const b = el('button', 'tab pin' + (t === tag ? ' on' : ''), t || 'Все'); b.onclick = () => { tag = t; draw(); }; tr.appendChild(b); } box.appendChild(tr); }
+      const body = el('div'); body.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:52vh;overflow:auto'; box.appendChild(body);
+      const x = el('button', 'btn', 'Закрыть'); x.style.alignSelf = 'flex-end'; x.onclick = () => close(null); box.appendChild(x);
+      function list() {
+        body.textContent = ''; const host = activeHostInfo(); const groups = SN.grouped(snippets(), { query, tag });
+        if (!groups.length) body.appendChild(el('div', '', snippets().length ? 'Ничего не найдено.' : 'Пока пусто. Нажмите «+ Команда».')).style.color = 'var(--muted)';
+        for (const [folder, items] of groups) {
+          if (folder) { const h = el('div', '', '▾ ' + folder); h.style.cssText = 'font-size:12px;color:var(--muted);margin-top:8px'; body.appendChild(h); }
+          for (const s of items) {
+            const r = el('div', 'row'); const ok = SN.appliesTo(s, host); if (!ok) r.style.opacity = '.55';
+            r.append(el('span', 'name', s.name), el('span', 'n mono', s.text.split(/\r?\n/)[0].slice(0, 48)));
+            for (const t of s.tags || []) r.appendChild(el('span', 'tag', t));
+            if ((s.only || []).length) { const o = el('span', 'tag', 'только для ' + s.only.join(', ')); o.title = ok ? 'подходит активному хосту' : 'не подходит активному хосту'; r.appendChild(o); }
+            const btn = (t, tip, f) => { const b = el('button', 'btn', t); b.title = tip; b.style.padding = '2px 8px'; b.onclick = f; r.appendChild(b); };
+            btn('⧉', 'Копировать в буфер', () => useSnippet(s, 'copy'));
+            btn('Вставить', 'Вставить в активный терминал без Enter', () => useSnippet(s, 'paste'));
+            btn('▶', 'Выполнить в активном терминале (с подтверждением)', () => useSnippet(s, 'run'));
+            btn('⋯', 'Изменить или удалить', () => desktop.Menu.popup([{ label: 'Изменить…', click: async () => { await editSnippet(s); draw(); } }, { label: 'Дублировать', click: () => { snippets().push({ ...s, id: Math.random().toString(36).slice(2), name: s.name + ' (копия)' }); save(); draw(); } }, { label: 'Удалить', click: () => { state.snippets = snippets().filter((y) => y !== s); save(); draw(); } }]).catch(() => {}));
+            body.appendChild(r);
+          }
+        }
+      }
+      list();
+    };
+    draw();
+  }, 780);
+}
+function editSnippet(s) {
+  return modal((box, close) => {
+    box.appendChild(el('div', '', s ? 'Изменить команду' : 'Новая команда')).style.fontWeight = '600';
+    const name = labeled(box, 'Название', el('input')); name.value = s ? s.name : '';
+    const folders = [...new Set(snippets().map((x) => x.folder).filter(Boolean))];
+    const folder = labeled(box, 'Папка', el('input'), folders.length ? 'Уже есть: ' + folders.join(', ') : 'Необязательно: для группировки'); folder.value = s ? s.folder || '' : '';
+    const tags = labeled(box, 'Теги', el('input'), 'Через запятую'); tags.value = s ? (s.tags || []).join(', ') : '';
+    const only = labeled(box, 'Только для хостов с тегом или группой', el('input'), 'Через запятую, например prod. Пусто: для всех хостов'); only.value = s ? (s.only || []).join(', ') : '';
+    const text = labeled(box, 'Текст команды или скрипта', el('textarea'), 'Переменные: $ИМЯ, ${ИМЯ}, {{имя}}'); text.style.minHeight = '140px'; text.style.fontFamily = 'monospace'; text.value = s ? s.text : '';
+    const env = labeled(box, 'Файл переменных (.env)', el('input'), 'Необязательно: путь к файлу ИМЯ=значение. Сами значения в команде не хранятся'); env.value = s ? s.envFile || '' : '';
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+    const no = el('button', 'btn', 'Отмена'); no.onclick = () => close(null);
+    const ok = el('button', 'btn primary', 'Сохранить'); ok.onclick = () => {
+      if (!name.value.trim() || !text.value.trim()) return note('Нужны название и текст.');
+      const rec = { name: name.value.trim(), text: text.value.replace(/\s+$/, ''), folder: folder.value.trim(), tags: SN.parseTags(tags.value), only: SN.parseTags(only.value), envFile: env.value.trim() };
+      if (s) Object.assign(s, rec); else snippets().push({ id: Math.random().toString(36).slice(2), ...rec });
+      save(); close(true);
+    };
+    row.append(no, ok); box.appendChild(row);
+  }, 600);
+}
+// Export to / import from a JSON file (commands only; .env contents are never exported).
+async function snippetsTransfer() {
+  const what = await pickFrom('Команды', ['Экспорт в файл', 'Импорт из файла']); if (!what) return;
+  const p = await dialog({ title: what.startsWith('Э') ? 'Куда сохранить' : 'Откуда загрузить', text: 'Полный путь к файлу .json', value: '', ok: 'Дальше' }); if (!p) return;
+  try {
+    if (what.startsWith('Э')) { await desktop.fs.writeFile(p.trim(), JSON.stringify(snippets().map(({ id, ...r }) => r), null, 2), 'utf8'); note('Сохранено: ' + p.trim()); }
+    else {
+      const list = JSON.parse(await desktop.fs.readFile(p.trim(), 'utf8')); if (!Array.isArray(list)) throw new Error('ожидался список команд');
+      let n = 0; for (const r of list) { if (!r || !r.name || !r.text) continue; if (snippets().some((x) => x.name === r.name && x.text === r.text)) continue; snippets().push({ id: Math.random().toString(36).slice(2), name: String(r.name), text: String(r.text), folder: String(r.folder || ''), tags: SN.parseTags((r.tags || []).join(',')), only: SN.parseTags((r.only || []).join(',')), envFile: String(r.envFile || '') }); n++; }
+      save(); note('Добавлено команд: ' + n);
+    }
+  } catch (e) { note('Не получилось: ' + e.message, 9000); }
 }
 // One text to all open SSH tabs: always confirmed, with the tab list and the exact text.
 async function broadcastDialog(preset) {
@@ -518,33 +629,6 @@ async function broadcastDialog(preset) {
   if (!(await confirmBox('Отправить в ' + sshTabs.length + ' вкладок?', [...sshTabs.map((t) => '• ' + t.title), '', text, '', enter ? 'С нажатием Enter.' : 'Без Enter.'], 'Отправить'))) return;
   for (const t of sshTabs) sendToTab(t, text, enter);
   note('Отправлено в ' + sshTabs.length + ' вкладок.');
-}
-async function snippetsDialog() {
-  return modal((box, close) => {
-    const draw = () => {
-      box.textContent = '';
-      box.appendChild(el('div', '', 'Сохранённые команды')).style.fontWeight = '600';
-      const hint = el('div', '', 'Команда вставляется в активный терминал. Если включён Enter, перед выполнением будет подтверждение.'); hint.style.cssText = 'font-size:12px;color:var(--muted)'; box.appendChild(hint);
-      if (!snippets().length) box.appendChild(el('div', '', 'Пока пусто.')).style.color = 'var(--muted)';
-      for (const s of snippets()) {
-        const r = el('div', 'row'); r.append(el('span', 'name', s.name), el('span', 'n mono', s.text.split(/\r?\n/)[0].slice(0, 60)), el('span', 'tag', s.enter ? 'с Enter' : 'без Enter'));
-        const e = el('button', 'btn', 'Изменить'); e.onclick = async () => { await editSnippet(s); draw(); };
-        const d = el('button', 'btn', 'Удалить'); d.onclick = () => { state.snippets = snippets().filter((x) => x !== s); save(); draw(); };
-        r.append(e, d); box.appendChild(r);
-      }
-      const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between';
-      const add = el('button', 'btn primary', '+ Команда'); add.onclick = async () => { await editSnippet(null); draw(); };
-      const x = el('button', 'btn', 'Закрыть'); x.onclick = () => close(null); row.append(add, x); box.appendChild(row);
-    };
-    draw();
-  }, 640);
-}
-async function editSnippet(s) {
-  const name = await dialog({ title: s ? 'Название команды' : 'Новая команда: название', text: '', value: s ? s.name : '', ok: 'Дальше' }); if (!name) return;
-  const text = await dialog({ title: 'Текст команды', text: 'Можно несколько строк.', value: s ? s.text : '', ok: 'Дальше' }); if (!text) return;
-  const enter = await confirmBox('Выполнять сразу?', ['«Да» — после вставки нажимается Enter (с подтверждением перед запуском).', '«Нет» — команда только вставится в строку.'], 'Да, с Enter');
-  if (s) Object.assign(s, { name, text, enter }); else snippets().push({ id: Math.random().toString(36).slice(2), name, text, enter });
-  save();
 }
 
 /* ---------- Claude docked next to a host terminal ---------- */
@@ -577,6 +661,7 @@ function syncDock() {
       const b = el('button', 'btn', g ? 'Права…' : 'Дать доступ'); b.style.padding = '2px 8px'; b.onclick = () => grantDialog(host); bar.appendChild(b);
     }
     bar.appendChild(el('span')).style.flex = '1';
+    const tc = el('button', 'btn', '→ в консоль'); tc.style.padding = '2px 8px'; tc.title = 'Выделенное в окне Claude вставить в терминал хоста (Ctrl+Shift+L)'; tc.onclick = toConsole; bar.appendChild(tc);
     const pos = el('button', 'btn', bottom ? '◨ Справа' : '⬓ Снизу'); pos.style.padding = '2px 8px'; pos.title = 'Где показывать Claude: справа от терминала или под ним'; pos.onclick = () => { state.ui.dockPos = bottom ? 'right' : 'bottom'; state.ui.dockSize = 0; save(); syncDock(); }; bar.appendChild(pos);
     const hide = el('button', 'btn', 'Скрыть'); hide.style.padding = '2px 8px'; hide.onclick = () => { state.ui.dockOn = false; save(); syncDock(); }; bar.appendChild(hide);
     const cl = el('button', 'btn', 'Закрыть claude'); cl.style.padding = '2px 8px'; cl.onclick = () => closeTab(dockTab); bar.appendChild(cl);
@@ -2700,7 +2785,7 @@ async function main() {
     { label: 'Расход токенов…', click: usageDialog },
   ]).catch(() => {});
   $('b-cmd-menu').onclick = () => desktop.Menu.popup([
-    ...snippets().map((s) => ({ label: s.name + (s.enter ? '  ⏎' : ''), click: () => runSnippet(s) })),
+    ...snippets().filter((s) => SN.appliesTo(s, activeHostInfo())).slice(0, 25).flatMap((s) => [{ label: (s.folder ? s.folder + ' / ' : '') + s.name + '  — вставить', click: () => useSnippet(s, 'paste') }, { label: (s.folder ? s.folder + ' / ' : '') + s.name + '  — выполнить ▶', click: () => useSnippet(s, 'run') }]),
     ...(snippets().length ? [{ type: 'separator' }] : []),
     { label: 'Отправить во все SSH-вкладки…', click: () => broadcastDialog() },
     { label: 'SSH-туннель (проброс порта)…', click: tunnelDialog },
@@ -2737,4 +2822,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

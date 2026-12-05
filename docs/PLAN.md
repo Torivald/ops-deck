@@ -32,5 +32,17 @@
 8. VS Code stage 2 (extension) and stage 3 (embedded editor). Both must take over the integrations (Jira, GitLab, GitHub: same tokens, bindings and Claude permissions as in the app, see INTEGRATIONS.md), commits and repository work done inside VS Code, so the worklog summary and the GitLab panel see them too.
 9. Done in MVP-2 so far: token usage dashboard, integrations with Claude policy, GitLab panel, worklog summary with Jira publishing and rollback, backlog dynamics, handoff queue. Claude dock now resizable with bottom/right placement. Saved commands and SSH broadcast done. Still open: web tabs, domain masks for hosts outside the user's ssh config.
 
+## Decisions (user answers, 2026-12-05)
+- The product is a standalone desktop app, not only an artifact: embedded web tabs (Jira, GitLab, GitHub) are wanted and go into the roadmap (Electron webview, same tokens and bindings).
+- Every approval Claude asks for can be remembered (hour, day, week, forever), each kind separately; force-push is never allowed.
+- Claude dock: send a selection from the host terminal into Claude and back (Ctrl+Shift+L, menu items, button).
+- Saved commands: folders, tags, "only for tag/group", variables ($NAME, {{name}}) filled in a form or taken from an .env file, quick copy/paste/run on the active host. Open: shared sets, export/import done.
+- File exchange: scp and rsync for now; a full two-pane file browser (SFTP) goes near the end of the roadmap.
+- Session log: user's version (retention and token masking).
+- Jira project keys are filled in by each user in Settings (different people, different projects).
+- Do not depend on tool versions: when a component is missing or too old (curl, python, docker, ansible, other packages), the app offers to install it and installs it after confirmation. Applies to every component.
+- Reminder tomorrow: check Jira on Windows, full v0.0.2 release, private repo torivald-kit.
+- VS Code stages 2-3 start after the items above.
+
 ## Design
 Mockups and a design system before code; dark and light themes; prod hosts clearly highlighted; accessibility checked.
