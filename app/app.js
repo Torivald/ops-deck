@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -210,7 +210,7 @@ function hostMenu(r) {
     { label: h.fav ? 'Убрать из избранного' : 'В избранное', click: () => { h.fav = !h.fav; save(); render(); } },
     { type: 'separator' }, tagItem('prod'), tagItem('dev'), tagItem('личное'),
   ];
-  items.push({ type: 'separator' }, { label: 'Забыть сохранённый пароль', click: async () => { await deleteToken(hostSecretId(r.alias)); note('Пароль для «' + r.alias + '» удалён.'); } }, { label: 'Удалить хост…', click: async () => { if (await dialog({ title: 'Удалить «' + r.alias + '»?', text: 'Хост исчезнет из всех списков Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; повторный импорт вернёт его.', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [r.alias]); save(); render(); } } });
+  items.push({ type: 'separator' }, { label: 'Интеграции хоста…', click: () => bindDialog(state.hosts[r.alias] = state.hosts[r.alias] || {}, 'Интеграции для «' + r.alias + '»') }, { label: 'Забыть сохранённый пароль', click: async () => { await deleteToken(hostSecretId(r.alias)); note('Пароль для «' + r.alias + '» удалён.'); } }, { label: 'Удалить хост…', click: async () => { if (await dialog({ title: 'Удалить «' + r.alias + '»?', text: 'Хост исчезнет из всех списков Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; повторный импорт вернёт его.', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [r.alias]); save(); render(); } } });
   if (r.folderId) items.push({ label: 'Убрать из этого списка', click: () => { T.removeHostRef(state, r.alias, r.folderId); save(); render(); } });
   desktop.Menu.popup(items).catch(() => {});
 }
@@ -594,6 +594,7 @@ function palette() {
     ['Действие', 'Разрешения приложения', () => permissionsPanel(false)],
     ['Действие', 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)', () => claudeManager()],
     ['Действие', 'Расход токенов', usageDialog],
+    ['Действие', 'Интеграции (Jira, GitLab, GitHub)', integrationsDialog],
     ['Действие', 'Локальные модели (Ollama)', () => localModelsDialog()],
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
@@ -1123,6 +1124,7 @@ function projectMenu(v) {
     { label: 'Открыть в VS Code', click: () => openFolderInCode(p.dir, p) },
     ...(p.promptFile ? [{ label: 'Новый чат с задачей (' + p.promptFile.split('/').pop() + ')', click: () => launchProject(p, null, true) }] : []),
     { label: 'Провайдер проекта: ' + provName(p.provider || 'claude') + '…', click: async () => { const to = await pickProvider('Провайдер проекта «' + p.name + '»', p.provider || 'claude'); if (to) { p.provider = to; save(); renderSessions(); } } },
+    { label: 'Интеграции проекта…', click: () => bindDialog(p, 'Интеграции для «' + p.name + '»') },
     { label: 'Удалить проект (папки не трогаю)', click: async () => { if (await dialog({ title: 'Удалить проект «' + p.name + '»?', ok: 'Удалить', danger: true })) { delete state.projects[p.id]; save(); renderSessions(); } } },
   ]).catch(() => {});
 }
@@ -1722,6 +1724,133 @@ async function usageDialog() {
     draw();
   }, 680);
 }
+/* ---------- Integrations (Jira / GitLab / GitHub) ---------- */
+// Requests go through curl; the token is written to a private temp header file that is deleted right away, so it never appears in a process list.
+const intSecret = (id) => IG.secretId(id);
+let tmpN = 0;
+async function integrationRequest(id, method, path, opts = {}) {
+  const i = (state.integrations || {})[id]; if (!i) return { ok: false, status: 0, error: 'нет такой интеграции' };
+  const token = await readToken(intSecret(id)).catch(() => null);
+  if (!token && IG.KINDS[i.kind].tokenRequired) return { ok: false, status: 0, error: 'нет токена: добавьте его в «Интеграции…»' };
+  const base = opts.absolute ? '' : IG.apiBase(i);
+  const dir = await opsPath('tmp'); await desktop.fs.mkdir(dir, { recursive: true }).catch(() => {});
+  const stamp = Date.now() + '-' + (++tmpN);
+  const hf = dir + (isWin ? '\\' : '/') + 'h-' + stamp, bf = dir + (isWin ? '\\' : '/') + 'b-' + stamp;
+  const headers = { Accept: 'application/json', ...IG.authHeaders(i.kind, token), ...(opts.headers || {}) };
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  try {
+    await desktop.fs.writeFile(hf, '', 'utf8'); if (!isWin) await runCmd('chmod', ['600', hf]);
+    await desktop.fs.writeFile(hf, Object.entries(headers).map(([k, v]) => k + ': ' + v).join('\n') + '\n', 'utf8');
+    const args = ['-sS', '-m', String(opts.timeout || 30), '-X', method, '-H', '@' + hf, '-w', '\n%{http_code}'];
+    if (opts.body !== undefined) { await desktop.fs.writeFile(bf, JSON.stringify(opts.body), 'utf8'); args.push('--data-binary', '@' + bf); }
+    if (i.certPem) { const pf = dir + (isWin ? '\\' : '/') + 'c-' + i.id + '.pem'; await desktop.fs.writeFile(pf, i.certPem, 'utf8'); args.push('--cacert', pf); }
+    args.push(base + path);
+    const r = await runCmd('curl', args);
+    const m = /\n(\d{3})\s*$/.exec(r.out);
+    if (!m) return { ok: false, status: 0, error: firstLine(r.err) || 'нет ответа', certProblem: /SSL certificate|self[- ]signed|unable to get local issuer|certificate verify/i.test(r.err) };
+    const text = r.out.slice(0, m.index); const status = +m[1]; let json; try { json = JSON.parse(text); } catch (e) { /* not json */ }
+    return { ok: status >= 200 && status < 300, status, json, text, error: status >= 400 ? (json && (json.message || json.errorMessages?.[0] || json.error)) || 'HTTP ' + status : undefined };
+  } finally { await desktop.fs.rm(hf).catch(() => {}); await desktop.fs.rm(bf).catch(() => {}); }
+}
+const pemFirst = (t) => { const m = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/.exec(t || ''); return m ? m[0] + '\n' : ''; };
+async function fingerprintOf(pem) {
+  const der = Uint8Array.from(atob(pem.replace(/-----[A-Z ]+-----|\s/g, '')), (c) => c.charCodeAt(0));
+  const h = new Uint8Array(await crypto.subtle.digest('SHA-256', der));
+  return Array.from(h).map((b) => b.toString(16).padStart(2, '0')).join(':').toUpperCase();
+}
+// Trust on first use: the user sees the SHA-256 fingerprint and decides; a changed certificate fails verification and asks again.
+async function trustCertificate(id) {
+  const i = state.integrations[id];
+  const r = await runCmd('curl', ['-sk', '-m', '20', '-o', isWin ? 'NUL' : '/dev/null', '-w', '%{certs}', i.url]);
+  const pem = pemFirst(r.out);
+  if (!pem) { note('Не удалось получить сертификат (нужен curl 7.88+). ' + firstLine(r.err), 12000); return false; }
+  const fp = await fingerprintOf(pem);
+  const ok = await confirmBox('Доверять сертификату сервера?', ['Сервер: ' + i.url, 'SHA-256: ' + fp, 'Сверьте отпечаток с тем, что показывает браузер или администратор. Если сертификат сервера сменится, приложение спросит снова.'], 'Доверять');
+  if (!ok) return false;
+  IG.updateIntegration(state, id, { certPem: pem, certFp: fp }); save(); return true;
+}
+async function testIntegration(id) {
+  let r = await integrationRequest(id, 'GET', IG.testPath(state.integrations[id]));
+  if (r.certProblem && (await trustCertificate(id))) r = await integrationRequest(id, 'GET', IG.testPath(state.integrations[id]));
+  if (r.ok) { const who = r.json && (r.json.username || r.json.name || r.json.displayName || r.json.login); note(IG.KINDS[state.integrations[id].kind].title + ': подключено' + (who ? ' как ' + who : '') + '.'); }
+  else note('Не подключилось: ' + (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || ''), 12000);
+  return r;
+}
+async function integrationsDialog() {
+  return modal((box, close) => {
+    const draw = async () => {
+      box.textContent = '';
+      box.appendChild(el('div', '', 'Интеграции')).style.fontWeight = '600';
+      const hint = el('div', '', 'Jira, GitLab и GitHub (только github.com). Токен хранится на этом компьютере в зашифрованном виде и не виден Claude: Claude работает через приложение и только в рамках прав. Force-push запрещён всегда.');
+      hint.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5;margin:4px 0 8px'; box.appendChild(hint);
+      const items = IG.list(state);
+      if (!items.length) box.appendChild(el('div', 'tag', 'Пока нет ни одной интеграции.'));
+      for (const i of items) {
+        const has = await hasToken(intSecret(i.id));
+        const r = el('div', 'row host');
+        const nm = el('span', 'name', i.name); nm.style.cssText = 'flex:0 0 auto;max-width:230px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; nm.title = i.name;
+        r.append(nm, el('span', 'tag', IG.KINDS[i.kind].title), el('span', 'n mono', i.url.replace(/^https?:\/\//, '')), el('span', 'tag', i.revoked ? 'отозван' : has ? 'токен есть' : IG.KINDS[i.kind].tokenRequired ? 'нет токена' : 'без токена'));
+        if (i.certFp) { const c = el('span', 'tag', 'сертификат закреплён'); c.title = 'SHA-256 ' + i.certFp; r.appendChild(c); }
+        const btn = (t, f) => { const b = el('button', 'btn', t); b.onclick = f; r.appendChild(b); return b; };
+        btn('Проверить', async () => { await testIntegration(i.id); draw(); });
+        btn(has ? 'Обновить токен' : 'Ввести токен', async () => { if (await setIntegrationToken(i.id)) { IG.updateIntegration(state, i.id, { revoked: null }); save(); } draw(); });
+        if (has) btn('Отозвать', async () => {
+          if (!(await confirmBox('Отозвать токен «' + i.name + '»?', ['Токен будет удалён с этого компьютера. Интеграция и привязки останутся.'], 'Отозвать'))) return;
+          if (i.kind === 'gitlab' && (await confirmBox('Отозвать токен ещё и на сервере GitLab?', ['Токен перестанет работать везде, где вы его использовали.'], 'Отозвать на сервере'))) {
+            const rr = await integrationRequest(i.id, 'DELETE', '/personal_access_tokens/self'); if (!rr.ok) note('На сервере не отозван: ' + (rr.error || rr.status) + '. Отзовите вручную в профиле GitLab.', 12000);
+          } else if (i.kind !== 'gitlab') note('На сервере отзовите токен вручную: профиль → токены доступа.', 9000);
+          await deleteToken(intSecret(i.id)); IG.revokeIntegration(state, i.id); save(); draw();
+        });
+        btn('Удалить', async () => {
+          if (!(await dialog({ title: 'Удалить интеграцию «' + i.name + '»?', text: 'Токен, привязки проектов и хостов и запомненные разрешения push будут удалены.', ok: 'Удалить', danger: true }))) return;
+          await deleteToken(intSecret(i.id)); IG.removeIntegration(state, i.id); save(); draw();
+        });
+        box.appendChild(r);
+      }
+      const add = el('div'); add.style.cssText = 'display:flex;gap:6px;margin-top:10px;flex-wrap:wrap';
+      for (const k of Object.keys(IG.KINDS)) { const b = el('button', 'btn', '+ ' + IG.KINDS[k].title); b.onclick = async () => { await newIntegration(k); draw(); }; add.appendChild(b); }
+      const cl = el('button', 'btn', 'Закрыть'); cl.style.marginLeft = 'auto'; cl.onclick = () => close(); add.appendChild(cl); box.appendChild(add);
+    };
+    draw();
+  }, 760);
+}
+async function setIntegrationToken(id) {
+  const i = state.integrations[id];
+  const t = await dialog({ title: 'Токен для «' + i.name + '»', text: i.kind === 'github' ? 'Не обязателен для публичных репозиториев. Нужен только чтобы не упираться в лимиты.' : 'Personal access token. ' + (i.kind === 'gitlab' ? 'Права: api (для чтения, MR, пайплайнов и раннеров).' : 'Профиль Jira → Personal Access Tokens.') + ' Хранится зашифрованно на этом компьютере.', value: '', ok: 'Сохранить', secret: true });
+  if (!t) return false;
+  try { await saveToken(intSecret(id), t.trim()); } catch (e) { note('Токен не сохранён: ' + e.message, 9000); return false; }
+  await testIntegration(id); return true;
+}
+async function newIntegration(kind) {
+  const K = IG.KINDS[kind];
+  const url = await dialog({ title: 'Адрес ' + K.title, text: kind === 'github' ? 'Публичный GitHub.' : 'Адрес вашего сервера, например https://' + (kind === 'gitlab' ? 'gitlab' : 'jira') + '.company.ru', value: K.defaultUrl, ok: 'Дальше' });
+  if (url === null || url === undefined) return;
+  const host = (() => { try { return new URL(/^https?:/i.test(url) ? url : 'https://' + url).host; } catch (e) { return ''; } })();
+  const name = await dialog({ title: 'Название', text: 'Как называть интеграцию в списках. Несколько серверов одного вида различаются по названию.', value: K.title + (host ? ' ' + host : ''), ok: 'Создать' });
+  if (!name) return;
+  const r = IG.addIntegration(state, { kind, name, url });
+  if (r.error) return note(r.error, 9000);
+  save();
+  if (r.integration.insecure) note('Адрес без https: токен пойдёт по сети открытым текстом.', 12000);
+  if (K.tokenRequired || kind === 'github') await setIntegrationToken(r.id);
+}
+// Default integration of a project or a host, per kind.
+async function bindDialog(obj, title) {
+  return modal((box, close) => {
+    box.appendChild(el('div', '', title)).style.fontWeight = '600';
+    const t = el('div', '', 'Какая интеграция используется по умолчанию. Если не выбрано, берётся единственная этого вида, а при нескольких приложение спросит.'); t.style.cssText = 'font-size:12px;color:var(--muted);margin:4px 0 8px;line-height:1.5'; box.appendChild(t);
+    for (const k of Object.keys(IG.KINDS)) {
+      const opts = IG.list(state, k); const row = el('div', 'row'); row.appendChild(el('span', 'name', IG.KINDS[k].title));
+      const sel = el('select'); sel.appendChild(new Option('— не выбрано —', ''));
+      for (const o of opts) sel.appendChild(new Option(o.name + (o.revoked ? ' (отозван)' : ''), o.id));
+      sel.value = (obj.integrations && obj.integrations[k]) || ''; sel.disabled = !opts.length;
+      sel.onchange = () => { IG.bind(obj, k, sel.value); save(); };
+      row.appendChild(sel); if (!opts.length) row.appendChild(el('span', 'tag', 'нет интеграций')); box.appendChild(row);
+    }
+    const cl = el('button', 'btn', 'Готово'); cl.style.marginTop = '10px'; cl.onclick = () => close(); box.appendChild(cl);
+  }, 560);
+}
+
 async function localModelsDialog() {
   return modal((box, close) => {
     const draw = async () => {
@@ -1942,6 +2071,7 @@ async function main() {
     { label: 'Провайдеры…', click: providersDialog },
     { label: 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)…', click: () => claudeManager() },
     { label: 'Расход токенов…', click: usageDialog },
+    { label: 'Интеграции (Jira, GitLab, GitHub)…', click: integrationsDialog },
     { label: 'Локальные модели (Ollama)…', click: localModelsDialog },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
     { label: 'Настройки и обновления…', click: settingsDialog },
@@ -1970,4 +2100,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

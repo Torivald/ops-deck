@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- «Интеграции…»: Jira, GitLab и GitHub (несколько каждого вида), токен зашифрованно на этом компьютере, проверка подключения, обновление, отзыв, удаление, закрепление сертификата, привязка проектов и хостов. Права Claude и запрет force-push зафиксированы в коде и тестах (docs/INTEGRATIONS.md). Операции с репозиторием и Jira — следующими шагами.
 - «Расход токенов…» (Меню, Ctrl+K): вход, выход и кэш по дням, проектам и моделям за 7/30/90 дней, из локальной истории `~/.claude/projects`. Ничего не отправляется; деньги не считаются.
 - Import from PuTTY (Windows registry) and MobaXterm (MobaXterm.ini) through the same matching pipeline. Written from the documented formats, tested on samples only, not on real data. .ppk keys get a hint to convert them for OpenSSH.
 - SecureCRT: the session key file is read; the key is written to the ssh config as IdentityFile.
