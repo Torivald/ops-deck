@@ -1779,7 +1779,7 @@ function approveIntegration({ title, lines, message, remember }) {
     let input = null;
     if (message !== undefined) { box.appendChild(el('div', 'tag', 'Сообщение коммита (можно изменить; ключ задачи не обязателен):')).style.margin = '10px 0 4px'; input = el('input'); input.value = message; input.style.width = '100%'; box.appendChild(input); }
     let sel = null;
-    if (remember) { const r = el('div'); r.style.cssText = 'margin-top:10px;display:flex;gap:8px;align-items:center'; r.appendChild(el('span', 'tag', 'Запомнить для этого репозитория и ветки:')); sel = el('select'); for (const [v, t] of [['', 'нет, спрашивать каждый раз'], ['hour', 'на час'], ['day', 'на день'], ['week', 'на неделю'], ['forever', 'навсегда']]) sel.appendChild(new Option(t, v)); r.appendChild(sel); box.appendChild(r); }
+    if (remember) { const r = el('div'); r.style.cssText = 'margin-top:10px;display:flex;gap:8px;align-items:center'; r.appendChild(el('span', 'tag', 'Запомнить для ' + (typeof remember === 'string' ? remember : 'этого репозитория и ветки') + ':')); sel = el('select'); for (const [v, t] of [['', 'нет, спрашивать каждый раз'], ['hour', 'на час'], ['day', 'на день'], ['week', 'на неделю'], ['forever', 'навсегда']]) sel.appendChild(new Option(t, v)); r.appendChild(sel); box.appendChild(r); }
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px';
     const no = el('button', 'btn', 'Отклонить'), yes = el('button', 'btn primary', 'Разрешить');
     no.onclick = () => close(null); yes.onclick = () => close({ message: input ? input.value.trim() : undefined, remember: sel ? sel.value : '' });
@@ -1808,16 +1808,19 @@ async function handleIntegrationRequest(req) {
   const bkey = who.id + '|' + String(args.project || '').toLowerCase() + '|' + args.branch;
   let cls = plan.policy;
   if (req.action === 'gl_commit' && !claudeBranches.has(bkey)) cls = 'push_existing';
-  const verdict = IG.policy(cls, { integration: who.id, repo: args.project, branch: args.branch, grants: state.ui.pushGrants });
+  // what one remembered approval covers (see REMEMBERABLE in integrations.js): branch / ref / one merge request / any pipeline of the repo
+  const scope = cls === 'push_existing' ? args.branch : cls === 'pipeline_run' ? (args.ref || '*') : cls === 'merge_mr' ? 'mr!' + args.iid : '*';
+  const rememberLabel = ({ push_existing: 'этого репозитория и ветки', pipeline_run: args.ref ? 'этого репозитория и ветки (тега) ' + args.ref : 'повторных запусков в этом репозитории', pipeline_cancel: 'отмены пайплайнов в этом репозитории', merge_mr: 'только этого merge request' })[cls];
+  const verdict = IG.policy(cls, { integration: who.id, repo: args.project, branch: scope, grants: state.ui.pushGrants });
   if (verdict.verdict === 'deny') return deny(verdict.reason || 'запрещено');
   let message = args.message;
   const needAsk = verdict.verdict === 'ask';
   if (needAsk || plan.commit) {
     const lines = [integ.name + ' · ' + plan.summary, ...(needAsk ? ['Действие требует вашего подтверждения (' + cls + ').'] : [])];
-    const ans = await approveIntegration({ title: needAsk ? 'Claude просит: ' + plan.summary : 'Коммит от Claude: подтвердите сообщение', lines, message: plan.commit ? (message || '') : undefined, remember: cls === 'push_existing' });
+    const ans = await approveIntegration({ title: needAsk ? 'Claude просит: ' + plan.summary : 'Коммит от Claude: подтвердите сообщение', lines, message: plan.commit ? (message || '') : undefined, remember: IG.REMEMBERABLE.has(cls) ? rememberLabel : false });
     if (!ans) { journal(`INT-USER-REFUSED ${req.action} ${plan.summary}`); return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' }); }
     if (plan.commit) { if (!ans.message) return deny('сообщение коммита не задано'); message = ans.message; }
-    if (ans.remember && cls === 'push_existing') { (state.ui.pushGrants = state.ui.pushGrants || []).push(IG.grantFor(who.id, args.project, args.branch, ans.remember)); save(); }
+    if (ans.remember && IG.REMEMBERABLE.has(cls)) { (state.ui.pushGrants = state.ui.pushGrants || []).push(IG.grantFor(who.id, args.project, scope, ans.remember, Date.now(), cls)); save(); }
   }
   const final = M.plan(req.action, { ...args, message });
   journal(`INT-RUN ${integ.name} ${final.summary}`);
@@ -2069,6 +2072,16 @@ async function integrationsDialog() {
           await deleteToken(intSecret(i.id)); IG.removeIntegration(state, i.id); save(); draw();
         });
         box.appendChild(r);
+      }
+      const live = IG.liveGrants(state.ui.pushGrants);
+      if (live.length) {
+        const t = el('div', '', 'Запомненные разрешения для Claude'); t.style.cssText = 'font-weight:600;margin-top:12px'; box.appendChild(t);
+        const names = { push_existing: 'пуш в ветку', pipeline_run: 'запуск пайплайна', pipeline_cancel: 'отмена пайплайна', merge_mr: 'слияние MR' };
+        for (const g of live) {
+          const r = el('div', 'row'); const int = (state.integrations || {})[g.integration];
+          r.append(el('span', 'name', (int ? int.name : g.integration) + ' · ' + g.repo), el('span', 'tag', names[g.action || 'push_existing'] || g.action), el('span', 'n mono', g.branch === '*' ? 'любой' : g.branch), el('span', 'tag', g.expires ? 'до ' + new Date(g.expires).toLocaleString() : 'навсегда'));
+          const x = el('button', 'btn', 'Отозвать'); x.onclick = () => { state.ui.pushGrants = state.ui.pushGrants.filter((y) => y !== g); save(); draw(); }; r.appendChild(x); box.appendChild(r);
+        }
       }
       const add = el('div'); add.style.cssText = 'display:flex;gap:6px;margin-top:10px;flex-wrap:wrap';
       for (const k of Object.keys(IG.KINDS)) { const b = el('button', 'btn', '+ ' + IG.KINDS[k].title); b.onclick = async () => { await newIntegration(k); draw(); }; add.appendChild(b); }

@@ -74,6 +74,19 @@ test('policy: read and MR free, existing branch and merge ask, remembered per re
   assert.strictEqual(I.policy('push_existing', { ...ctx, now: now + 3600e3 + 1 }).verdict, 'ask');
   assert.strictEqual(I.policy('push_existing', { ...ctx, branch: 'other', now: now + 1000 }).verdict, 'ask');
   assert.strictEqual(I.policy('merge_mr', { ...ctx, now: now + 1000 }).verdict, 'ask'); // a push grant never covers a merge
+  // other actions are remembered the same way, one kind at a time
+  const pg = I.grantFor('i', 'g/r', 'main', 'day', now, 'pipeline_run');
+  assert.strictEqual(I.policy('pipeline_run', { integration: 'i', repo: 'g/r', branch: 'main', grants: [pg], now: now + 1 }).verdict, 'allow');
+  assert.strictEqual(I.policy('pipeline_run', { integration: 'i', repo: 'g/r', branch: 'dev', grants: [pg], now: now + 1 }).verdict, 'ask');
+  assert.strictEqual(I.policy('push_existing', { integration: 'i', repo: 'g/r', branch: 'main', grants: [pg], now: now + 1 }).verdict, 'ask');
+  const mg = I.grantFor('i', 'g/r', 'mr!7', 'hour', now, 'merge_mr');
+  assert.strictEqual(I.policy('merge_mr', { integration: 'i', repo: 'g/r', branch: 'mr!7', grants: [mg], now: now + 1 }).verdict, 'allow');
+  assert.strictEqual(I.policy('merge_mr', { integration: 'i', repo: 'g/r', branch: 'mr!8', grants: [mg], now: now + 1 }).verdict, 'ask');
+  assert.strictEqual(I.policy('merge_mr', { integration: 'i', repo: 'g/r', branch: 'mr!7', grants: [I.grantFor('i', 'g/r', '*', 'day', now, 'merge_mr')], now: now + 1 }).verdict, 'ask'); // a wildcard never covers merges
+  const cg = I.grantFor('i', 'g/r', '*', 'day', now, 'pipeline_cancel');
+  assert.strictEqual(I.policy('pipeline_cancel', { integration: 'i', repo: 'g/r', branch: '*', grants: [cg], now: now + 1 }).verdict, 'allow');
+  assert.throws(() => I.grantFor('i', 'r', 'b', 'day', now, 'jira_write'));
+  assert.strictEqual(I.policy('force_push', { grants: [pg, mg, cg] }).verdict, 'deny');
   assert.strictEqual(I.grantFor('i', 'r', 'b', 'forever').expires, 0);
   assert.throws(() => I.grantFor('i', 'r', 'b', 'year'));
 });

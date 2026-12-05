@@ -106,9 +106,13 @@ function isForcePush(argsOrText) {
 }
 
 const DURATIONS = { hour: 3600e3, day: 864e5, week: 7 * 864e5, forever: 0 };
-function grantFor(integration, repo, branch, duration, now = Date.now()) {
+// What can be remembered. A grant covers exactly one kind of action (a push grant never covers a merge) in one repository and one scope:
+// push_existing: the branch; pipeline_run: the ref ('*' for a retry); pipeline_cancel: '*'; merge_mr: 'mr!<iid>' (one merge request).
+const REMEMBERABLE = new Set(['push_existing', 'pipeline_run', 'pipeline_cancel', 'merge_mr']);
+function grantFor(integration, repo, branch, duration, now = Date.now(), action = 'push_existing') {
   if (!(duration in DURATIONS)) throw new Error('duration: hour|day|week|forever');
-  return { integration, repo: String(repo).toLowerCase(), branch: String(branch), expires: DURATIONS[duration] ? now + DURATIONS[duration] : 0, created: now };
+  if (!REMEMBERABLE.has(action)) throw new Error('this action cannot be remembered: ' + action);
+  return { integration, action, repo: String(repo).toLowerCase(), branch: String(branch), expires: DURATIONS[duration] ? now + DURATIONS[duration] : 0, created: now };
 }
 const liveGrants = (grants, now = Date.now()) => (grants || []).filter((g) => !g.expires || g.expires > now);
 
@@ -117,11 +121,11 @@ function policy(action, ctx = {}) {
   if (action === 'push_existing' || action === 'push_new_branch' || action === 'force_push') { if (ctx.args && isForcePush(ctx.args)) return { verdict: 'deny', reason: 'force-push запрещён без исключений' }; }
   if (HARD_DENY.has(action)) return { verdict: 'deny', reason: action === 'force_push' ? 'force-push запрещён без исключений' : 'удаление веток и тегов для Claude запрещено' };
   const base = ACTIONS[action]; if (!base) return { verdict: 'deny', reason: 'неизвестное действие' };
-  if (base === 'ask' && (action === 'push_existing' || action === 'merge_mr')) {
-    const g = liveGrants(ctx.grants, ctx.now).find((x) => x.integration === ctx.integration && x.repo === String(ctx.repo || '').toLowerCase() && x.branch === String(ctx.branch || ''));
-    if (g && action === 'push_existing') return { verdict: 'allow', reason: 'разрешено ранее', grant: g };
+  if (base === 'ask' && REMEMBERABLE.has(action)) {
+    const g = liveGrants(ctx.grants, ctx.now).find((x) => x.integration === ctx.integration && (x.action || 'push_existing') === action && x.repo === String(ctx.repo || '').toLowerCase() && x.branch === String(ctx.branch || ''));
+    if (g) return { verdict: 'allow', reason: 'разрешено ранее', grant: g };
   }
   return { verdict: base, reason: base === 'deny' ? 'для Claude недоступно, только вручную' : undefined };
 }
 
-module.exports = { KINDS, ACTIONS, DURATIONS, secretId, normalizeUrl, apiBase, authHeaders, testPath, addIntegration, updateIntegration, revokeIntegration, removeIntegration, bind, list, resolve, isForcePush, grantFor, liveGrants, policy };
+module.exports = { REMEMBERABLE, KINDS, ACTIONS, DURATIONS, secretId, normalizeUrl, apiBase, authHeaders, testPath, addIntegration, updateIntegration, revokeIntegration, removeIntegration, bind, list, resolve, isForcePush, grantFor, liveGrants, policy };
