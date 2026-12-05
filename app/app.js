@@ -1344,6 +1344,13 @@ async function runCmd(cmd, args) {
   if (typeof r === 'string') return { out: r, err: '' };
   return { out: String(r?.stdout ?? ''), err: String(r?.stderr ?? '') + (r?.error ? ' ' + (r.error.message || r.error) : '') };
 }
+// Opens an http(s) link in the system browser (only http/https, never anything else).
+async function openUrl(u) {
+  if (!/^https?:\/\/[^\s"'<>^|]+$/i.test(String(u || '')) || (isWin && /[&%]/.test(u))) return note('Не открываю: неподходящая ссылка.');
+  const plat = await desktop.os.platform().catch(() => '');
+  const r = isWin ? await runCmd('cmd.exe', ['/c', 'start', '', u]) : await runCmd(plat === 'darwin' ? 'open' : 'xdg-open', [u]);
+  if (r.err && !isWin) note('Не удалось открыть браузер: ' + firstLine(r.err));
+}
 const tryJson = (s) => { try { return JSON.parse(s); } catch (e) { return null; } };
 const firstLine = (s) => String(s).trim().split(/\r?\n/).filter(Boolean).slice(0, 2).join(' | ').slice(0, 220);
 // ladder: ansible-inventory -> through WSL -> built-in parser of static ini/yaml files
@@ -2059,7 +2066,7 @@ async function gitlabDialog(startId) {
       }
       body.append(row(btn('Запустить пайплайн…', runPipeline), btn('Обновить', draw)));
       const r = await glUser(id, 'gl_pipelines', { project }); if (!r.ok) return body.appendChild(msg('Не удалось: ' + r.error, true));
-      for (const p of r.data) { const rr = row(el('span', 'name', '#' + p.id), stTag(p.status), el('span', 'n mono', p.ref), el('span', 'n', (p.created || '').slice(0, 16).replace('T', ' '))); rr.style.cursor = 'pointer'; rr.onclick = () => { pipeline = p; draw(); }; body.appendChild(rr); }
+      for (const p of r.data) { const rr = row(el('span', 'name', '#' + p.id), stTag(p.status), el('span', 'n mono', p.ref), el('span', 'n', (p.created || '').slice(0, 16).replace('T', ' '))); rr.style.cursor = 'pointer'; rr.onclick = () => { pipeline = p; draw(); }; const ob = btn('Открыть', (e) => { e.stopPropagation(); openUrl(p.url); }); rr.appendChild(ob); body.appendChild(rr); }
     }
     async function runPipeline() {
       const refv = await dialog({ title: 'Ветка или тег', text: 'На чём запускать пайплайн.', value: ref || 'main', ok: 'Дальше' }); if (!refv) return;
@@ -2097,7 +2104,7 @@ async function gitlabDialog(startId) {
     async function drawMrs() {
       const r = await glUser(id, 'gl_mrs', { project, state: 'opened' }); if (!r.ok) return body.appendChild(msg('Не удалось: ' + r.error, true));
       if (!r.data.length) body.appendChild(msg('Открытых merge request нет.'));
-      for (const m of r.data) body.appendChild(row(el('span', 'name', '!' + m.iid + ' ' + m.title), el('span', 'tag', m.source + ' → ' + m.target), el('span', 'tag', m.merge_status || ''), btn('Слить…', async () => { if (!(await confirmBox('Слить !' + m.iid + '?', [project, m.title, m.source + ' → ' + m.target], 'Слить'))) return; const rr = await glUser(id, 'gl_merge_mr', { project, iid: m.iid }); note(rr.ok ? 'Слито.' : 'Не удалось: ' + rr.error, 9000); draw(); })));
+      for (const m of r.data) body.appendChild(row(el('span', 'name', '!' + m.iid + ' ' + m.title), el('span', 'tag', m.source + ' → ' + m.target), el('span', 'tag', m.merge_status || ''), btn('Открыть', () => openUrl(m.url)), btn('Слить…', async () => { if (!(await confirmBox('Слить !' + m.iid + '?', [project, m.title, m.source + ' → ' + m.target], 'Слить'))) return; const rr = await glUser(id, 'gl_merge_mr', { project, iid: m.iid }); note(rr.ok ? 'Слито.' : 'Не удалось: ' + rr.error, 9000); draw(); })));
     }
     draw();
   }, 980);
