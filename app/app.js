@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -518,6 +518,43 @@ async function pruneLogs() {
     for (const n of names) { const nm = typeof n === 'string' ? n : n.name; const st = await desktop.fs.stat(dir + (isWin ? '\\' : '/') + nm).catch(() => null); if (st) entries.push({ name: nm, mtimeMs: st.mtimeMs || (st.mtime ? +new Date(st.mtime) : Date.now()) }); }
     for (const nm of SL.expired(entries, days)) await desktop.fs.rm(dir + (isWin ? '\\' : '/') + nm).catch(() => {});
   } catch (e) { /* cleaning is optional */ }
+}
+
+/* ---------- Components (curl, git, python, docker, ansible, ...): check, offer, install ---------- */
+async function checkComponent(id) {
+  const c = CMP.CATALOG[id]; const tries = [c.check, ...(c.altChecks || [])]; let last = { ran: false };
+  for (const [cmd, args] of tries) {
+    const r = await runCmd(cmd, args);
+    const notFound = /ENOENT|not found|не удается найти|не является внутренней|spawn .* (failed|ENOENT)|is not recognized/i.test(r.err) && !r.out.trim();
+    if (!notFound && (r.out.trim() || r.err.trim())) { const st = CMP.status(id, { ran: true, out: r.out, err: r.err }); if (st.state !== 'missing') return st; last = st; } else last = { state: 'missing' };
+  }
+  return last.state ? last : { state: 'missing' };
+}
+async function packageManagers() {
+  const have = [];
+  for (const [m, args] of [['winget', ['--version']], ['apt-get', ['--version']], ['dnf', ['--version']], ['pacman', ['--version']], ['brew', ['--version']]]) {
+    const r = await runCmd(m, args); if (r.out.trim() && !/ENOENT|not found|не удается найти/i.test(r.err)) have.push(m === 'apt-get' ? 'apt' : m);
+  }
+  return have;
+}
+// Shows the exact command, runs it in a terminal tab after confirmation (sudo / UAC are answered by the user there). Returns true when started.
+async function installComponent(id) {
+  const c = CMP.CATALOG[id]; const plat = await desktop.os.platform().catch(() => ''); const have = await packageManagers();
+  const plan = CMP.installPlan(id, plat, have);
+  if (plan.manual) { await confirmBox('Установите «' + c.title + '» вручную', [plan.manual], 'Понятно'); return false; }
+  if (plan.error) return false;
+  const line = plat === 'win32' && plan.manager === 'powershell' ? 'powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -ArgumentList \'-NoProfile\',\'-Command\',\'' + plan.command + '\'"' : plan.command;
+  if (!(await confirmBox('Установить «' + c.title + '»?', [c.why, '', 'Команда: ' + line, ...(plan.note ? ['', plan.note] : []), '', 'Она откроется в терминале, ход установки будет виден.'], 'Установить'))) return false;
+  const tb = addTab('установка · ' + c.title, 'install', shellCandidates(), undefined, () => line); tb.sshAlias = null;
+  return true;
+}
+// For features that need a component: true when it is there; otherwise offers to install it and says to repeat the action afterwards.
+async function ensureComponent(id, reason) {
+  const st = await checkComponent(id); if (st.state === 'ok') return true;
+  const c = CMP.CATALOG[id];
+  const go = await confirmBox(st.state === 'old' ? '«' + c.title + '» слишком старый' : 'Не найден «' + c.title + '»', [reason || c.why, st.state === 'old' ? 'Найдена версия ' + st.version + ', нужна ' + st.min + ' или новее.' : '', 'Установить сейчас?'].filter(Boolean), 'Установить…');
+  if (go && (await installComponent(id))) note('Когда установка закончится, повторите действие.', 9000);
+  return false;
 }
 
 /* ---------- Saved commands and broadcast ---------- */
@@ -1445,6 +1482,7 @@ async function openHostInCode(alias) {
 }
 async function prepareVSCode() {
   const v = await codeAvailable();
+  if (!v) { await ensureComponent('code'); return; }
   if (!v) return note('VS Code (команда `code`) не найден. Установите VS Code (code.visualstudio.com) и перезапустите приложение.', 15000);
   const exts = [['ms-vscode-remote.remote-ssh', 'Remote-SSH — работа на хостах'], ['anthropic.claude-code', 'Claude Code — claude внутри VS Code'], ['redhat.ansible', 'Ansible (необязательно)']];
   if (!(await confirmBox('Подготовить VS Code ' + v + '?', exts.map(([id, d]) => 'code --install-extension ' + id + '   # ' + d), 'Установить'))) return;
@@ -2125,7 +2163,7 @@ async function trustCertificate(id) {
   const i = state.integrations[id];
   const r = await runCmd('curl', ['-sk', '-m', '20', '-o', isWin ? 'NUL' : '/dev/null', '-w', '%{certs}', i.url]);
   const pem = pemFirst(r.out);
-  if (!pem) { note('Не удалось получить сертификат (нужен curl 7.88+). ' + firstLine(r.err), 12000); return false; }
+  if (!pem) { if (!(await ensureComponent('curl', 'Чтобы закрепить сертификат сервера, нужен curl 7.88 или новее.'))) return false; note('Не удалось получить сертификат. ' + firstLine(r.err), 12000); return false; }
   const fp = await fingerprintOf(pem);
   const ok = await confirmBox('Доверять сертификату сервера?', ['Сервер: ' + i.url, 'SHA-256: ' + fp, 'Сверьте отпечаток с тем, что показывает браузер или администратор. Если сертификат сервера сменится, приложение спросит снова.'], 'Доверять');
   if (!ok) return false;
@@ -2585,7 +2623,7 @@ function toggleRow(box, label, hint, get, set) {
 // Settings window: sections on the left, the chosen section on the right. Old dialogs (providers, manager, …) are embedded as they are.
 async function settingsDialog(startSection) {
   const SECTIONS = [
-    ['Общие', [['general', 'Общие и обновления'], ['perms', 'Разрешения приложения'], ['about', 'О приложении']]],
+    ['Общие', [['general', 'Общие и обновления'], ['perms', 'Разрешения приложения'], ['components', 'Компоненты'], ['about', 'О приложении']]],
     ['Claude', [['providers', 'Провайдеры'], ['manager', 'Менеджер Claude'], ['local', 'Локальные модели'], ['grants', 'Доступ Claude к хостам']]],
     ['Хосты', [['hosts', 'Импорт и ssh-конфиг'], ['vscode', 'VS Code']]],
     ['Интеграции', [['int', 'Подключения'], ['worklog', 'Сводка времени']]],
@@ -2626,6 +2664,23 @@ async function settingsDialog(startSection) {
           if (obj['full-access'] !== undefined && !/grant|true/i.test(String(obj['full-access']))) pm.appendChild(el('div', '', 'Без «Полного доступа» терминалы и файлы недоступны: нажмите «Запросить / управлять».'));
         });
         btnRow([['Запросить / управлять', () => embedded(() => permissionsPanel(false))]]);
+      } else if (key === 'components') {
+        head('Компоненты', 'Программы, которыми пользуется приложение. Версии не зафиксированы: если чего-то не хватает или версия слишком старая, приложение предложит установку и покажет точную команду. Выполняется только после вашего подтверждения.');
+        const list = el('div'); list.style.cssText = 'display:flex;flex-direction:column'; pane.appendChild(list);
+        const draw = async () => {
+          list.textContent = 'Проверяю…';
+          const rows = await Promise.all(Object.keys(CMP.CATALOG).map(async (id) => [id, await checkComponent(id)]));
+          list.textContent = '';
+          for (const [id, st] of rows) {
+            const c = CMP.CATALOG[id]; const r = el('div'); r.style.cssText = 'display:flex;gap:10px;align-items:center;padding:8px 0;border-bottom:1px solid #232a36';
+            const t = el('div'); t.style.flex = '1'; t.appendChild(el('div', '', c.title)); const w = el('div', '', c.why); w.style.cssText = 'font-size:12px;color:var(--muted)'; t.appendChild(w);
+            const tag = el('span', 'tag' + (st.state === 'ok' ? '' : ' prod'), st.state === 'ok' ? 'есть' + (st.version ? ' ' + st.version : '') : st.state === 'old' ? 'старая ' + st.version + ' (нужна ≥ ' + st.min + ')' : 'нет');
+            r.append(t, tag);
+            if (st.state !== 'ok') { const b = el('button', 'btn', 'Установить…'); b.onclick = async () => { if (await installComponent(id)) note('После установки нажмите «Проверить заново».', 9000); }; r.appendChild(b); }
+            list.appendChild(r);
+          }
+        };
+        btnRow([['Проверить заново', draw]]); draw();
       } else if (key === 'about') {
         head('О приложении', 'Ops Deck ' + APP_VERSION);
         const t = el('div'); t.style.cssText = 'font-size:13px;line-height:1.7;color:#cbd5df'; t.innerHTML = ''; t.textContent = 'Центр управления: терминалы и SSH, сессии Claude, брокер доступа, провайдеры, интеграции с Jira, GitLab и GitHub.'; pane.appendChild(t);
