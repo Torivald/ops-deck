@@ -66,3 +66,24 @@ test('group vars, inheritance, templates and ProxyJump', () => {
   assert.strictEqual(h.w2.user, 'root');
   assert.strictEqual(I.sshProxy('-J "a@b"'), 'a@b');
 });
+
+test('real-world inventory: dns_ip, ansible_ssh_host, nested groups, keepalived VIP, inline comments', () => {
+  const text = [
+    '[ai_dev]', 'dev-services  ansible_ssh_host=dev-services.ai.it.vm dns_ip=100.64.2.189 vm_ports=[]   # 8 CPU',
+    '[postgres]', "pg-01.ai.it.vm  ansible_ssh_host='pg-01.ai.it.vm'  dns_ip=100.64.2.166  var_state=MASTER # 4 CPU",
+    '[keepalived] # !!! fake servers - only rent address', 'pg.ai.it.vm  ansible_ssh_host=pg.ai.it.vm dns_ip=100.64.2.24',
+    '[db:children]', 'postgres', 'keepalived', '[noname]', 'only-ip dns_ip=10.0.0.5',
+  ].join('\n');
+  const hosts = I.fromAnsibleJson(I.applyGroupVars(I.parseIniInventory(text), { all: { ansible_ssh_user: 'staff', ansible_ssh_private_key_file: '~/.ssh/id_staff' } }, {}));
+  const by = (a) => hosts.find((h) => h.alias === a);
+  assert.strictEqual(by('pg-01.ai.it.vm').hostName, 'pg-01.ai.it.vm');
+  assert.strictEqual(by('pg-01.ai.it.vm').ip, '100.64.2.166');
+  assert.strictEqual(by('pg-01.ai.it.vm').user, 'staff');
+  assert.strictEqual(by('pg-01.ai.it.vm').keyFile, '~/.ssh/id_staff');
+  assert.deepStrictEqual(by('pg-01.ai.it.vm').groupPaths, [['db', 'postgres']]);
+  assert.strictEqual(by('pg.ai.it.vm').vip, true);
+  assert.strictEqual(by('only-ip').hostName, '10.0.0.5');
+  const T = require('../src/core/tree'); const s = T.emptyState();
+  hosts.forEach((h) => { T.addHost(s, { alias: h.alias }); I.placeInventory(T, s, 'ai', h); });
+  assert.deepStrictEqual(T.hostsIn(s, T.folderNamed(s, 'ai').id).length, 4);
+});

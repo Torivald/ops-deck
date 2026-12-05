@@ -1,6 +1,12 @@
 # Changelog
 
 ## Unreleased
+- Hosts: one import pipeline for ansible, ~/.ssh/config and SecureCRT (src/core/importer.js). Same IP / name / FQDN merge automatically; «похоже, но не уверен» pairs go to «Проверить совпадения»; field conflicts are resolved by source priority (ssh-config > SecureCRT > ansible) and listed. The inventory name becomes the host name, others are kept as aliases.
+- Inventory: `dns_ip` is read as the IP, `ansible_ssh_host` as the DNS name (name first, IP when there is no name, and automatically when the name does not resolve); group_vars/host_vars are read from up to four levels above the inventory (e.g. cmss/group_vars/all.yml); tree = inventory > ansible group > sub-group, a host in several groups appears in each; keepalived groups are tagged VIP.
+- SecureCRT: sessions that share one address (bastion, port forwarding) are no longer merged by address; unpaired sessions go to «SecureCRT (без пары)» and move under their inventory host when it is imported.
+- «Сбросить…»: hosts and lists / ssh files written by Ops Deck / passwords and grants, with a preview. Deleted hosts are no longer remembered, imports bring them back.
+- Fix: the identity module was missing from the page build, so linking sources never ran in the app (user and address were not filled in). A test now checks every module is bundled.
+- ssh config is no longer written automatically after an ansible import; «Дополнить ssh-конфиг…» does it on request.
 - Bulk «Удалить хосты…» (filter, select, IP-named hosts) and «Удалить все хосты без списка» in the «Без списка» menu.
 - ssh config: hosts covered by a mask but with a known address get their own `HostName` block first; knock uses `Match originalhost`, so it still matches and knocks the real address.
 - ssh tab: when the name does not resolve, the app asks for the real address, remembers it and reconnects; a known address is passed with `-o HostName=` when the config has none.

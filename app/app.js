@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -177,7 +177,7 @@ function folderMenu(r) {
     { label: 'Развернуть всё', click: () => { T.setAllCollapsed(state, false); save(); render(); } },
     { type: 'separator' },
     { label: 'Удалить папку (хосты останутся)', click: async () => { if (await dialog({ title: 'Удалить «' + r.name + '»?', text: 'Папка и её подпапки будут удалены. Сами хосты останутся в разделе «Без списка».', ok: 'Удалить папку', danger: true })) { T.deleteFolder(state, r.id); save(); render(); } } },
-    { label: 'Удалить папку вместе с хостами (' + T.hostsIn(state, r.id).length + ')', click: async () => { const n = T.hostsIn(state, r.id).length; if (await dialog({ title: 'Удалить «' + r.name + '» и хосты?', text: 'Будут удалены папка, подпапки и ' + n + ' хост(ов) из Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; при повторном импорте эти хосты не вернутся (вернуть: меню «Хосты» → «Вернуть удалённые»).', ok: 'Удалить всё', danger: true })) { T.deleteFolderWithHosts(state, r.id); save(); render(); note('Удалено хостов: ' + n); } } },
+    { label: 'Удалить папку вместе с хостами (' + T.hostsIn(state, r.id).length + ')', click: async () => { const n = T.hostsIn(state, r.id).length; if (await dialog({ title: 'Удалить «' + r.name + '» и хосты?', text: 'Будут удалены папка, подпапки и ' + n + ' хост(ов) из Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; повторный импорт вернёт их.', ok: 'Удалить всё', danger: true })) { T.deleteFolderWithHosts(state, r.id); save(); render(); note('Удалено хостов: ' + n); } } },
   ]).catch(() => {});
 }
 function emptyMenu(loose) {
@@ -185,7 +185,7 @@ function emptyMenu(loose) {
   desktop.Menu.popup([
     ...(loose ? [
       { label: 'Удалить хосты…', click: () => deleteHostsDialog('') },
-      { label: 'Удалить все хосты без списка (' + lc + ')', enabled: lc > 0, click: async () => { if (await dialog({ title: 'Удалить ' + lc + ' хост(ов) без списка?', text: 'Хосты исчезнут из Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; при повторном импорте они не вернутся.', ok: 'Удалить всё', danger: true })) { T.deleteHosts(state, T.looseHosts(state)); save(); render(); note('Удалено хостов: ' + lc); } } },
+      { label: 'Удалить все хосты без списка (' + lc + ')', enabled: lc > 0, click: async () => { if (await dialog({ title: 'Удалить ' + lc + ' хост(ов) без списка?', text: 'Хосты исчезнут из Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; повторный импорт вернёт их.', ok: 'Удалить всё', danger: true })) { T.deleteHosts(state, T.looseHosts(state)); save(); render(); note('Удалено хостов: ' + lc); } } },
       { type: 'separator' },
     ] : []),
     { label: 'Новая папка…', click: () => newFolder(null) },
@@ -198,7 +198,6 @@ function emptyMenu(loose) {
     { label: 'Импорт из SecureCRT…', click: importSecureCrt },
     { type: 'separator' },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
-    ...((state.ignored || []).length ? [{ type: 'separator' }, { label: 'Вернуть удалённые хосты (' + state.ignored.length + ')', click: () => { const n = T.forgetIgnored(state); save(); note('Теперь удалённые хосты (' + n + ') снова попадут при импорте.'); } }] : []),
   ]).catch(() => {});
 }
 function hostMenu(r) {
@@ -211,7 +210,7 @@ function hostMenu(r) {
     { label: h.fav ? 'Убрать из избранного' : 'В избранное', click: () => { h.fav = !h.fav; save(); render(); } },
     { type: 'separator' }, tagItem('prod'), tagItem('dev'), tagItem('личное'),
   ];
-  items.push({ type: 'separator' }, { label: 'Удалить хост…', click: async () => { if (await dialog({ title: 'Удалить «' + r.alias + '»?', text: 'Хост исчезнет из всех списков Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; при повторном импорте он не вернётся.', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [r.alias]); save(); render(); } } });
+  items.push({ type: 'separator' }, { label: 'Удалить хост…', click: async () => { if (await dialog({ title: 'Удалить «' + r.alias + '»?', text: 'Хост исчезнет из всех списков Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; повторный импорт вернёт его.', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [r.alias]); save(); render(); } } });
   if (r.folderId) items.push({ label: 'Убрать из этого списка', click: () => { T.removeHostRef(state, r.alias, r.folderId); save(); render(); } });
   desktop.Menu.popup(items).catch(() => {});
 }
@@ -220,7 +219,7 @@ function hostMenu(r) {
 function deleteHostsDialog(prefill) {
   return modal((box, close) => {
     box.appendChild(el('div', '', 'Удалить хосты')).style.fontWeight = '600';
-    box.appendChild(el('div', '', 'Отметьте хосты, которые нужно убрать из Ops Deck. Ваши ssh-config, ansible и SecureCRT не меняются; при повторном импорте удалённые хосты не вернутся.')).style.cssText = 'color:var(--muted);font-size:12px';
+    box.appendChild(el('div', '', 'Отметьте хосты, которые нужно убрать из Ops Deck. Ваши ssh-config, ansible и SecureCRT не меняются; повторный импорт вернёт их.')).style.cssText = 'color:var(--muted);font-size:12px';
     const f = el('input'); f.placeholder = 'Фильтр по имени или адресу'; f.value = prefill || ''; f.setAttribute('aria-label', 'Фильтр'); box.appendChild(f);
     const bar = el('div'); bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap'; box.appendChild(bar);
     const list = el('div'); list.style.cssText = 'max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px'; box.appendChild(list);
@@ -247,39 +246,23 @@ function deleteHostsDialog(prefill) {
     f.oninput = draw;
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
     const no = el('button', 'btn', 'Отмена'); no.onclick = () => close();
-    del.onclick = async () => { const n = sel.size; if (!n) return; if (await dialog({ title: 'Удалить ' + n + ' хост(ов)?', text: 'Это действие нельзя отменить, но вернуть хосты можно повторным импортом после «Вернуть удалённые хосты».', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [...sel]); save(); render(); close(); note('Удалено хостов: ' + n); } };
+    del.onclick = async () => { const n = sel.size; if (!n) return; if (await dialog({ title: 'Удалить ' + n + ' хост(ов)?', text: 'Вернуть хосты можно повторным импортом.', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [...sel]); save(); render(); close(); note('Удалено хостов: ' + n); } };
     row.append(no, del); box.appendChild(row); draw(); f.focus();
   }, 560);
 }
 
 async function importSsh() {
   try {
-    const base = '~/.ssh';
-    const texts = [];
-    const main = await desktop.fs.readFile(base + '/config', 'utf8').catch(() => '');
-    texts.push(['config', main]);
-    const inc = SSH.parseConfig(main).includes;
-    for (const pat of inc) {
-      const rel = pat.replace(/^~\/\.ssh\//, '');
-      const slash = rel.lastIndexOf('/');
-      const dir = slash >= 0 ? rel.slice(0, slash) : '';
-      const filePat = slash >= 0 ? rel.slice(slash + 1) : rel;
-      const rx = SSH.globToRegExp(filePat);
-      const list = await desktop.fs.readdir(base + (dir ? '/' + dir : '')).catch(() => []);
-      for (const f of list) if (f.isFile && rx.test(f.name)) texts.push([f.name, await desktop.fs.readFile(base + '/' + (dir ? dir + '/' : '') + f.name, 'utf8').catch(() => '')]);
+    const entries = await sshEntries();
+    const recs = []; let masks = 0;
+    for (const e of entries) for (const alias of e.patterns) {
+      if (/[*?!]/.test(alias)) { masks++; continue; }
+      const o = e.options;
+      recs.push({ alias, hostName: o.hostname, user: o.user, port: o.port ? +o.port : undefined, proxyJump: o.proxyjump, keyFile: o.identityfile, origin: 'ssh-config', folder: 'Из ssh-config' });
     }
-    let added = 0, skipped = 0;
-    for (const [file, text] of texts) {
-      for (const e of SSH.parseConfig(text, file).entries) {
-        for (const alias of e.patterns) {
-          if (/[*?!]/.test(alias)) { skipped++; continue; }
-          const o = e.options;
-          if (T.addHost(state, { alias, hostName: o.hostname, user: o.user, port: o.port, proxyJump: o.proxyjump })) added++;
-        }
-      }
-    }
+    const r = M.importRecords(T, state, recs);
     save(); render();
-    note(`Импорт: добавлено хостов ${added}, пропущено масок ${skipped}. Масками покрываются хосты из ansible при обновлении.`);
+    note(`ssh-config: хостов ${recs.length} (новых ${r.added}, объединено с уже известными ${r.merged}); масок ${masks} остаются в конфиге и применяются сами.` + (r.review ? ' К проверке: ' + r.review + ' (Хосты ▾ → «Проверить совпадения»).' : ''), 12000);
   } catch (e) { note('Импорт не удался: ' + e.message); }
 }
 
@@ -539,12 +522,11 @@ async function sshInfo(alias) {
   const entries = (await sshEntries().catch(() => [])).filter((e) => e.patterns.some((x) => SSH.matchesHostLine(alias, [x])) );
   const specific = entries.filter((e) => e.patterns.some((x) => x !== '*' && SSH.matchesHostLine(alias, [x])));
   const pick = (k) => { for (const e of entries) if (e.options[k]) return e.options[k]; return undefined; };
-  return { covered: specific.length > 0, user: pick('user'), hostName: pick('hostname'), port: pick('port'), proxyJump: pick('proxyjump') };
+  return { covered: specific.length > 0, user: pick('user'), hostName: pick('hostname'), port: pick('port'), proxyJump: pick('proxyjump'), keyFile: pick('identityfile') };
 }
 async function sshCovers(alias) { return (await sshInfo(alias)).covered; }
-async function openSsh(alias) {
+async function openSsh(alias, force) {
   const h = state.hosts[alias] || {};
-  if (state.hosts[alias] && (!h.user || !h.port || !h.hostName)) { await linkHosts([Object.assign(h, { alias })]).catch(() => []); save(); }
   const info = await sshInfo(alias).catch(() => ({ covered: false }));
   const known = state.hosts[alias] ? h : null;
   // Whatever is still unknown (no config entry, no inventory/SecureCRT data) is asked once and remembered.
@@ -554,7 +536,7 @@ async function openSsh(alias) {
     if (v === null) return;
     if (v.trim()) { user = v.trim(); state.ui.lastUser = user; if (known) { h.user = user; save(); } }
   }
-  let addr = info.hostName || h.hostName;
+  let addr = (force && force.addr) || info.hostName || h.hostName;
   if (!info.covered && !addr) {
     const v = await dialog({ title: 'Адрес для «' + alias + '»', text: 'Имя не разрешится: нет записи в ~/.ssh/config и адреса в inventory/SecureCRT. Введите IP или FQDN. Пусто — пробовать как есть.', value: '', ok: 'Дальше' });
     if (v === null) return;
@@ -562,17 +544,18 @@ async function openSsh(alias) {
   }
   let line;
   if (info.covered) {
-    const a = ['ssh']; if (user && !info.user) a.push('-l', user); if (addr && !info.hostName && addr !== alias) a.push('-o', 'HostName=' + addr); a.push(alias); line = a.map(q).join(' ');
+    const a = ['ssh']; if (user && !info.user) a.push('-l', user); if (addr && (!info.hostName || (force && force.addr)) && addr !== alias) a.push('-o', 'HostName=' + addr); if (h.keyFile && !(info.keyFile)) a.push('-i', h.keyFile); a.push(alias); line = a.map(q).join(' ');
   } else {
-    const a = ['ssh']; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port));
+    const a = ['ssh']; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port)); if (h.keyFile) a.push('-i', h.keyFile);
     a.push((user ? user + '@' : '') + (addr || alias)); line = a.map(q).join(' ');
     note('В ~/.ssh/config нет записи для «' + alias + '», подключаюсь по данным inventory' + (h.linked ? ' (' + h.linked + ')' : '') + '. Чтобы работали knock и ключи, запишите конфиг: меню «Хосты» → «SSH-правила».', 12000);
   }
-  const tb = addTab('ssh · ' + alias, 'ssh', shellCandidates(), undefined, () => line); tb.sshAlias = alias;
+  const tb = addTab('ssh · ' + alias, 'ssh', shellCandidates(), undefined, () => line); tb.sshAlias = alias; tb.forced = !!force;
 }
 // ssh could not resolve the name: ask for the real address (suggesting similar hosts that have one), remember it and reconnect.
 async function resolveFix(tab) {
   const alias = tab.sshAlias; const h = state.hosts[alias];
+  if (h && h.ip && !tab.forced && h.ip !== h.hostName) { note('Имя «' + (h.hostName || alias) + '» не разрешается — подключаюсь по IP ' + h.ip + ' (из inventory).', 8000); closeTab(tab); return openSsh(alias, { addr: h.ip }); }
   const sim = Object.entries(state.hosts).filter(([a, x]) => a !== alias && x.hostName && x.hostName !== a && ID.score({ alias }, { alias: a, hostName: x.hostName }).score >= 55).slice(0, 4).map(([a, x]) => a + ' → ' + x.hostName);
   const v = await dialog({ title: 'Имя «' + alias + '» не разрешается', text: 'Нет DNS-записи (возможно, это виртуальный адрес или имя из inventory). Введите IP или имя, по которому хост доступен — запомню и подключусь заново.' + (sim.length ? ' Похожие хосты: ' + sim.join('; ') + '.' : ''), value: (h && h.hostName && h.hostName !== alias) ? h.hostName : '', ok: 'Подключиться' });
   if (!v || !v.trim()) return;
@@ -612,6 +595,8 @@ function palette() {
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
     ['Действие', 'Удалить хосты', () => deleteHostsDialog('')],
+    ['Действие', 'Сбросить хосты и ssh-файлы Ops Deck', resetDialog],
+    ['Действие', 'Проверить совпадения хостов', reviewDialog],
     ['Действие', 'Импорт из ~/.ssh/config', importSsh],
     ['Действие', 'SSH-правила (маски, knock)', sshRules],
     ['Действие', 'Импорт из SecureCRT', importSecureCrt],
@@ -1158,59 +1143,78 @@ async function prepareVSCode() {
 }
 
 /* ---------- identity: the same machine in ansible, ~/.ssh/config and SecureCRT ---------- */
-async function identityCands() {
-  const ex = await readExisting();
-  const cands = [];
-  for (const e of ex.entries) {
-    if (e.patterns.every((x) => /[*?!]/.test(x))) continue;
-    cands.push({ names: e.patterns.filter((x) => !/[*?!]/.test(x)), hostName: e.options.hostname, user: e.options.user, port: e.options.port ? +e.options.port : undefined, proxyJump: e.options.proxyjump, origin: 'ssh-config' });
-  }
-  for (const c of state.ui.crtSessions || []) cands.push({ names: [c.name, c.alias], hostName: c.hostName, user: c.user, port: c.port, origin: 'SecureCRT «' + c.name + '»' });
-  return { cands, entries: ex.entries };
-}
-// inventory is authoritative for address / user / port / jump: overwrite what it defines, keep the rest
-function refreshFromInventory(hosts) {
-  let n = 0;
-  for (const h of hosts) {
-    const cur = state.hosts[h.alias]; if (!cur) continue;
-    for (const k of ['hostName', 'user', 'port', 'proxyJump', 'source']) if (h[k] !== undefined && h[k] !== cur[k]) { cur[k] = h[k]; n++; }
-  }
-  return n;
-}
-// fill user/port/ProxyJump from the other sources; returns the report lines
-async function linkHosts(list) {
-  const { cands, entries } = await identityCands();
-  const targets = list || Object.entries(state.hosts).map(([alias, h]) => Object.assign(h, { alias }));
-  const lines = [];
-  for (const h of targets) {
-    const ch = ID.enrich(h, cands, entries);
-    if (ch.length) lines.push(h.alias + ': ' + ch.map((c) => c.field + '=' + c.value + ' (' + c.from + ')').join(', '));
-  }
-  return lines;
-}
-function mergeHosts(keepAlias, dropAlias) {
-  const k = state.hosts[keepAlias], d = state.hosts[dropAlias];
-  for (const f of ['hostName', 'user', 'port', 'proxyJump']) if (!k[f] && d[f]) k[f] = d[f];
-  k.tags = [...new Set([...(k.tags || []), ...(d.tags || [])])]; k.fav = k.fav || d.fav;
-  k.crt = k.crt || d.crt || dropAlias; k.aliasNames = [...new Set([...(k.aliasNames || []), dropAlias])];
-  for (const f of Object.values(state.folders)) f.items = f.items.filter((i) => !(i.t === 'h' && i.alias === dropAlias));
-  delete state.hosts[dropAlias];
-}
-async function linkDialog() {
-  const lines = await linkHosts();
-  const dups = ID.duplicates(state.hosts, (a, b) => (a.from === 'SecureCRT' && b.from !== 'SecureCRT' ? b : a.from !== 'SecureCRT' && b.from === 'SecureCRT' ? a : a));
-  save(); render();
+function pairLine(r) { const A = state.hosts[r.a], B = state.hosts[r.b]; return r.a + (A && A.hostName ? ' (' + A.hostName + ')' : '') + '  ↔  ' + r.b + (B && B.hostName ? ' (' + B.hostName + ')' : ''); }
+// Pairs that look like one machine but were not merged on their own, and fields where sources disagreed.
+async function reviewDialog() {
   return modal((box, close) => {
-    box.appendChild(el('div', '', 'Связь источников: ansible, ssh-config, SecureCRT')).style.fontWeight = '600';
-    box.appendChild(el('div', '', 'Совпадение ищется по IP, имени и схожему домену. Пользователь, порт и ProxyJump подставляются только там, где их не было; неточные совпадения помечены в скобках.')).style.cssText = 'color:var(--muted);font-size:12px;line-height:1.5';
-    box.appendChild(el('div', '', 'Дополнено хостов: ' + lines.length)).style.fontWeight = '600';
-    const pre = el('div', 'mono'); pre.style.cssText = 'background:#0f1218;border-radius:6px;padding:8px;max-height:200px;overflow:auto;font-size:12px;white-space:pre-wrap'; pre.textContent = lines.slice(0, 60).join('\n') + (lines.length > 60 ? '\n… и ещё ' + (lines.length - 60) : '') || 'ничего нового'; box.appendChild(pre);
-    box.appendChild(el('div', '', 'Дубликаты (одна машина в двух записях): ' + dups.length)).style.fontWeight = '600';
-    const pd = el('div', 'mono'); pd.style.cssText = 'background:#0f1218;border-radius:6px;padding:8px;max-height:160px;overflow:auto;font-size:12px;white-space:pre-wrap'; pd.textContent = dups.slice(0, 60).map((d) => d.drop + '  →  ' + d.keep + '  (' + d.why + ')').join('\n') || 'нет'; box.appendChild(pd);
+    box.appendChild(el('div', '', 'Проверить совпадения')).style.fontWeight = '600';
+    box.appendChild(el('div', '', 'Одна машина узнаётся по IP, одинаковому имени или имени + домену — такие записи объединяются сами. Здесь только «похоже, но не уверен»: имена совпадают, адреса нет.')).style.cssText = 'color:var(--muted);font-size:12px';
+    const list = el('div'); list.style.cssText = 'display:flex;flex-direction:column;gap:6px;max-height:340px;overflow:auto';
+    const draw = () => {
+      list.textContent = '';
+      const rv = (state.ui.review || []).filter((r) => state.hosts[r.a] && state.hosts[r.b]);
+      if (!rv.length) list.appendChild(el('div', '', 'Спорных пар нет.')).style.color = 'var(--muted)';
+      for (const r of rv) {
+        const row = el('div'); row.style.cssText = 'display:flex;gap:8px;align-items:center;border:1px solid var(--line);border-radius:8px;padding:6px 8px';
+        const t = el('div', 'mono', pairLine(r)); t.style.cssText = 'flex:1;font-size:12px;word-break:break-all';
+        const yes = el('button', 'btn primary', 'Объединить'); yes.onclick = () => { const keep = (state.hosts[r.a].from || '').includes('ansible') ? r.a : (state.hosts[r.b].from || '').includes('ansible') ? r.b : r.a; M.mergeHosts(T, state, keep, keep === r.a ? r.b : r.a); save(); render(); draw(); };
+        const no = el('button', 'btn', 'Разные'); no.onclick = () => { state.ui.review = (state.ui.review || []).filter((x) => x !== r); save(); draw(); };
+        row.append(t, yes, no); list.appendChild(row);
+      }
+    };
+    draw(); box.appendChild(list);
+    const cf = state.ui.conflicts || [];
+    if (cf.length) {
+      box.appendChild(el('div', '', 'Источники расходятся (' + cf.length + '): применён более приоритетный')).style.fontWeight = '600';
+      const pre = el('div', 'mono'); pre.style.cssText = 'background:#0f1218;border-radius:8px;padding:8px;max-height:150px;overflow:auto;font-size:12px;white-space:pre-wrap';
+      pre.textContent = cf.slice(-40).map((c) => c.alias + ' · ' + c.field + ': взято «' + c.kept + '», другое «' + c.other + '» (' + c.from + ')').join('\n'); box.appendChild(pre);
+    }
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
-    if (dups.length) { const m = el('button', 'btn primary', 'Объединить дубликаты (' + dups.length + ')'); m.onclick = () => { for (const d of dups) if (state.hosts[d.keep] && state.hosts[d.drop]) mergeHosts(d.keep, d.drop); save(); render(); note('Объединено: ' + dups.length + '. Запись удалённых имён сохранена в поле «crt»/aliasNames.'); close(); }; row.appendChild(m); }
     const c = el('button', 'btn', 'Закрыть'); c.onclick = () => close(); row.appendChild(c); box.appendChild(row);
-  }, 680);
+  }, 700);
+}
+
+// Reset: everything the app added about hosts. The user's own ssh config, inventories and SecureCRT are never touched.
+async function resetDialog() {
+  const cnt = Object.keys(state.hosts).length, folders = Object.keys(state.folders).length;
+  const hasManaged = await desktop.fs.exists(MANAGED).catch(() => false);
+  const main = await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => '');
+  const hasInclude = /^\s*Include\s+~\/\.ssh\/config\.d\/cmss-managed\s*$/mi.test(main);
+  let secrets = []; try { secrets = (await desktop.fs.readdir('~/.ops-deck/secrets')).filter((f) => f.isFile && /^host-/.test(f.name)).map((f) => f.name); } catch (e) { /* none */ }
+  return modal((box, close) => {
+    box.appendChild(el('div', '', 'Сбросить')).style.fontWeight = '600';
+    box.appendChild(el('div', '', 'Ваши ~/.ssh/config, inventory и SecureCRT не меняются. Отметьте, что убрать из Ops Deck.')).style.cssText = 'color:var(--muted);font-size:12px';
+    const groups = [
+      { id: 'a', on: true, title: 'Хосты и списки', text: 'Хостов: ' + cnt + ', папок: ' + folders + ', кэш SecureCRT, список «Проверить совпадения». Импорт вернёт всё заново.' },
+      { id: 'b', on: true, title: 'SSH-конфиг, который написал Ops Deck', text: (hasManaged ? 'Файл ~/.ssh/config.d/cmss-managed будет удалён. ' : 'Файла cmss-managed нет. ') + (hasInclude ? 'Строка Include в ~/.ssh/config будет убрана (копия config.bak-opsdeck сохранится). ' : 'Строки Include нет. ') + 'SSH-правила (маски, knock) очистятся.' },
+      { id: 'c', on: false, title: 'Пароли и разрешения Claude', text: 'Сохранённых паролей: ' + secrets.length + '; разрешений Claude на хосты: ' + (state.ui.grants || []).length + '.' },
+    ];
+    const on = {}; for (const g of groups) on[g.id] = g.on;
+    for (const g of groups) {
+      const row = el('label'); row.style.cssText = 'display:flex;gap:8px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:10px;cursor:pointer';
+      const c = el('input'); c.type = 'checkbox'; c.checked = g.on; c.onchange = () => { on[g.id] = c.checked; };
+      const t = el('div'); t.append(el('div', '', g.title), el('div', '', g.text)); t.lastChild.style.cssText = 'color:var(--muted);font-size:12px;margin-top:2px';
+      row.append(c, t); box.appendChild(row);
+    }
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+    const no = el('button', 'btn', 'Отмена'); no.onclick = () => close();
+    const go = el('button', 'btn primary', 'Сбросить выбранное'); go.style.cssText = 'background:#ff8a80;border-color:#ff8a80';
+    go.onclick = async () => {
+      if (!on.a && !on.b && !on.c) return close();
+      const parts = [on.a && 'хосты и списки', on.b && 'ssh-файлы Ops Deck', on.c && 'пароли и разрешения'].filter(Boolean).join(', ');
+      if (!(await dialog({ title: 'Точно сбросить?', text: parts + '. Это нельзя отменить.', ok: 'Сбросить', danger: true }))) return;
+      const done = [];
+      if (on.a) { T.clearAll(state); state.ui.review = []; state.ui.conflicts = []; state.ui.crtSessions = []; done.push('хосты и списки'); }
+      if (on.b) {
+        if (hasManaged) await desktop.fs.rm(MANAGED).catch(() => {});
+        if (hasInclude) { await desktop.fs.writeFile('~/.ssh/config.bak-opsdeck', main, 'utf8').catch(() => {}); await desktop.fs.writeFile('~/.ssh/config', main.replace(/^\s*Include\s+~\/\.ssh\/config\.d\/cmss-managed\s*\r?\n(\r?\n)?/mi, ''), 'utf8').catch(() => {}); }
+        state.ui.sshRulesText = ''; done.push('ssh-файлы');
+      }
+      if (on.c) { for (const f of secrets) await desktop.fs.rm('~/.ops-deck/secrets/' + f).catch(() => {}); state.ui.grants = []; await publishGrants().catch(() => {}); done.push('пароли и разрешения'); }
+      save(); render(); close(); note('Сброшено: ' + done.join(', ') + '.');
+    };
+    row.append(no, go); box.appendChild(row);
+  }, 560);
 }
 
 /* ---------- ansible inventory -> hosts + managed ssh config ---------- */
@@ -1263,7 +1267,8 @@ async function readInventory(path, errors, name) {
       else if (e.isDirectory) for (const f of await desktop.fs.readdir(full).catch(() => [])) if (f.isFile && /\.(ya?ml)$/i.test(f.name)) await take(full + sep + f.name, e.name);
     }
   };
-  for (const root of [base, base.replace(/[\\/][^\\/]*$/, '')]) { await readVarsDir(root + sep + 'group_vars', gvars); await readVarsDir(root + sep + 'host_vars', hvars); }
+  const roots = [base]; for (let k = 0; k < 4; k++) { const up = roots[roots.length - 1].replace(/[\\/][^\\/]*$/, ''); if (!up || up === roots[roots.length - 1] || /^[A-Za-z]:$/.test(up)) break; roots.push(up); }
+  for (const root of roots.reverse()) { await readVarsDir(root + sep + 'group_vars', gvars); await readVarsDir(root + sep + 'host_vars', hvars); } // the closest folder is read last and wins
   merged = INV.applyGroupVars(merged, gvars, hvars);
   if (INV.fromAnsibleJson(merged).length) return { json: merged, via: 'встроенный разбор' + (Object.keys(gvars).length || Object.keys(hvars).length ? ' + group_vars/host_vars' : ' (group_vars не найдены)') };
   errors.push(name + ': ' + why.join('; '));
@@ -1370,16 +1375,17 @@ async function updateFromAnsible() {
   }
   if (vias.length) note('Источник данных: ' + vias.join('; '), 12000);
   if (!lists.length) return note('Не получилось прочитать инвентари. ' + errors.join('; '), 12000);
-  const { hosts, conflicts } = INV.merge(lists);
-  const placed = INV.placeIntoTree(T, state, hosts);
-  const refreshed = refreshFromInventory(hosts);
-  for (const h of hosts) if (state.hosts[h.alias]) Object.assign(h, { user: state.hosts[h.alias].user, port: state.hosts[h.alias].port, proxyJump: state.hosts[h.alias].proxyJump, hostName: state.hosts[h.alias].hostName });
-  const linked = await linkHosts();
-  for (const h of hosts) if (state.hosts[h.alias]) Object.assign(h, { user: state.hosts[h.alias].user, port: state.hosts[h.alias].port, proxyJump: state.hosts[h.alias].proxyJump });
-  if (refreshed || linked.length) note('Обновлено данных у существующих хостов: ' + refreshed + '; дополнено из ssh-config/SecureCRT: ' + linked.length, 10000);
-  await writeManagedConfig(hosts);
+  const recs = []; let skippedDup = 0;
+  lists.forEach((hosts) => {
+    for (const h of hosts) {
+      recs.push({ alias: h.alias, hostName: h.hostName, ip: h.ip, user: h.user, port: h.port ? +h.port : undefined, proxyJump: h.proxyJump, keyFile: h.keyFile, vip: h.vip, origin: 'ansible', source: h.source,
+        paths: (h.groupPaths && h.groupPaths.length ? h.groupPaths : [[]]).map((p) => [h.source || 'Неразобранные', ...p]) });
+    }
+  });
+  const r = M.importRecords(T, state, recs);
   save(); render();
-  note(`Хостов добавлено в дерево: ${placed.added}; конфликтов источников: ${conflicts.length}${errors.length ? '; ошибки: ' + errors.join('; ') : ''}`, 12000);
+  note(`Ansible: записей ${recs.length}; новых хостов ${r.added}; объединено с уже известными ${r.merged}; расхождений между источниками ${r.conflicts}; к проверке ${r.review}.` + (errors.length ? ' Ошибки: ' + errors.join('; ') : ''), 15000);
+  if (r.review) note('Есть похожие записи — Хосты ▾ → «Проверить совпадения».', 8000);
 }
 
 
@@ -1438,10 +1444,7 @@ async function importSecureCrt() {
   const guess = isWin ? home + '\\AppData\\Roaming\\VanDyke\\Config\\Sessions' : home + '/.vandyke/SecureCRT/Config/Sessions';
   const dir = await dialog({ title: 'Папка сессий SecureCRT', text: 'Обычно Config\\Sessions внутри папки данных SecureCRT. Пароли не читаются.', value: state.ui.crtDir || guess, ok: 'Дальше' });
   if (!dir) return;
-  const rulesText = await dialog({ title: 'Правила импорта (JSON)', text: 'drop — маски адресов/имён, которые не брать; forceSource — [{match, source}] куда относить; proxyJump — {inventory: jump-хост}. Пустые массивы допустимы.', value: JSON.stringify(state.ui.rules || { drop: [], forceSource: [] }), ok: 'Импортировать' });
-  if (rulesText === null) return;
-  let rules; try { rules = JSON.parse(rulesText); } catch (e) { return note('Правила: неверный JSON — ' + e.message, 10000); }
-  state.ui.crtDir = dir; state.ui.rules = rules; save();
+  state.ui.crtDir = dir; save();
   const list = await desktop.fs.readdir(dir).catch(() => null);
   if (!list) return note('Не удалось прочитать папку: ' + dir, 10000);
   const sessions = [];
@@ -1450,15 +1453,12 @@ async function importSecureCrt() {
     const s = CRT.parseSession(await desktop.fs.readFile(dir.replace(/[\\/]+$/, '') + (dir.includes('\\') && !dir.includes('/') ? '\\' : '/') + f.name, 'utf8').catch(() => ''), f.name);
     if (s) sessions.push(s);
   }
-  const { matched, fresh } = CRT.matchExisting(sessions, state.hosts);
-  for (const m of matched) { const h = state.hosts[m.alias]; if (h && !h.crt) h.crt = m.session.name; }
-  state.ui.crtSessions = sessions.map((x) => ({ name: x.name, alias: x.alias, hostName: x.hostName, port: x.port, user: x.user }));
-  const hosts = INV.applyRules(fresh, 'Неразобранные', rules);
-  const placed = INV.placeIntoTree(T, state, hosts);
-  for (const h of hosts) if (state.hosts[h.alias]) state.hosts[h.alias].from = 'SecureCRT';
-  const linked = await linkHosts();
+  state.ui.crtSessions = sessions.map((x) => ({ name: x.name, hostName: x.hostName, port: x.port }));
+  const recs = M.markShared(sessions.map((x) => ({ alias: x.alias, names: [x.name], hostName: x.hostName, port: x.port, user: x.user, keyFile: x.keyFile, origin: 'securecrt', folder: M.UNPAIRED })));
+  const r = M.importRecords(T, state, recs);
+  const shared = recs.filter((x) => x.shared).length;
   save(); render();
-  note(`SecureCRT: сессий ${sessions.length}; уже были в inventory ${matched.length}; добавлено новых ${placed.added} (в «Неразобранные» и по правилам); отброшено правилами ${fresh.length - hosts.length}; дополнено пользователем/портом: ${linked.length}. Дубликаты: Хосты ▾ → «Связать источники…».`, 15000);
+  note(`SecureCRT: сессий ${sessions.length}; нашли пару среди известных хостов ${r.merged}; без пары ${r.added} (список «${M.UNPAIRED}»)` + (shared ? `; ${shared} сессий идут через общий адрес (бастион/проброс портов) и по адресу не сопоставляются` : '') + (r.review ? '; к проверке ' + r.review : '') + '.', 15000);
 }
 
 /* ---------- host access broker: grants, queue, MCP bridge ---------- */
@@ -1821,7 +1821,10 @@ async function main() {
     { label: 'Импорт из ~/.ssh/config', click: importSsh },
     { label: 'Обновить из ansible inventory…', click: updateFromAnsible },
     { label: 'Импорт SecureCRT…', click: importSecureCrt },
-    { label: 'Связать источники (ansible, ssh-config, SecureCRT)…', click: linkDialog },
+    { label: 'Проверить совпадения…', click: reviewDialog },
+    { label: 'Дополнить ssh-конфиг (маски и блоки для хостов вне вашего конфига)…', click: () => writeManagedConfig(Object.entries(state.hosts).map(([alias, h]) => ({ alias, hostName: h.hostName, user: h.user, port: h.port, proxyJump: h.proxyJump, keyFile: h.keyFile }))) },
+    { type: 'separator' },
+    { label: 'Сбросить…', click: resetDialog },
     { label: 'Удалить хосты…', click: () => deleteHostsDialog('') },
     { label: 'SSH-правила (knock, маски, конфиг)…', click: sshRules },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
@@ -1857,4 +1860,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

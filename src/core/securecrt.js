@@ -7,9 +7,10 @@ function parseSession(text, fileName) {
   const proto = get(/^S:"Protocol Name"=(.*)$/m);
   const portHex = get(/^D:"\[SSH2\] Port"=([0-9a-fA-F]+)$/m);
   const user = get(/^S:"Username"=(.*)$/m);
+  const key = get(/^S:"Identity Filename V2"=(.*)$/m);
   const name = String(fileName).replace(/\.ini$/i, '');
   if (!host || (proto && !/ssh/i.test(proto))) return null;
-  return { name, alias: name.trim().replace(/\s+/g, '-'), hostName: host, port: portHex ? parseInt(portHex, 16) : 22, user: user || undefined };
+  return { name, alias: name.trim().replace(/\s+/g, '-'), hostName: host, port: portHex ? parseInt(portHex, 16) : 22, user: user || undefined, keyFile: key && !/^<.*>$/.test(key) ? key : undefined };
 }
 
 function isSessionFile(fileName) { return /\.ini$/i.test(fileName) && !/^(__|Default\.ini$)/i.test(fileName); }

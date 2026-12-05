@@ -18,3 +18,10 @@ test('matchExisting by alias or address', () => {
   const r = C.matchExisting([{ alias: 'A.UNI.VM', hostName: 'q' }, { alias: 'srv', hostName: '10.0.0.1' }, { alias: 'new', hostName: '9.9.9.9' }], ex);
   assert.equal(r.matched.length, 2); assert.equal(r.fresh[0].alias, 'new');
 });
+
+test('session key file is read when set', () => {
+  const C = require('../src/core/securecrt');
+  const s = C.parseSession('S:"Hostname"=h.vm\nS:"Protocol Name"=SSH2\nS:"Identity Filename V2"=C:\\keys\\id_rsa\nD:"[SSH2] Port"=00000016\n', 'h.ini');
+  assert.strictEqual(s.keyFile, 'C:\\keys\\id_rsa');
+  assert.strictEqual(C.parseSession('S:"Hostname"=h.vm\nS:"Identity Filename V2"=\n', 'h.ini').keyFile, undefined);
+});

@@ -14,22 +14,33 @@ function sshProxy(args) {
 }
 function fromAnsibleJson(json) {
   const hostvars = (json._meta && json._meta.hostvars) || {};
-  const groupsOf = {};
+  const groupsOf = {}; const parents = {};
   for (const [g, def] of Object.entries(json)) {
     if (g === '_meta' || !def || typeof def !== 'object') continue;
     for (const h of def.hosts || []) (groupsOf[h] = groupsOf[h] || []).push(g);
+    for (const c of def.children || []) (parents[c] = parents[c] || []).push(g);
   }
+  const skip = (g) => g === 'all' || g === 'ungrouped';
+  // chain from the top-most group down to g ("app" inside "ai" -> ['ai','app']); first parent is followed
+  const chain = (g, seen = new Set()) => { if (seen.has(g)) return [g]; seen.add(g); const p = (parents[g] || []).filter((x) => !skip(x))[0]; return p ? [...chain(p, seen), g] : [g]; };
   const names = new Set([...Object.keys(hostvars), ...Object.keys(groupsOf)]);
   return [...names].map((alias) => {
     const v = hostvars[alias] || {};
     const pj = sshProxy(v.ansible_ssh_common_args) || sshProxy(v.ansible_ssh_extra_args);
+    const groups = (groupsOf[alias] || []).filter((g) => !skip(g));
+    const ip = clean(v.dns_ip) || undefined;
     return {
       alias,
-      hostName: clean(v.ansible_host || v.ansible_ssh_host),
+      // DNS name first (ansible_host), the IP only when there is no name
+      hostName: clean(v.ansible_host || v.ansible_ssh_host) || ip,
+      ip,
       user: clean(v.ansible_user || v.ansible_ssh_user),
       port: clean(v.ansible_port || v.ansible_ssh_port),
+      keyFile: clean(v.ansible_ssh_private_key_file || v.ansible_private_key_file),
       proxyJump: pj || undefined,
-      groups: (groupsOf[alias] || []).filter((g) => g !== 'all' && g !== 'ungrouped'),
+      groups,
+      groupPaths: groups.map((g) => chain(g)),
+      vip: groups.some((g) => /keepalived|^vip$/i.test(g)) || undefined,
     };
   });
 }
@@ -70,7 +81,6 @@ function placeIntoTree(T, s, hosts, { byGroup = true } = {}) {
   const topByName = {}; for (const id of s.root) topByName[s.folders[id].name] = id;
   let added = 0, unsorted = 0;
   for (const h of hosts) {
-    if (!s.hosts[h.alias] && (s.ignored || []).includes(h.alias)) continue; // deleted by the user
     T.addHost(s, { alias: h.alias, hostName: h.hostName, user: h.user, port: h.port, proxyJump: h.proxyJump, source: h.source });
     if (placed.has(h.alias)) continue;
     const srcName = h.source || 'Неразобранные';
@@ -85,6 +95,13 @@ function placeIntoTree(T, s, hosts, { byGroup = true } = {}) {
     added++;
   }
   return { added, unsorted };
+}
+
+// Puts inventory hosts under  <inventory> > <group> > <sub-group>...  A host in several groups is referenced from each of them.
+// `place(h)` of the importer is used for records; this helper is only the folder part.
+function placeInventory(T, s, inventory, h) {
+  const paths = h.groupPaths && h.groupPaths.length ? h.groupPaths : [[]];
+  for (const p of paths) T.addRef(s, T.ensurePath(s, [inventory, ...p]), h.alias);
 }
 
 const SKIP_DIRS = /^(\.|group_vars$|host_vars$|roles$|playbooks?$|node_modules$|templates?$|files$|molecule$|library$|plugins$|vars$|tasks$|handlers$)/i;
@@ -187,4 +204,4 @@ function applyGroupVars(json, extraGroup = {}, extraHost = {}) {
   return { ...json, _meta: { ...meta, hostvars } };
 }
 
-module.exports = { applyGroupVars, sshProxy, fromAnsibleJson, applyRules, merge, placeIntoTree, classifyFolder, baseName, stripExt, parseIniInventory, parseYamlInventory, mergeInventoryJson };
+module.exports = { placeInventory, applyGroupVars, sshProxy, fromAnsibleJson, applyRules, merge, placeIntoTree, classifyFolder, baseName, stripExt, parseIniInventory, parseYamlInventory, mergeInventoryJson };

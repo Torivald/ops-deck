@@ -13,7 +13,9 @@ const hasWild = (p) => /[*?!]/.test(p);
 
 // candidate: { names: [..], hostName, user, port, proxyJump, origin }
 function nameSet(x) {
-  return [...new Set([...(x.names || []), x.alias, x.hostName].filter(Boolean).map(norm))];
+  // a shared endpoint (bastion / port-forwarding gateway: many sessions to one address, told apart by port) says nothing about identity
+  const addr = x.shared ? [] : [x.hostName, x.ip];
+  return [...new Set([...(x.names || []), ...(x.aliasNames || []), x.alias, ...addr, x.crt].filter(Boolean).map(norm))];
 }
 
 function score(host, cand) {

@@ -167,6 +167,7 @@ function renderManaged({ rules = [], hosts = [], existing = [], matches = [] }) 
     if (h.user) out.push(`    User ${h.user}`);
     if (h.port && Number(h.port) !== 22) out.push(`    Port ${h.port}`);
     if (h.proxyJump) out.push(`    ProxyJump ${h.proxyJump}`);
+    if (h.keyFile) out.push(`    IdentityFile ${h.keyFile}`);
     out.push('');
     emitted.add(h.alias);
   }
@@ -193,6 +194,7 @@ function renderManaged({ rules = [], hosts = [], existing = [], matches = [] }) 
     if (h.user) out.push(`    User ${h.user}`);
     if (h.port && Number(h.port) !== 22) out.push(`    Port ${h.port}`);
     if (h.proxyJump) out.push(`    ProxyJump ${h.proxyJump}`);
+    if (h.keyFile) out.push(`    IdentityFile ${h.keyFile}`);
     out.push('');
   }
   return { text: out.join('\n'), toAdd: plan.toAdd, skipped: plan.skipped, knockAdded, knockExisting };

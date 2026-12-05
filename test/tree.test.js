@@ -58,13 +58,12 @@ test('moveFolder refuses cycles and reorders', () => {
   assert.strictEqual(T.parentOf(s, nkc), other);
 });
 
-test('delete host removes it from every list and imports skip it', () => {
+test('delete host removes it from every list; a later import brings it back', () => {
   const { s, nkc } = sample();
   T.deleteHosts(s, ['a1']);
   assert.ok(!s.hosts.a1);
   assert.ok(!s.folders[nkc].items.some((i) => i.alias === 'a1'));
-  assert.strictEqual(T.addHost(s, { alias: 'a1' }), false);
-  assert.strictEqual(T.addHost(s, { alias: 'a1', force: true }), true);
+  assert.strictEqual(T.addHost(s, { alias: 'a1' }), true);
 });
 test('delete list with hosts removes nested hosts, plain delete keeps them', () => {
   const a = sample();
@@ -80,4 +79,16 @@ test('delete list with hosts removes nested hosts, plain delete keeps them', () 
 test('looseHosts lists hosts that are in no list', () => {
   const { s } = sample();
   assert.deepStrictEqual(T.looseHosts(s), ['c1']);
+});
+
+test('ensurePath, addRef, renameHost, clearAll', () => {
+  const { s } = sample();
+  const id = T.ensurePath(s, ['ai', 'postgres', 'x']);
+  assert.strictEqual(T.ensurePath(s, ['ai', 'postgres', 'x']), id);
+  T.addRef(s, id, 'c1'); T.addRef(s, id, 'c1');
+  assert.strictEqual(s.folders[id].items.length, 1);
+  assert.ok(T.renameHost(s, 'c1', 'c1.vm'));
+  assert.strictEqual(s.folders[id].items[0].alias, 'c1.vm');
+  assert.deepStrictEqual(s.hosts['c1.vm'].aliasNames, ['c1']);
+  assert.ok(T.clearAll(s) >= 4 && !s.root.length);
 });
