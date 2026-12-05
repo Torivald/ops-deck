@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Claude + GitLab: MCP-инструмент `gitlab` через брокер (чтение репозитория, MR, пайплайны, джобы и логи; новая ветка, коммит в неё и MR сразу; коммит в существующую ветку, слияние MR и запуск/остановка пайплайнов только с вашим подтверждением; сообщение коммита всегда подтверждается и редактируется вами). Force-push и удаление веток недостижимы. Проверено сквозным тестом на локальном сервере.
 - «Интеграции…»: Jira, GitLab и GitHub (несколько каждого вида), токен зашифрованно на этом компьютере, проверка подключения, обновление, отзыв, удаление, закрепление сертификата, привязка проектов и хостов. Права Claude и запрет force-push зафиксированы в коде и тестах (docs/INTEGRATIONS.md). Операции с репозиторием и Jira — следующими шагами.
 - «Расход токенов…» (Меню, Ctrl+K): вход, выход и кэш по дням, проектам и моделям за 7/30/90 дней, из локальной истории `~/.claude/projects`. Ничего не отправляется; деньги не считаются.
 - Import from PuTTY (Windows registry) and MobaXterm (MobaXterm.ini) through the same matching pipeline. Written from the documented formats, tested on samples only, not on real data. .ppk keys get a hint to convert them for OpenSSH.

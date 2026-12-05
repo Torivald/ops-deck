@@ -29,7 +29,40 @@ const TOOLS = [
     description: 'Run one shell command on a granted host through the Ops Deck app (it holds the ssh keys; you never see them). Read-only grants allow only diagnostic commands without ; & > < ` $( ). The user may be asked to confirm the command, so it can take a while. Never try to bypass a denial.',
     inputSchema: { type: 'object', properties: { host: { type: 'string', description: 'Host name exactly as listed in the Ops Deck inventory' }, command: { type: 'string', description: 'One command (pipes into grep/head/tail/wc allowed in read-only mode)' } }, required: ['host', 'command'], additionalProperties: false },
   },
+  {
+    name: 'integration_list',
+    description: 'List the Jira/GitLab/GitHub integrations the user connected in Ops Deck (name, kind, address, whether the current folder has a default). No tokens: the app holds them and talks to the servers for you.',
+    inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  },
+  {
+    name: 'gitlab',
+    description: 'Work with GitLab through the Ops Deck app (it holds the token; you never see it). Reading is free: gl_projects{q}, gl_tree{project,path?,ref?}, gl_file{project,path,ref?}, gl_branches{project,search?}, gl_mrs{project,state?}, gl_mr{project,iid}, gl_pipelines{project,ref?,status?}, gl_jobs{project,pipeline}, gl_job_log{project,job,max_chars?}. Writing: gl_create_branch{project,branch,ref}, gl_commit{project,branch,message,actions:[{action:create|update|delete|move,file_path,content?,previous_path?}]}, gl_create_mr{project,source,target?,title,description?} are allowed on NEW branches you created; a commit to an EXISTING branch, gl_merge_mr{project,iid}, gl_pipeline_run{project,ref,variables?}, gl_pipeline_retry/gl_pipeline_cancel{project,pipeline} make the app ask the user each time. The user always sees and may edit the commit message. Force-push, deleting branches/tags, runners, CI variables are impossible. project = path like group/repo.',
+    inputSchema: { type: 'object', properties: { action: { type: 'string' }, integration: { type: 'string', description: 'Integration name from integration_list; optional when there is one GitLab or a default for this folder' }, args: { type: 'object' } }, required: ['action'], additionalProperties: true },
+  },
 ];
+
+async function integrationCall(params) {
+  const id = crypto.randomUUID();
+  const tmp = path.join(REQ, id + '.tmp');
+  fs.writeFileSync(tmp, JSON.stringify({ id, kind: 'integration', provider: 'gitlab', action: params.action, integration: params.integration, args: params.args || {}, cwd: process.cwd(), ts: Date.now() }));
+  fs.renameSync(tmp, path.join(REQ, id + '.json'));
+  const resFile = path.join(RES, id + '.json');
+  const until = Date.now() + WAIT_MS;
+  while (Date.now() < until) {
+    if (fs.existsSync(resFile)) {
+      let r; try { r = JSON.parse(fs.readFileSync(resFile, 'utf8')); } catch (e) { await sleep(100); continue; }
+      try { fs.unlinkSync(resFile); } catch (e) { /* ignore */ }
+      try { fs.unlinkSync(path.join(REQ, id + '.json')); } catch (e) { /* ignore */ }
+      return r.status === 'ok' ? text(r.stdout || '') : text(`${r.status}: ${r.reason || ''}`, true);
+    }
+    await sleep(300);
+  }
+  try { fs.unlinkSync(path.join(REQ, id + '.json')); } catch (e) { /* ignore */ }
+  return text('timeout: the Ops Deck app did not answer (is it open? did the user confirm?)', true);
+}
+function integrationList() {
+  try { return text(fs.readFileSync(path.join(DIR, 'integrations.json'), 'utf8')); } catch (e) { return text('No integrations yet. The user adds them in Ops Deck → Интеграции.'); }
+}
 
 async function hostRun(args) {
   const host = String((args && args.host) || '').trim();
@@ -65,7 +98,7 @@ async function handle(m) {
   if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
   if (method === 'tools/call') {
     const name = params && params.name;
-    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : text('unknown tool', true);
+    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : name === 'integration_list' ? integrationList() : name === 'gitlab' ? await integrationCall(params.arguments || {}) : text('unknown tool', true);
     return send({ jsonrpc: '2.0', id, result: out });
   }
   if (id !== undefined && id !== null) send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'method not found' } });

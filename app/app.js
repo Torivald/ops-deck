@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -1525,6 +1525,7 @@ function grantMatches(pattern) {
   return exact ? {} : { type: 'mask: pass one of matching_hosts to host_run, not the mask itself', matching_hosts: names.slice(0, 60), matching_total: names.length };
 }
 async function publishGrants() {
+  publishIntegrations().catch(() => {});
   const now = Date.now();
   const list = grants().filter((g) => !g.expires || g.expires > now).map((g) => ({ host: g.pattern, ...(grantMatches(g.pattern)),  mode: g.mode === 'rw' ? 'read-write' : 'read-only', confirmEachCommand: !!g.confirmEach, expires: g.expires ? new Date(g.expires).toISOString() : 'until revoked' }));
   try { await desktop.fs.mkdir(BROKER + '/requests', { recursive: true }); await desktop.fs.mkdir(BROKER + '/responses', { recursive: true }); await desktop.fs.writeFile(BROKER + '/hosts.json', JSON.stringify(list, null, 1), 'utf8'); } catch (e) { permHint(e); }
@@ -1565,11 +1566,73 @@ function confirmCommand(req, tags, reason) {
     try { desktop.notification.show({ title: 'Ops Deck', body: 'Claude просит выполнить команду на ' + req.host }); } catch (e) { /* optional */ }
   });
 }
+// ---- Claude → integrations (through the same request files as the host broker) ----
+const claudeBranches = new Set(); // branches Claude created in this app session: "integration|project|branch"
+async function publishIntegrations() {
+  const list = IG.list(state).map((i) => ({ name: i.name, kind: i.kind, url: i.url, revoked: !!i.revoked, defaultFor: Object.values(state.projects || {}).filter((p) => p.integrations && p.integrations[i.kind] === i.id).map((p) => p.name) }));
+  try { await desktop.fs.mkdir(BROKER, { recursive: true }); await desktop.fs.writeFile(BROKER + '/integrations.json', JSON.stringify(list, null, 1), 'utf8'); } catch (e) { permHint(e); }
+}
+function approveIntegration({ title, lines, message, remember }) {
+  return modal((box, close) => {
+    box.appendChild(el('div', '', title)).style.fontWeight = '600';
+    for (const l of lines) { const d = el('div', 'mono', l); d.style.cssText = 'background:#0f1218;border-radius:6px;padding:8px;word-break:break-all;font-size:12px;margin-top:6px'; box.appendChild(d); }
+    let input = null;
+    if (message !== undefined) { box.appendChild(el('div', 'tag', 'Сообщение коммита (можно изменить; ключ задачи не обязателен):')).style.margin = '10px 0 4px'; input = el('input'); input.value = message; input.style.width = '100%'; box.appendChild(input); }
+    let sel = null;
+    if (remember) { const r = el('div'); r.style.cssText = 'margin-top:10px;display:flex;gap:8px;align-items:center'; r.appendChild(el('span', 'tag', 'Запомнить для этого репозитория и ветки:')); sel = el('select'); for (const [v, t] of [['', 'нет, спрашивать каждый раз'], ['hour', 'на час'], ['day', 'на день'], ['week', 'на неделю'], ['forever', 'навсегда']]) sel.appendChild(new Option(t, v)); r.appendChild(sel); box.appendChild(r); }
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px';
+    const no = el('button', 'btn', 'Отклонить'), yes = el('button', 'btn primary', 'Разрешить');
+    no.onclick = () => close(null); yes.onclick = () => close({ message: input ? input.value.trim() : undefined, remember: sel ? sel.value : '' });
+    row.append(no, yes); box.appendChild(row);
+    try { desktop.notification.show({ title: 'Ops Deck', body: 'Claude просит подтверждение: ' + title }); } catch (e) { /* optional */ }
+  }, 620);
+}
+function integrationForRequest(req) {
+  const kind = req.provider || 'gitlab';
+  if (req.integration) { const q = String(req.integration).toLowerCase(); const i = IG.list(state, kind).find((x) => x.id === q || x.name.toLowerCase() === q); return i ? { id: i.id } : { error: 'нет интеграции «' + req.integration + '»; см. integration_list' }; }
+  const key = (c) => S.projectKey(c);
+  const project = Object.values(state.projects || {}).find((p) => req.cwd && key(p.dir) && key(req.cwd).startsWith(key(p.dir)));
+  const r = IG.resolve(state, kind, { project });
+  if (r.id) return { id: r.id };
+  if (r.choose) return { error: 'несколько интеграций, укажите integration: ' + r.choose.map((x) => state.integrations[x].name).join(', ') };
+  return { error: 'нет интеграции ' + kind + ': пользователь добавляет её в Ops Deck → Интеграции' };
+}
+async function handleIntegrationRequest(req) {
+  const deny = (reason) => { journal(`INT-DENY ${req.action}: ${reason}`); return respond(req.id, { status: 'denied', reason }); };
+  if (!GL.ACTIONS[req.action]) return deny('неизвестное действие ' + req.action);
+  const who = integrationForRequest(req); if (who.error) return deny(who.error);
+  const integ = state.integrations[who.id];
+  if (integ.revoked) return deny('токен интеграции отозван');
+  const args = req.args || {};
+  const plan = GL.plan(req.action, args); if (plan.error) return deny(plan.error);
+  const bkey = who.id + '|' + String(args.project || '').toLowerCase() + '|' + args.branch;
+  let cls = plan.policy;
+  if (req.action === 'gl_commit' && !claudeBranches.has(bkey)) cls = 'push_existing';
+  const verdict = IG.policy(cls, { integration: who.id, repo: args.project, branch: args.branch, grants: state.ui.pushGrants });
+  if (verdict.verdict === 'deny') return deny(verdict.reason || 'запрещено');
+  let message = args.message;
+  const needAsk = verdict.verdict === 'ask';
+  if (needAsk || plan.commit) {
+    const lines = [integ.name + ' · ' + plan.summary, ...(needAsk ? ['Действие требует вашего подтверждения (' + cls + ').'] : [])];
+    const ans = await approveIntegration({ title: needAsk ? 'Claude просит: ' + plan.summary : 'Коммит от Claude: подтвердите сообщение', lines, message: plan.commit ? (message || '') : undefined, remember: cls === 'push_existing' });
+    if (!ans) { journal(`INT-USER-REFUSED ${req.action} ${plan.summary}`); return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' }); }
+    if (plan.commit) { if (!ans.message) return deny('сообщение коммита не задано'); message = ans.message; }
+    if (ans.remember && cls === 'push_existing') { (state.ui.pushGrants = state.ui.pushGrants || []).push(IG.grantFor(who.id, args.project, args.branch, ans.remember)); save(); }
+  }
+  const final = GL.plan(req.action, { ...args, message });
+  journal(`INT-RUN ${integ.name} ${final.summary}`);
+  const r = await integrationRequest(who.id, final.request.method, final.request.path, { body: final.request.body, headers: final.request.raw ? { Accept: '*/*' } : undefined });
+  if (!r.ok) return respond(req.id, { status: 'error', reason: (r.certProblem ? 'сертификат сервера не прошёл проверку: откройте Интеграции → Проверить и подтвердите сертификат. ' : '') + (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || '') });
+  if (req.action === 'gl_create_branch') claudeBranches.add(who.id + '|' + String(args.project).toLowerCase() + '|' + args.branch);
+  const shaped = GL.shape(req.action, final.request.raw ? r.text : r.json, args);
+  return respond(req.id, { status: 'ok', stdout: typeof shaped === 'string' ? shaped : JSON.stringify(shaped, null, 1) });
+}
 async function handleRequest(file) {
   const path = BROKER + '/requests/' + file;
   let req; try { req = JSON.parse(await desktop.fs.readFile(path, 'utf8')); } catch (e) { return; }
   await desktop.fs.rm(path, { force: true }).catch(() => {});
   if (!req.id || !/^[\w-]+$/.test(req.id)) return;
+  if (req.kind === 'integration') return handleIntegrationRequest(req);
   if (String(req.host).startsWith('-')) return respond(req.id, { status: 'denied', reason: 'недопустимое имя хоста' });
   const known = resolveHostLoose(req.host);
   const grantOnly = !known && BRK.findGrant(grants(), req.host, Date.now());

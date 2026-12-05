@@ -12,3 +12,6 @@ Flow: `claude` → MCP tool `host_run` (`~/.ops-deck/broker/mcp.js`) → request
 
 ## Limits (be honest about them)
 The broker is a guard rail for the assistant, not a sandbox against a hostile local process. Grants are stored in `~/.ops-deck/state.json`, so anything that can write that file as you can change them. To keep Claude itself out of it, add deny rules to your Claude Code settings, for example `Read(~/.ops-deck/**)` and `Edit(~/.ops-deck/**)`, and do not give Claude other ways to reach your ssh keys.
+
+## Integrations for Claude (GitLab)
+The same request files carry `kind: "integration"` requests from the MCP tool `gitlab` (and `integration_list`, which reads `~/.ops-deck/broker/integrations.json`: names, kinds, addresses, no tokens). The app picks the integration (named in the request, a project default, or the only one), checks `src/core/integrations.js` policy, asks the user when required, and calls the server with the user's token. Only a fixed whitelist of actions exists (`src/core/gitlab.js`); there is no raw API passthrough, so force-push, deleting refs, runners and CI variables cannot be reached. Rules: docs/INTEGRATIONS.md.
