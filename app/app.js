@@ -453,6 +453,56 @@ function closeTab(tab) {
   if (activeTab === tab) activeTab = null;
   pickVisible(); if (state.ui.mode === 'claude') renderSessions();
 }
+/* ---------- Saved commands and broadcast ---------- */
+function snippets() { state.snippets = state.snippets || []; return state.snippets; }
+function sendToTab(t, text, enter) {
+  if (!t || !t.alive || !t.pty) return false;
+  t.pty.write(text.replace(/\r?\n/g, '\r') + (enter ? '\r' : '')).catch(() => {}); return true;
+}
+async function runSnippet(s) {
+  if (!activeTab || !activeTab.alive) return note('Нет открытой вкладки терминала.');
+  if (s.enter && !(await confirmBox('Выполнить в «' + activeTab.title + '»?', s.text.split(/\r?\n/), 'Выполнить'))) return;
+  sendToTab(activeTab, s.text, s.enter);
+}
+// One text to all open SSH tabs: always confirmed, with the tab list and the exact text.
+async function broadcastDialog(preset) {
+  const sshTabs = tabs.filter((t) => t.alive && t.pty && t.kind === 'ssh' && !t.docked);
+  if (!sshTabs.length) return note('Нет открытых SSH-вкладок.');
+  const text = await dialog({ title: 'Отправить во все SSH-вкладки (' + sshTabs.length + ')', text: 'Текст уйдёт во все открытые SSH-вкладки: ' + sshTabs.map((t) => t.title.replace(/^ssh · /, '')).join(', ') + '.', value: preset || '', ok: 'Дальше' });
+  if (!text) return;
+  const enter = await confirmBox('Нажать Enter после текста?', ['Без Enter команда только напечатается, и её можно проверить в каждой вкладке.', '', text], 'Да, выполнить');
+  if (!(await confirmBox('Отправить в ' + sshTabs.length + ' вкладок?', [...sshTabs.map((t) => '• ' + t.title), '', text, '', enter ? 'С нажатием Enter.' : 'Без Enter.'], 'Отправить'))) return;
+  for (const t of sshTabs) sendToTab(t, text, enter);
+  note('Отправлено в ' + sshTabs.length + ' вкладок.');
+}
+async function snippetsDialog() {
+  return modal((box, close) => {
+    const draw = () => {
+      box.textContent = '';
+      box.appendChild(el('div', '', 'Сохранённые команды')).style.fontWeight = '600';
+      const hint = el('div', '', 'Команда вставляется в активный терминал. Если включён Enter, перед выполнением будет подтверждение.'); hint.style.cssText = 'font-size:12px;color:var(--muted)'; box.appendChild(hint);
+      if (!snippets().length) box.appendChild(el('div', '', 'Пока пусто.')).style.color = 'var(--muted)';
+      for (const s of snippets()) {
+        const r = el('div', 'row'); r.append(el('span', 'name', s.name), el('span', 'n mono', s.text.split(/\r?\n/)[0].slice(0, 60)), el('span', 'tag', s.enter ? 'с Enter' : 'без Enter'));
+        const e = el('button', 'btn', 'Изменить'); e.onclick = async () => { await editSnippet(s); draw(); };
+        const d = el('button', 'btn', 'Удалить'); d.onclick = () => { state.snippets = snippets().filter((x) => x !== s); save(); draw(); };
+        r.append(e, d); box.appendChild(r);
+      }
+      const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between';
+      const add = el('button', 'btn primary', '+ Команда'); add.onclick = async () => { await editSnippet(null); draw(); };
+      const x = el('button', 'btn', 'Закрыть'); x.onclick = () => close(null); row.append(add, x); box.appendChild(row);
+    };
+    draw();
+  }, 640);
+}
+async function editSnippet(s) {
+  const name = await dialog({ title: s ? 'Название команды' : 'Новая команда: название', text: '', value: s ? s.name : '', ok: 'Дальше' }); if (!name) return;
+  const text = await dialog({ title: 'Текст команды', text: 'Можно несколько строк.', value: s ? s.text : '', ok: 'Дальше' }); if (!text) return;
+  const enter = await confirmBox('Выполнять сразу?', ['«Да» — после вставки нажимается Enter (с подтверждением перед запуском).', '«Нет» — команда только вставится в строку.'], 'Да, с Enter');
+  if (s) Object.assign(s, { name, text, enter }); else snippets().push({ id: Math.random().toString(36).slice(2), name, text, enter });
+  save();
+}
+
 /* ---------- Claude docked next to a host terminal ---------- */
 function hostOfTab(t) { const m = t && t.kind === 'ssh' ? /^ssh · (.+)$/.exec(t.title) : null; return m ? m[1] : null; }
 function syncDock() {
@@ -2585,6 +2635,12 @@ async function main() {
     { label: 'Очередь передачи…', click: handoffQueueDialog },
     { label: 'Расход токенов…', click: usageDialog },
   ]).catch(() => {});
+  $('b-cmd-menu').onclick = () => desktop.Menu.popup([
+    ...snippets().map((s) => ({ label: s.name + (s.enter ? '  ⏎' : ''), click: () => runSnippet(s) })),
+    ...(snippets().length ? [{ type: 'separator' }] : []),
+    { label: 'Отправить во все SSH-вкладки…', click: () => broadcastDialog() },
+    { label: 'Сохранённые команды…', click: snippetsDialog },
+  ]).catch(() => {});
   $('b-int-menu').onclick = () => desktop.Menu.popup([
     { label: 'Подключения (Jira, GitLab, GitHub)…', click: integrationsDialog },
     { type: 'separator' },
@@ -2615,4 +2671,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
