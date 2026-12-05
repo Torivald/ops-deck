@@ -53,6 +53,7 @@ for (const op of ['readFile', 'writeFile', 'appendFile', 'readdir', 'stat', 'lst
   fsProxy[op] = (p, ...rest) => call('fsCall', op, [p, ...rest]);
 
 const desktop = {
+  shell: true, // the standalone Electron shell: web tabs are possible here
   install: { state: async () => 'installed', open: async () => ({ ok: true }), request: async () => ({ ok: true }) },
   fs: fsProxy,
   os: {

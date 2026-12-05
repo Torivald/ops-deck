@@ -80,13 +80,24 @@ function createWindow() {
     minWidth: 900, minHeight: 560,
     show: false, autoHideMenuBar: false,
     icon: path.join(__dirname, 'build', 'icon.png'),
-    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, spellcheck: false },
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, spellcheck: false, webviewTag: true },
     ...(saved && saved.x !== undefined ? { x: saved.x, y: saved.y } : {}),
   };
   win = new BrowserWindow(opts);
   win.once('ready-to-show', () => win.show());
   win.on('close', () => { try { const b = win.getBounds(); require('fs').writeFileSync(boundsFile(), JSON.stringify({ x: b.x, y: b.y, width: b.width, height: b.height })); } catch (e) { /* ignore */ } });
   win.on('closed', () => { win = null; for (const p of ptys.values()) { try { p.kill(); } catch (e) { /* already gone */ } } ptys.clear(); });
+
+  // Web tabs (Jira, GitLab, GitHub): a <webview> with its own persistent partition, no Node, no preload, only http(s).
+  win.webContents.on('will-attach-webview', (e, webPrefs, params) => {
+    delete webPrefs.preload; delete webPrefs.preloadURL;
+    webPrefs.nodeIntegration = false; webPrefs.nodeIntegrationInSubFrames = false; webPrefs.contextIsolation = true; webPrefs.sandbox = true; webPrefs.webSecurity = true; webPrefs.allowRunningInsecureContent = false;
+    if (!/^https?:\/\//i.test(String(params.src || '')) || !/^persist:web-[\w.-]+$/.test(String(params.partition || ''))) e.preventDefault();
+  });
+  app.on('web-contents-created', (ev, wc) => {
+    if (wc.getType() !== 'webview') return;
+    wc.setWindowOpenHandler(({ url }) => { if (/^https?:\/\//i.test(url)) require('electron').shell.openExternal(url); return { action: 'deny' }; });
+  });
 
   // The shell only shows our own local page: no navigation elsewhere, no child windows.
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));

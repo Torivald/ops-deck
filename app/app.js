@@ -466,6 +466,29 @@ function closeTab(tab) {
   if (activeTab === tab) activeTab = null;
   pickVisible(); if (state.ui.mode === 'claude') renderSessions();
 }
+/* ---------- Web tabs (standalone shell only; elsewhere the link opens in the system browser) ---------- */
+function openWebTab(url, title, key) {
+  if (!/^https?:\/\//i.test(String(url || ''))) return note('Не открываю: адрес должен начинаться с http:// или https://');
+  if (!desktop.shell) return openUrl(url);
+  const have = tabs.find((t) => t.kind === 'web' && t.url === url); if (have) return activate(have);
+  const host = el('div', 'term'); $('terms').appendChild(host);
+  const wrap = el('div'); wrap.style.cssText = 'position:absolute;inset:0;display:flex;flex-direction:column;background:#0b0d11'; host.appendChild(wrap);
+  const bar = el('div'); bar.style.cssText = 'display:flex;gap:6px;align-items:center;padding:4px 0'; wrap.appendChild(bar);
+  const wv = document.createElement('webview'); wv.setAttribute('partition', 'persist:web-' + String(key || 'default').replace(/[^\w.-]/g, '_')); wv.setAttribute('src', url); wv.style.cssText = 'flex:1;min-height:0;background:#fff;border-radius:6px'; wrap.appendChild(wv);
+  const addr = el('input'); addr.value = url; addr.readOnly = true; addr.style.cssText = fieldCss + ';flex:1;font-size:12px';
+  const mk = (t, tip, f) => { const b = el('button', 'btn', t); b.title = tip; b.style.padding = '2px 9px'; b.onclick = f; bar.appendChild(b); };
+  mk('←', 'Назад', () => { try { wv.canGoBack() && wv.goBack(); } catch (e) { /* not ready */ } });
+  mk('→', 'Вперёд', () => { try { wv.canGoForward() && wv.goForward(); } catch (e) { /* not ready */ } });
+  mk('⟳', 'Обновить', () => { try { wv.reload(); } catch (e) { /* not ready */ } });
+  bar.appendChild(addr);
+  mk('В браузере', 'Открыть эту страницу в системном браузере', () => openUrl(addr.value));
+  wv.addEventListener('did-navigate', (e) => { addr.value = e.url; }); wv.addEventListener('did-navigate-in-page', (e) => { if (e.isMainFrame) addr.value = e.url; });
+  const stub = { dispose() { }, focus() { try { wv.focus(); } catch (e) { /* not ready */ } }, paste() { }, hasSelection: () => false, getSelection: () => '', write() { }, clear() { } };
+  const tab = { id: Math.random().toString(36).slice(2), title: title || 'web', kind: 'web', host, term: stub, fit: { fit() { } }, pty: null, alive: true, got: true, url };
+  tabs.push(tab); activate(tab);
+}
+const webKey = (i) => i.id;
+
 /* ---------- Session log (opt-in, local only) ---------- */
 // What the terminal showed, without colours, appended every few seconds to ~/.ops-deck/logs/<host>-<date>.log
 function logSession(tab, d) {
@@ -2196,6 +2219,7 @@ async function integrationsDialog() {
         r.append(nm, el('span', 'tag', IG.KINDS[i.kind].title), el('span', 'n mono', i.url.replace(/^https?:\/\//, '')), el('span', 'tag', i.revoked ? 'отозван' : has ? 'токен есть' : IG.KINDS[i.kind].tokenRequired ? 'нет токена' : 'без токена'));
         if (i.certFp) { const c = el('span', 'tag', 'сертификат закреплён'); c.title = 'SHA-256 ' + i.certFp; r.appendChild(c); }
         const btn = (t, f) => { const b = el('button', 'btn', t); b.onclick = f; r.appendChild(b); return b; };
+        btn('Открыть', () => { if (desktop.shell) close(); openWebTab(i.url, i.name, i.id); });
         btn('Проверить', async () => { await testIntegration(i.id); draw(); });
         btn(has ? 'Обновить токен' : 'Ввести токен', async () => { if (await setIntegrationToken(i.id)) { IG.updateIntegration(state, i.id, { revoked: null }); save(); } draw(); });
         if (has) btn('Отозвать', async () => {
@@ -2317,7 +2341,7 @@ async function gitlabDialog(startId) {
       }
       body.append(row(btn('Запустить пайплайн…', runPipeline), btn('Обновить', draw)));
       const r = await glUser(id, 'gl_pipelines', { project }); if (!r.ok) return body.appendChild(msg('Не удалось: ' + r.error, true));
-      for (const p of r.data) { const rr = row(el('span', 'name', '#' + p.id), stTag(p.status), el('span', 'n mono', p.ref), el('span', 'n', (p.created || '').slice(0, 16).replace('T', ' '))); rr.style.cursor = 'pointer'; rr.onclick = () => { pipeline = p; draw(); }; const ob = btn('Открыть', (e) => { e.stopPropagation(); openUrl(p.url); }); rr.appendChild(ob); body.appendChild(rr); }
+      for (const p of r.data) { const rr = row(el('span', 'name', '#' + p.id), stTag(p.status), el('span', 'n mono', p.ref), el('span', 'n', (p.created || '').slice(0, 16).replace('T', ' '))); rr.style.cursor = 'pointer'; rr.onclick = () => { pipeline = p; draw(); }; const ob = btn('Открыть', (e) => { e.stopPropagation(); if (desktop.shell) close(); openWebTab(p.url, 'pipeline #' + p.id, id); }); rr.appendChild(ob); body.appendChild(rr); }
     }
     async function runPipeline() {
       const refv = await dialog({ title: 'Ветка или тег', text: 'На чём запускать пайплайн.', value: ref || 'main', ok: 'Дальше' }); if (!refv) return;
@@ -2355,7 +2379,7 @@ async function gitlabDialog(startId) {
     async function drawMrs() {
       const r = await glUser(id, 'gl_mrs', { project, state: 'opened' }); if (!r.ok) return body.appendChild(msg('Не удалось: ' + r.error, true));
       if (!r.data.length) body.appendChild(msg('Открытых merge request нет.'));
-      for (const m of r.data) body.appendChild(row(el('span', 'name', '!' + m.iid + ' ' + m.title), el('span', 'tag', m.source + ' → ' + m.target), el('span', 'tag', m.merge_status || ''), btn('Открыть', () => openUrl(m.url)), btn('Слить…', async () => { if (!(await confirmBox('Слить !' + m.iid + '?', [project, m.title, m.source + ' → ' + m.target], 'Слить'))) return; const rr = await glUser(id, 'gl_merge_mr', { project, iid: m.iid }); note(rr.ok ? 'Слито.' : 'Не удалось: ' + rr.error, 9000); draw(); })));
+      for (const m of r.data) body.appendChild(row(el('span', 'name', '!' + m.iid + ' ' + m.title), el('span', 'tag', m.source + ' → ' + m.target), el('span', 'tag', m.merge_status || ''), btn('Открыть', () => { if (desktop.shell) close(); openWebTab(m.url, '!' + m.iid + ' ' + m.title.slice(0, 24), id); }), btn('Слить…', async () => { if (!(await confirmBox('Слить !' + m.iid + '?', [project, m.title, m.source + ' → ' + m.target], 'Слить'))) return; const rr = await glUser(id, 'gl_merge_mr', { project, iid: m.iid }); note(rr.ok ? 'Слито.' : 'Не удалось: ' + rr.error, 9000); draw(); })));
     }
     draw();
   }, 980);
@@ -2894,4 +2918,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

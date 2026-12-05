@@ -30,7 +30,7 @@
 6. App MVP-2 (dashboards, worklog panel, handoff queue, web tabs).
 7. Cleanup of plugins/skills and connectors.
 8. VS Code stage 2 (extension) and stage 3 (embedded editor). Both must take over the integrations (Jira, GitLab, GitHub: same tokens, bindings and Claude permissions as in the app, see INTEGRATIONS.md), commits and repository work done inside VS Code, so the worklog summary and the GitLab panel see them too.
-9. Done in MVP-2 so far: token usage dashboard, integrations with Claude policy, GitLab panel, worklog summary with Jira publishing and rollback, backlog dynamics, handoff queue. Claude dock now resizable with bottom/right placement. Saved commands and SSH broadcast done. Still open: web tabs, domain masks for hosts outside the user's ssh config.
+9. Done in MVP-2 so far: token usage dashboard, integrations with Claude policy, GitLab panel, worklog summary with Jira publishing and rollback, backlog dynamics, handoff queue. Claude dock now resizable with bottom/right placement. Saved commands and SSH broadcast done. Web tabs done in the shell (webview, per-integration partition). Still open: domain masks for hosts outside the user's ssh config.
 
 ## Decisions (user answers, 2026-12-05)
 - The product is a standalone desktop app, not only an artifact: embedded web tabs (Jira, GitLab, GitHub) are wanted and go into the roadmap (Electron webview, same tokens and bindings).
