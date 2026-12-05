@@ -481,6 +481,22 @@ async function tunnelDialog() {
   await openSsh(alias, null, { spec: '127.0.0.1:' + m[1] + ':' + m[2] + ':' + m[3], local: m[1] });
 }
 
+/* ---------- File copy to / from a host (scp in a terminal tab, so key and password prompts work) ---------- */
+async function copyFileDialog() {
+  const names = Object.keys(state.hosts || {}).sort(); if (!names.length) return note('Нет хостов.');
+  const alias = await pickFrom('С каким хостом обменяться файлом?', names); if (!alias) return;
+  const dir = await pickFrom('Направление', ['На хост (загрузить)', 'С хоста (скачать)']); if (!dir) return;
+  const up = dir.startsWith('На');
+  const local = await dialog({ title: up ? 'Локальный файл или папка' : 'Куда сохранить локально', text: up ? 'Полный путь на этом компьютере.' : 'Полный путь папки или файла на этом компьютере.', value: '', ok: 'Дальше' }); if (!local) return;
+  const remote = await dialog({ title: up ? 'Куда положить на ' + alias : 'Что скачать с ' + alias, text: 'Путь на хосте, например /tmp/ или /var/log/syslog.', value: up ? '/tmp/' : '', ok: 'Дальше' }); if (!remote) return;
+  if (/[\r\n]/.test(local + remote)) return note('В пути нельзя переводы строк.');
+  const recursive = /[\\/]$/.test(local) || (!up && /\/$/.test(remote));
+  const args = ['scp', ...(recursive ? ['-r'] : []), ...(up ? [q(local), q(alias + ':' + remote)] : [q(alias + ':' + remote), q(local)])];
+  if (!(await confirmBox('Скопировать файл?', [up ? local + '  →  ' + alias + ':' + remote : alias + ':' + remote + '  →  ' + local, 'Откроется терминал с командой scp: пароль или ключ спросит он сам.'], 'Копировать'))) return;
+  const line = args.join(' ');
+  const tb = addTab('scp · ' + alias, 'scp', shellCandidates(), undefined, () => line); tb.sshAlias = null;
+}
+
 /* ---------- Saved commands and broadcast ---------- */
 function snippets() { state.snippets = state.snippets || []; return state.snippets; }
 function sendToTab(t, text, enter) {
@@ -681,6 +697,11 @@ function closePalette() { $('modal').classList.remove('on'); if (activeTab) acti
 function palette() {
   const q = $('mi').value.trim().toLowerCase();
   const actions = [
+    ['Действие', 'Настройки', () => settingsDialog()],
+    ['Действие', 'Сохранённые команды', () => snippetsDialog()],
+    ['Действие', 'Отправить текст во все SSH-вкладки', () => broadcastDialog()],
+    ['Действие', 'SSH-туннель (проброс порта)', () => tunnelDialog()],
+    ['Действие', 'Копировать файл на хост / с хоста', () => copyFileDialog()],
     ['Действие', 'Новый claude', () => openClaude('claude', 'claude')],
     ['Действие', 'Новый nauclaude', () => openClaude('nauclaude')],
     ['Действие', 'Провайдеры', () => providersDialog()],
@@ -2670,6 +2691,7 @@ async function main() {
     ...(snippets().length ? [{ type: 'separator' }] : []),
     { label: 'Отправить во все SSH-вкладки…', click: () => broadcastDialog() },
     { label: 'SSH-туннель (проброс порта)…', click: tunnelDialog },
+    { label: 'Копировать файл на хост / с хоста…', click: copyFileDialog },
     { label: 'Сохранённые команды…', click: snippetsDialog },
   ]).catch(() => {});
   $('b-int-menu').onclick = () => desktop.Menu.popup([
