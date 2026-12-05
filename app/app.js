@@ -594,6 +594,7 @@ function palette() {
     ['Действие', 'Разрешения приложения', () => permissionsPanel(false)],
     ['Действие', 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)', () => claudeManager()],
     ['Действие', 'Расход токенов', usageDialog],
+    ['Действие', 'Очередь передачи', handoffQueueDialog],
     ['Действие', 'Интеграции (Jira, GitLab, GitHub)', integrationsDialog],
     ['Действие', 'GitLab: пайплайны, файлы, раннеры', () => gitlabDialog()],
     ['Действие', 'Сводка времени и ворклоги Jira', () => worklogDialog()],
@@ -733,6 +734,7 @@ function renderSessions() {
       { label: live ? 'Перейти к открытой вкладке' : 'Продолжить сессию', click: () => resumeSession(s) },
       { label: state.pinned[s.id] ? 'Открепить' : 'Закрепить', click: () => { state.pinned[s.id] = !state.pinned[s.id]; save(); renderSessions(); } },
       { label: 'Продолжить на другом провайдере…', click: () => continueElsewhere(s) },
+      { label: 'Отложить в очередь передачи…', click: () => queueForLater(s) },
       ...(s.cwd ? [{ label: 'Открыть папку сессии в VS Code', click: () => openFolderInCode(s.cwd) }] : []),
       { label: 'Скопировать ID сессии', click: () => copyText(s.id) },
     ]).catch(() => {}); };
@@ -943,19 +945,66 @@ async function findSessionFile(id) {
   for (const d of dirs) { const f = CLAUDE_DIR + '/' + d.name + '/' + id + '.jsonl'; if (await desktop.fs.exists(f).catch(() => false)) return f; }
   return null;
 }
-// New tab on another provider that starts from a brief of the old session.
-async function continueElsewhere(s) {
-  const to = await pickProvider('Продолжить «' + s.title + '» на провайдере:', null); if (!to) return;
+// Handoff: a brief of a session is written to ~/.ops-deck/handoff and tracked in a queue (pending → started → done).
+async function makeBrief(s, to) {
   const f = await findSessionFile(s.id);
-  if (!f) return note('Файл сессии не найден.');
+  if (!f) { note('Файл сессии не найден.'); return null; }
   const text = await desktop.fs.readFile(f, 'utf8').catch(() => '');
   const brief = PV.handoffBrief(text, { title: s.title });
   await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true });
   const bp = await opsPath('handoff/' + s.id.slice(0, 8) + '-' + to + '.md');
   await desktop.fs.writeFile(bp, brief, 'utf8');
-  const p = Object.values(state.projects || {}).find((x) => x.dir === s.cwd) || { dir: s.cwd, extraDirs: [], name: s.cwd.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'сессия' };
-  await launchProject({ ...p, provider: to }, null, false, 'Прочитай файл ' + bp + ' — это выжимка предыдущей сессии. Продолжи работу с того места, где она остановилась.');
-  note('Новая вкладка на «' + provName(to) + '». Выжимка: ' + bp, 10000);
+  return { bp, brief };
+}
+const handoffProject = (cwd) => Object.values(state.projects || {}).find((x) => x.dir === cwd) || { dir: cwd, extraDirs: [], name: String(cwd || '').replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'сессия' };
+function queueAdd(s, to, bp, status) {
+  state.ui.handoffQueue = state.ui.handoffQueue || [];
+  const e = { id: s.id.slice(0, 8) + '-' + to + '-' + Date.now().toString(36), session: s.id, title: s.title, cwd: s.cwd, to, brief: bp, created: Date.now(), status };
+  state.ui.handoffQueue.push(e); save(); return e;
+}
+async function startHandoff(e) {
+  const p = handoffProject(e.cwd);
+  await launchProject({ ...p, provider: e.to }, null, false, 'Прочитай файл ' + e.brief + ' — это выжимка предыдущей сессии. Продолжи работу с того места, где она остановилась; если что-то неясно, спроси.');
+  e.status = 'started'; e.started = Date.now(); save();
+}
+// New tab on another provider that starts from a brief of the old session.
+async function continueElsewhere(s) {
+  const to = await pickProvider('Продолжить «' + s.title + '» на провайдере:', null); if (!to) return;
+  const r = await makeBrief(s, to); if (!r) return;
+  const e = queueAdd(s, to, r.bp, 'pending');
+  await startHandoff(e);
+  note('Новая вкладка на «' + provName(to) + '». Выжимка: ' + r.bp, 10000);
+}
+// Put a session in the queue without starting it (to continue later, on another provider or after a limit resets).
+async function queueForLater(s) {
+  const to = await pickProvider('Отложить «' + s.title + '». Продолжить на провайдере:', null); if (!to) return;
+  const r = await makeBrief(s, to); if (!r) return;
+  queueAdd(s, to, r.bp, 'pending'); note('В очереди передачи. Открыть: Меню → Очередь передачи.', 8000);
+}
+async function handoffQueueDialog() {
+  return modal((box, close) => {
+    const draw = async () => {
+      box.textContent = ''; box.appendChild(el('div', '', 'Очередь передачи')).style.fontWeight = '600';
+      const t = el('div', 'tag', 'Сессии, которые вы отложили или передали на другой провайдер. У каждой есть выжимка в ~/.ops-deck/handoff.'); t.style.cssText = 'margin:4px 0 8px;line-height:1.5'; box.appendChild(t);
+      const q = (state.ui.handoffQueue || []).slice().reverse();
+      if (!q.length) box.appendChild(el('div', 'tag', 'Очередь пуста. «Отложить» и «Продолжить на другом провайдере» есть в меню сессии.'));
+      const label = { pending: 'ждёт', started: 'начато', done: 'готово' };
+      for (const e of q) {
+        const r = el('div', 'row'); r.style.gap = '6px';
+        const st = el('span', 'tag', label[e.status] || e.status); if (e.status === 'pending') st.style.color = '#ffd166'; if (e.status === 'done') st.style.color = '#3ecfb0';
+        const nm = el('span', 'name', e.title || e.session.slice(0, 8)); nm.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; nm.title = e.title || '';
+        r.append(st, nm, el('span', 'tag', provName(e.to)), el('span', 'n', new Date(e.created).toLocaleString([], { dateStyle: 'short', timeStyle: 'short' })));
+        const b = (txt, f) => { const x = el('button', 'btn', txt); x.onclick = f; r.appendChild(x); };
+        if (e.status !== 'done') b(e.status === 'pending' ? 'Продолжить' : 'Ещё раз', async () => { await startHandoff(e); draw(); });
+        b('Выжимка', async () => { const tx = await readText(e.brief); await confirmBox('Выжимка: ' + (e.title || ''), [(tx || 'файл не найден').slice(0, 6000)], 'Закрыть'); });
+        if (e.status !== 'done') b('Готово', () => { e.status = 'done'; save(); draw(); });
+        b('Убрать', async () => { state.ui.handoffQueue = state.ui.handoffQueue.filter((x) => x !== e); save(); draw(); });
+        box.appendChild(r);
+      }
+      const cl = el('button', 'btn', 'Закрыть'); cl.style.marginTop = '8px'; cl.onclick = () => close(); box.appendChild(cl);
+    };
+    draw();
+  }, 860);
 }
 
 /* ---------- Claude manager: MCP / skills / plugins / CLAUDE.md ---------- */
@@ -2426,6 +2475,7 @@ async function main() {
     { label: 'Провайдеры…', click: providersDialog },
     { label: 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)…', click: () => claudeManager() },
     { label: 'Расход токенов…', click: usageDialog },
+    { label: 'Очередь передачи…', click: handoffQueueDialog },
     { label: 'Интеграции (Jira, GitLab, GitHub)…', click: integrationsDialog },
     { label: 'GitLab: пайплайны, файлы, раннеры…', click: () => gitlabDialog() },
     { label: 'Сводка времени и ворклоги Jira…', click: () => worklogDialog() },
@@ -2457,4 +2507,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
