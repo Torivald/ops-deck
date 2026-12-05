@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Import from PuTTY (Windows registry) and MobaXterm (MobaXterm.ini) through the same matching pipeline. Written from the documented formats, tested on samples only, not on real data. .ppk keys get a hint to convert them for OpenSSH.
+- SecureCRT: the session key file is read; the key is written to the ssh config as IdentityFile.
+- Host passwords: when ssh asks for a password, Ops Deck offers to enter it and keep it encrypted on this PC (DPAPI on Windows, mode-600 file on Linux). It is typed only into the ssh prompt and is never shown to Claude. Host menu: «Забыть сохранённый пароль»; «Сбросить…» can delete all of them.
 - Hosts: one import pipeline for ansible, ~/.ssh/config and SecureCRT (src/core/importer.js). Same IP / name / FQDN merge automatically; «похоже, но не уверен» pairs go to «Проверить совпадения»; field conflicts are resolved by source priority (ssh-config > SecureCRT > ansible) and listed. The inventory name becomes the host name, others are kept as aliases.
 - Inventory: `dns_ip` is read as the IP, `ansible_ssh_host` as the DNS name (name first, IP when there is no name, and automatically when the name does not resolve); group_vars/host_vars are read from up to four levels above the inventory (e.g. cmss/group_vars/all.yml); tree = inventory > ansible group > sub-group, a host in several groups appears in each; keepalived groups are tagged VIP.
 - SecureCRT: sessions that share one address (bastion, port forwarding) are no longer merged by address; unpaired sessions go to «SecureCRT (без пары)» and move under their inventory host when it is imported.

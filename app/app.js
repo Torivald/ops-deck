@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -63,14 +63,14 @@ function save() {
 }
 
 /* ---------- small dialogs (no alert/confirm/prompt in artifacts) ---------- */
-function dialog({ title, text, value, ok = 'OK', danger = false }) {
+function dialog({ title, text, value, ok = 'OK', danger = false, secret = false }) {
   return new Promise((resolve) => {
     const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:140px;z-index:80';
     const box = el('div'); box.style.cssText = 'width:440px;max-width:92%;height:fit-content;background:#161a21;border:1px solid #2f3645;border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.5);padding:18px;display:flex;flex-direction:column;gap:10px';
     box.appendChild(el('div', '', title)).style.fontWeight = '600';
     if (text) box.appendChild(el('div', '', text)).style.color = 'var(--muted)';
     let input = null;
-    if (value !== undefined) { input = el('input'); input.value = value; input.setAttribute('aria-label', title); box.appendChild(input); }
+    if (value !== undefined) { input = el('input'); input.value = value; if (secret) { input.type = 'password'; input.autocomplete = 'off'; } input.setAttribute('aria-label', title); box.appendChild(input); }
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
     const no = el('button', 'btn', 'Отмена'); const yes = el('button', 'btn primary', ok);
     if (danger) { yes.style.background = '#ff8a80'; yes.style.borderColor = '#ff8a80'; }
@@ -210,7 +210,7 @@ function hostMenu(r) {
     { label: h.fav ? 'Убрать из избранного' : 'В избранное', click: () => { h.fav = !h.fav; save(); render(); } },
     { type: 'separator' }, tagItem('prod'), tagItem('dev'), tagItem('личное'),
   ];
-  items.push({ type: 'separator' }, { label: 'Удалить хост…', click: async () => { if (await dialog({ title: 'Удалить «' + r.alias + '»?', text: 'Хост исчезнет из всех списков Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; повторный импорт вернёт его.', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [r.alias]); save(); render(); } } });
+  items.push({ type: 'separator' }, { label: 'Забыть сохранённый пароль', click: async () => { await deleteToken(hostSecretId(r.alias)); note('Пароль для «' + r.alias + '» удалён.'); } }, { label: 'Удалить хост…', click: async () => { if (await dialog({ title: 'Удалить «' + r.alias + '»?', text: 'Хост исчезнет из всех списков Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; повторный импорт вернёт его.', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [r.alias]); save(); render(); } } });
   if (r.folderId) items.push({ label: 'Убрать из этого списка', click: () => { T.removeHostRef(state, r.alias, r.folderId); save(); render(); } });
   desktop.Menu.popup(items).catch(() => {});
 }
@@ -406,6 +406,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
         tab.buf = ((tab.buf || '') + d).slice(-800);
         if (/Could not resolve hostname|Name or service not known|Temporary failure in name resolution/i.test(tab.buf)) { tab.resolveAsked = true; setTimeout(() => resolveFix(tab), 700); }
       }
+      if (tab.sshAlias && !tab.pwAsked && /(?:^|\n|\r)[^\n\r]*[Pp]assword(?: for [^:]+)?:\s*$/.test(d)) { tab.pwAsked = true; setTimeout(() => answerPasswordPrompt(tab), 150); }
     });
     p.onExit((e) => {
       tab.alive = false;
@@ -542,6 +543,7 @@ async function openSsh(alias, force) {
     if (v === null) return;
     if (v.trim()) { addr = v.trim(); if (known) { h.hostName = addr; save(); } }
   }
+  if (/\.ppk$/i.test(h.keyFile || '')) note('Ключ «' + h.keyFile + '» в формате PuTTY (.ppk): OpenSSH его не читает. Конвертируйте в PuTTYgen: Conversions → Export OpenSSH key.', 12000);
   let line;
   if (info.covered) {
     const a = ['ssh']; if (user && !info.user) a.push('-l', user); if (addr && (!info.hostName || (force && force.addr)) && addr !== alias) a.push('-o', 'HostName=' + addr); if (h.keyFile && !(info.keyFile)) a.push('-i', h.keyFile); a.push(alias); line = a.map(q).join(' ');
@@ -600,6 +602,8 @@ function palette() {
     ['Действие', 'Импорт из ~/.ssh/config', importSsh],
     ['Действие', 'SSH-правила (маски, knock)', sshRules],
     ['Действие', 'Импорт из SecureCRT', importSecureCrt],
+    ['Действие', 'Импорт из PuTTY', importPutty],
+    ['Действие', 'Импорт из MobaXterm', importMobaXterm],
     ['Действие', 'Доступ Claude к хостам', () => grantDialog('')],
   ].filter((a) => !q || a[1].toLowerCase().includes(q));
   const hosts = Object.values(state.hosts).filter((h) => !q || (h.alias + ' ' + (h.hostName || '') + ' ' + h.tags.join(' ')).toLowerCase().includes(q)).slice(0, 30)
@@ -792,6 +796,28 @@ async function saveToken(id, token) {
   }
 }
 async function deleteToken(id) { await desktop.fs.rm(await secretFile(id)).catch(() => {}); }
+async function readToken(id) {
+  const f = await secretFile(id);
+  if (!(await desktop.fs.exists(f).catch(() => false))) return null;
+  if (!isWin) return (await desktop.fs.readFile(f, 'utf8').catch(() => '')).trim() || null;
+  const ps = "$s=Get-Content -LiteralPath '" + f.replace(/'/g, "''") + "' | ConvertTo-SecureString; $b=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); [Runtime.InteropServices.Marshal]::PtrToStringAuto($b)";
+  const r = await runCmd('powershell', ['-NoProfile', '-Command', ps]);
+  return (r.out || '').replace(/\r?\n$/, '') || null;
+}
+// Host passwords: stored encrypted on this PC only (never in state.json, never visible to Claude). Used only to answer an ssh «password:» prompt.
+const hostSecretId = (alias) => 'host-' + Array.from(new TextEncoder().encode(String(alias).toLowerCase())).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 80);
+async function answerPasswordPrompt(tab) {
+  const alias = tab.sshAlias; const h = state.hosts[alias] || {};
+  let pw = await readToken(hostSecretId(alias)).catch(() => null);
+  if (!pw) {
+    const who = (h.user ? h.user + '@' : '') + (h.hostName || alias);
+    pw = await dialog({ title: 'Пароль для ' + who, text: 'Ввести в ssh и запомнить на этом компьютере в зашифрованном виде. Отмена — введёте в терминале сами. Лучше ключи; пароль нужен хостам без ключа.', value: '', ok: 'Ввести и запомнить', secret: true });
+    if (!pw) { tab.term.focus(); return; }
+    await saveToken(hostSecretId(alias), pw).catch((e) => note('Пароль не сохранён: ' + e.message, 9000));
+  }
+  if (tab.alive && tab.pty) tab.pty.write(pw + '\r').catch(() => {});
+  tab.term.focus();
+}
 async function writeScripts(p) {
   await desktop.fs.mkdir('~/.ops-deck/run', { recursive: true });
   const secretPath = await secretFile(p.id);
@@ -1439,6 +1465,30 @@ async function sshRules() {
 }
 
 /* ---------- SecureCRT import ---------- */
+async function importPutty() {
+  if (!isWin) return note('PuTTY хранит сессии в реестре Windows. На Linux берутся ~/.putty/sessions — пока не поддержано.', 9000);
+  const r = await runCmd('reg', ['query', 'HKCU\\Software\\SimonTatham\\PuTTY\\Sessions', '/s']);
+  const list = OC.parsePuttyRegQuery(r.out || '');
+  if (!list.length) return note('PuTTY: сессий SSH в реестре не нашёл.' + (r.err ? ' ' + firstLine(r.err) : ''), 9000);
+  const recs = M.markShared(list.map((x) => ({ alias: x.alias, names: [x.name], hostName: x.hostName, port: x.port, user: x.user, keyFile: x.keyFile, origin: 'putty', folder: 'PuTTY' })));
+  const res = M.importRecords(T, state, recs); save(); render();
+  const ppk = list.filter((x) => /\.ppk$/i.test(x.keyFile || '')).length;
+  note('PuTTY: сессий ' + list.length + '; новых ' + res.added + ', объединено ' + res.merged + (ppk ? '. У ' + ppk + ' ключ .ppk: OpenSSH его не читает, конвертируйте в PuTTYgen (Conversions → Export OpenSSH key).' : '') + ' (не проверено на реальных данных).', 15000);
+}
+async function importMobaXterm() {
+  const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
+  const guess = state.ui.mobaPath || (isWin ? home + '\\AppData\\Roaming\\MobaXterm\\MobaXterm.ini' : home + '/.config/MobaXterm/MobaXterm.ini');
+  const path = await dialog({ title: 'Файл MobaXterm.ini', text: 'Закладки SSH читаются из секций [Bookmarks…]. Пароли не читаются.', value: guess, ok: 'Импортировать' });
+  if (!path) return;
+  const text = await desktop.fs.readFile(path, 'utf8').catch(() => null);
+  if (text === null) return note('Не удалось прочитать ' + path, 9000);
+  state.ui.mobaPath = path;
+  const list = OC.parseMobaXtermIni(text);
+  if (!list.length) return note('MobaXterm: SSH-закладок не нашёл.', 9000);
+  const recs = M.markShared(list.map((x) => ({ alias: x.alias, names: [x.name], hostName: x.hostName, port: x.port, user: x.user, keyFile: x.keyFile, origin: 'mobaxterm', paths: [['MobaXterm', ...(x.folder ? x.folder.split('/').filter(Boolean) : [])]] })));
+  const res = M.importRecords(T, state, recs); save(); render();
+  note('MobaXterm: закладок ' + list.length + '; новых ' + res.added + ', объединено ' + res.merged + ' (не проверено на реальных данных).', 15000);
+}
 async function importSecureCrt() {
   const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
   const guess = isWin ? home + '\\AppData\\Roaming\\VanDyke\\Config\\Sessions' : home + '/.vandyke/SecureCRT/Config/Sessions';
@@ -1821,6 +1871,8 @@ async function main() {
     { label: 'Импорт из ~/.ssh/config', click: importSsh },
     { label: 'Обновить из ansible inventory…', click: updateFromAnsible },
     { label: 'Импорт SecureCRT…', click: importSecureCrt },
+    { label: 'Импорт PuTTY (реестр)…', click: importPutty },
+    { label: 'Импорт MobaXterm…', click: importMobaXterm },
     { label: 'Проверить совпадения…', click: reviewDialog },
     { label: 'Дополнить ssh-конфиг (маски и блоки для хостов вне вашего конфига)…', click: () => writeManagedConfig(Object.entries(state.hosts).map(([alias, h]) => ({ alias, hostName: h.hostName, user: h.user, port: h.port, proxyJump: h.proxyJump, keyFile: h.keyFile }))) },
     { type: 'separator' },
