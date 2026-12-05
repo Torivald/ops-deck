@@ -1,6 +1,9 @@
 # Changelog
 
 ## Unreleased
+- Hosts can be deleted (menu «Удалить хост…»); lists: delete the folder only, or the folder together with its hosts; deleted hosts are not brought back by re-imports (menu «Хосты» → «Вернуть удалённые хосты»).
+- «Claude рядом» is pinned at the right of the tab bar and stays visible with many tabs; tabs keep a readable width and scroll; thin dark scrollbars everywhere.
+- ssh: missing user / address is taken from ssh-config masks, linked sources or asked once and remembered; address also from a machine with the same short name.
 - Standalone desktop app (Electron shell in `desktop/`) with the same page and the same `desktop` API, no Claude account needed; Windows installer (NSIS) + portable exe, Linux AppImage + .deb built by GitHub Actions on `v*` tags. See docs/DESKTOP.md.
 - Linux: POSIX quoting for typed commands, nauclaude detection, clipboard hints, scripts/linux-check.sh, README section.
 - VS Code stage 1: open projects, session folders and hosts (Remote-SSH) in VS Code; prepare VS Code extensions; plan for stages 2-3.

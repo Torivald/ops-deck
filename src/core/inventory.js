@@ -70,6 +70,7 @@ function placeIntoTree(T, s, hosts, { byGroup = true } = {}) {
   const topByName = {}; for (const id of s.root) topByName[s.folders[id].name] = id;
   let added = 0, unsorted = 0;
   for (const h of hosts) {
+    if (!s.hosts[h.alias] && (s.ignored || []).includes(h.alias)) continue; // deleted by the user
     T.addHost(s, { alias: h.alias, hostName: h.hostName, user: h.user, port: h.port, proxyJump: h.proxyJump, source: h.source });
     if (placed.has(h.alias)) continue;
     const srcName = h.source || 'Неразобранные';

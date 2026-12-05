@@ -72,6 +72,9 @@ function enrich(host, cands, sshEntries = [], { minSimilar = 55 } = {}) {
   set('user', m.user, 'маска в ssh-конфиге'); set('port', m.port, 'маска в ssh-конфиге'); set('proxyJump', m.proxyJump, 'маска в ssh-конфиге');
   const sim = bestMatch(host, cands, minSimilar);
   if (sim) { const c = sim.cand; set('user', c.user, c.origin + ' (' + sim.why + ')'); set('proxyJump', c.proxyJump, c.origin + ' (' + sim.why + ')'); }
+  // address from a machine with the same short name / contained domain (>= 70), but never a bare alias copied back
+  const near = bestMatch(host, cands, 70);
+  if (near && !host.hostName && near.cand.hostName && norm(near.cand.hostName) !== norm(host.alias)) set('hostName', near.cand.hostName, near.cand.origin + ' (' + near.why + ')');
   if (changes.length) host.linked = changes.map((c) => c.field + ' ← ' + c.from).join('; ');
   return changes;
 }

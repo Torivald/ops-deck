@@ -11,6 +11,8 @@ function emptyState() {
 
 function addHost(s, h) {
   if (!h.alias || s.hosts[h.alias]) return false;
+  if (!h.force && (s.ignored || []).includes(h.alias)) return false; // deleted by the user: imports do not bring it back
+  delete h.force;
   s.hosts[h.alias] = { tags: [], fav: false, ...h };
   return true;
 }
@@ -52,6 +54,34 @@ function deleteFolder(s, id) {
   detach(s, id);
   for (const x of all) delete s.folders[x];
 }
+
+/** Removes hosts from the inventory and from every list. Their names are remembered so re-imports skip them. */
+function deleteHosts(s, aliases) {
+  const set = new Set(aliases);
+  for (const a of set) delete s.hosts[a];
+  for (const f of Object.values(s.folders)) f.items = f.items.filter((i) => !(i.t === 'h' && set.has(i.alias)));
+  s.ignored = [...new Set([...(s.ignored || []), ...set])];
+  return set.size;
+}
+
+/** Hosts referenced from a list and all its sub-lists. */
+function hostsIn(s, id) {
+  const out = new Set();
+  if (!s.folders[id]) return [];
+  for (const f of descendants(s, id)) for (const i of s.folders[f].items) if (i.t === 'h' && s.hosts[i.alias]) out.add(i.alias);
+  return [...out];
+}
+
+/** Deletes a list, its sub-lists and every host in them. */
+function deleteFolderWithHosts(s, id) {
+  const hs = hostsIn(s, id);
+  deleteHosts(s, hs);
+  deleteFolder(s, id);
+  return hs.length;
+}
+
+/** Lets a deleted host be imported again. */
+function forgetIgnored(s) { const n = (s.ignored || []).length; s.ignored = []; return n; }
 
 function moveFolder(s, id, toParent, index) {
   if (!s.folders[id]) return false;
@@ -157,4 +187,4 @@ function setAllCollapsed(s, value) {
   s.ui.looseCollapsed = value;
 }
 
-module.exports = { emptyState, addHost, createFolder, renameFolder, deleteFolder, moveFolder, placeHost, removeHostRef, flatten, toggleFolder, setAllCollapsed, parentOf };
+module.exports = { emptyState, addHost, deleteHosts, hostsIn, deleteFolderWithHosts, forgetIgnored, createFolder, renameFolder, deleteFolder, moveFolder, placeHost, removeHostRef, flatten, toggleFolder, setAllCollapsed, parentOf };

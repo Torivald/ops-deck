@@ -7,9 +7,15 @@
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
 <script type="application/json" id="claude-artifacts-manifest">{"permissions":["full-access","notifications"]}</script>
 <style>
-:root{--bg:#0d0f13;--panel:#12151b;--raise:#1b2029;--line:#232833;--line2:#2a303c;--text:#e6e9ef;--muted:#9aa3b5;--accent:#4cc9b0;--prod:#ffb4ab;--prodbg:#3a1f1f;--ok:#8fe3cf;--okbg:#16302b}
+:root{color-scheme:dark;--bg:#0d0f13;--panel:#12151b;--raise:#1b2029;--line:#232833;--line2:#2a303c;--text:#e6e9ef;--muted:#9aa3b5;--accent:#4cc9b0;--prod:#ffb4ab;--prodbg:#3a1f1f;--ok:#8fe3cf;--okbg:#16302b}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
-*{box-sizing:border-box}
+*{box-sizing:border-box;scrollbar-width:thin;scrollbar-color:#2c3340 transparent}
+::-webkit-scrollbar{width:8px;height:8px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#2c3340;border-radius:8px;border:2px solid transparent;background-clip:padding-box}
+::-webkit-scrollbar-thumb:hover{background:#3d4657;background-clip:padding-box;border:2px solid transparent}
+::-webkit-scrollbar-corner{background:transparent}
+::-webkit-scrollbar-button{display:none;width:0;height:0}
 html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:13px Inter,system-ui,sans-serif}
 button{font:inherit;cursor:pointer;color:inherit}
 button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
@@ -31,6 +37,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 #tree{flex:1;overflow:auto;min-height:0}
 .row{display:flex;align-items:center;gap:6px;border-radius:6px;padding:4px 6px;cursor:default;user-select:none}
 .row:hover{background:#171b22}
+.row.host{margin:0 2px}.row.folder{margin-top:2px}
 .row.folder{color:#c3c9d6;font-size:12px;font-weight:600}
 .row.drop{outline:2px dashed var(--accent);outline-offset:-2px;background:#1f2b2a}
 .row .n{margin-left:auto;color:var(--muted);font-weight:400}
@@ -43,9 +50,19 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
 .row.host{font-size:12px}
 .row.host .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #work{flex:1;min-width:0;display:flex;flex-direction:column}
-#tabs{display:flex;align-items:flex-end;gap:2px;padding:6px 10px 0;background:var(--panel);border-bottom:1px solid var(--line);overflow-x:auto}
+#tabbar{display:flex;align-items:flex-end;background:var(--panel);border-bottom:1px solid var(--line);min-width:0}
+#tabs{flex:1;min-width:0;display:flex;align-items:flex-end;gap:2px;padding:6px 6px 0 10px;overflow-x:auto;overflow-y:hidden}
+#tabs::-webkit-scrollbar{height:4px}
+#tabpin{flex:0 0 auto;display:flex;align-items:flex-end;gap:2px;padding:6px 10px 0 6px;border-left:1px solid var(--line)}
+#tabpin:empty{display:none}
+.tab{flex:0 1 170px;min-width:104px;max-width:220px;overflow:hidden}
+.tab>span{overflow:hidden;text-overflow:ellipsis}
+.tab.pin{flex:0 0 auto;max-width:none;color:var(--ok);background:var(--okbg);border-color:#2f7f70}
+.tab.pin.on{background:var(--okbg);color:var(--ok)}
 .tab{border:1px solid var(--line);border-bottom:0;border-radius:6px 6px 0 0;padding:6px 10px;background:var(--panel);color:var(--muted);font-size:12px;display:flex;gap:8px;align-items:center;white-space:nowrap}
-.tab.on{background:#0b0d11;color:var(--text)}
+.tab.on{background:#0b0d11;color:var(--text);box-shadow:inset 0 2px 0 var(--accent)}
+.tab:hover:not(.on){background:#171b22;color:var(--text)}
+.tab .x{border-radius:4px}.tab .x:hover{background:#2a303c;color:var(--text)}
 .tab .x{border:0;background:none;color:var(--muted);padding:0 2px}
 #stage{flex:1;display:flex;min-height:0}
 #terms{flex:1;position:relative;background:#0b0d11;min-height:0;min-width:0}
@@ -111,7 +128,7 @@ button:focus-visible,input:focus-visible{outline:2px solid var(--accent);outline
     <div id="slist" style="flex:1;overflow:auto;min-height:0"></div>
    </div>
   </div>
-  <div id="work"><div id="tabs"></div><div id="stage"><div id="terms"><div id="empty"><div style="font-size:16px;color:var(--text)">Откройте хост слева или запустите claude</div><div>Двойной клик по хосту открывает SSH. Ctrl+K — поиск по всему.</div></div></div><div id="dock"><div id="dockbar"></div><div id="dockbody"></div></div></div></div>
+  <div id="work"><div id="tabbar"><div id="tabs"></div><div id="tabpin"></div></div><div id="stage"><div id="terms"><div id="empty"><div style="font-size:16px;color:var(--text)">Откройте хост слева или запустите claude</div><div>Двойной клик по хосту открывает SSH. Ctrl+K — поиск по всему.</div></div></div><div id="dock"><div id="dockbar"></div><div id="dockbody"></div></div></div></div>
  </div>
  <div id="status"><span id="st1"></span><span style="flex:1"></span><span>Ops Deck 0.1 · срез 1: хосты, SSH, claude</span></div>
 </div>

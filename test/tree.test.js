@@ -57,3 +57,22 @@ test('moveFolder refuses cycles and reorders', () => {
   assert.ok(T.moveFolder(s, nkc, other));
   assert.strictEqual(T.parentOf(s, nkc), other);
 });
+
+test('delete host removes it from every list and imports skip it', () => {
+  const { s, nkc } = sample();
+  T.deleteHosts(s, ['a1']);
+  assert.ok(!s.hosts.a1);
+  assert.ok(!s.folders[nkc].items.some((i) => i.alias === 'a1'));
+  assert.strictEqual(T.addHost(s, { alias: 'a1' }), false);
+  assert.strictEqual(T.addHost(s, { alias: 'a1', force: true }), true);
+});
+test('delete list with hosts removes nested hosts, plain delete keeps them', () => {
+  const a = sample();
+  assert.deepStrictEqual(T.hostsIn(a.s, a.uni).sort(), ['a1', 'a2', 'b1']);
+  assert.strictEqual(T.deleteFolderWithHosts(a.s, a.uni), 3);
+  assert.deepStrictEqual(Object.keys(a.s.hosts), ['c1']);
+  assert.deepStrictEqual(a.s.folders, {});
+  const b = sample();
+  T.deleteFolder(b.s, b.uni);
+  assert.strictEqual(Object.keys(b.s.hosts).length, 4);
+});

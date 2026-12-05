@@ -176,7 +176,8 @@ function folderMenu(r) {
     { label: 'Свернуть всё', click: () => { T.setAllCollapsed(state, true); save(); render(); } },
     { label: 'Развернуть всё', click: () => { T.setAllCollapsed(state, false); save(); render(); } },
     { type: 'separator' },
-    { label: 'Удалить список (хосты останутся)', click: async () => { if (await dialog({ title: 'Удалить «' + r.name + '»?', text: 'Список и его подсписки будут удалены. Сами хосты останутся в разделе «Без списка».', ok: 'Удалить', danger: true })) { T.deleteFolder(state, r.id); save(); render(); } } },
+    { label: 'Удалить папку (хосты останутся)', click: async () => { if (await dialog({ title: 'Удалить «' + r.name + '»?', text: 'Папка и её подпапки будут удалены. Сами хосты останутся в разделе «Без списка».', ok: 'Удалить папку', danger: true })) { T.deleteFolder(state, r.id); save(); render(); } } },
+    { label: 'Удалить папку вместе с хостами (' + T.hostsIn(state, r.id).length + ')', click: async () => { const n = T.hostsIn(state, r.id).length; if (await dialog({ title: 'Удалить «' + r.name + '» и хосты?', text: 'Будут удалены папка, подпапки и ' + n + ' хост(ов) из Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; при повторном импорте эти хосты не вернутся (вернуть: меню «Хосты» → «Вернуть удалённые»).', ok: 'Удалить всё', danger: true })) { T.deleteFolderWithHosts(state, r.id); save(); render(); note('Удалено хостов: ' + n); } } },
   ]).catch(() => {});
 }
 function emptyMenu() {
@@ -191,6 +192,7 @@ function emptyMenu() {
     { label: 'Импорт из SecureCRT…', click: importSecureCrt },
     { type: 'separator' },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
+    ...((state.ignored || []).length ? [{ type: 'separator' }, { label: 'Вернуть удалённые хосты (' + state.ignored.length + ')', click: () => { const n = T.forgetIgnored(state); save(); note('Теперь удалённые хосты (' + n + ') снова попадут при импорте.'); } }] : []),
   ]).catch(() => {});
 }
 function hostMenu(r) {
@@ -203,7 +205,8 @@ function hostMenu(r) {
     { label: h.fav ? 'Убрать из избранного' : 'В избранное', click: () => { h.fav = !h.fav; save(); render(); } },
     { type: 'separator' }, tagItem('prod'), tagItem('dev'), tagItem('личное'),
   ];
-  if (r.folderId) items.push({ type: 'separator' }, { label: 'Убрать из этого списка', click: () => { T.removeHostRef(state, r.alias, r.folderId); save(); render(); } });
+  items.push({ type: 'separator' }, { label: 'Удалить хост…', click: async () => { if (await dialog({ title: 'Удалить «' + r.alias + '»?', text: 'Хост исчезнет из всех списков Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; при повторном импорте он не вернётся.', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [r.alias]); save(); render(); } } });
+  if (r.folderId) items.push({ label: 'Убрать из этого списка', click: () => { T.removeHostRef(state, r.alias, r.folderId); save(); render(); } });
   desktop.Menu.popup(items).catch(() => {});
 }
 
@@ -464,13 +467,16 @@ function renderTabs() {
     const x = el('button', 'x', '×'); x.setAttribute('aria-label', 'Закрыть вкладку'); x.onclick = (e) => { e.stopPropagation(); closeTab(t); };
     b.appendChild(x); b.onclick = () => activate(t); bar.appendChild(b);
   }
+  const pin = $('tabpin'); pin.textContent = '';
   if (state.ui.mode === 'hosts') {
-    const d = el('button', 'tab', (dockTab && state.ui.dockOn ? '◧ ' : '◨ ') + 'Claude рядом'); d.style.marginLeft = 'auto'; d.title = 'Claude справа от терминала хоста'; d.onclick = toggleDock; bar.appendChild(d);
+    const on = !!(dockTab && state.ui.dockOn);
+    const d = el('button', 'tab pin' + (on ? ' on' : ''), (on ? '◧ ' : '◨ ') + 'Claude рядом'); d.title = 'Claude справа от терминала хоста (всегда на виду)'; d.onclick = toggleDock; pin.appendChild(d);
   }
+  const cur = bar.querySelector('.tab.on'); if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
   $('st1').textContent = activeTab ? activeTab.title : 'Нет открытых вкладок';
 }
 // ssh runs inside a shell: connection errors and password prompts stay visible, the tab survives a disconnect.
-async function sshCovers(alias) {
+async function sshEntries() {
   const main = await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => '');
   const parsed = SSH.parseConfig(main, 'config');
   const entries = [...parsed.entries];
@@ -479,19 +485,41 @@ async function sshCovers(alias) {
     if (!f.isFile || (f.name === 'cmss-managed' && !incl)) continue;
     entries.push(...SSH.parseConfig(await desktop.fs.readFile('~/.ssh/config.d/' + f.name, 'utf8').catch(() => ''), f.name).entries);
   }
-  return entries.some((e) => e.patterns.some((x) => x !== '*') && SSH.matchesHostLine(alias, e.patterns));
+  return entries;
 }
-// If ssh itself does not know the alias (config not written yet), connect with the data from the inventory.
+// What ~/.ssh/config says about this alias: covered by a specific entry or mask (not just «Host *»), and the first User/HostName/Port found (ssh takes the first value).
+async function sshInfo(alias) {
+  const entries = (await sshEntries().catch(() => [])).filter((e) => e.patterns.some((x) => SSH.matchesHostLine(alias, [x])) );
+  const specific = entries.filter((e) => e.patterns.some((x) => x !== '*' && SSH.matchesHostLine(alias, [x])));
+  const pick = (k) => { for (const e of entries) if (e.options[k]) return e.options[k]; return undefined; };
+  return { covered: specific.length > 0, user: pick('user'), hostName: pick('hostname'), port: pick('port'), proxyJump: pick('proxyjump') };
+}
+async function sshCovers(alias) { return (await sshInfo(alias)).covered; }
 async function openSsh(alias) {
   const h = state.hosts[alias] || {};
-  if (state.hosts[alias] && (!h.user || !h.port)) { await linkHosts([Object.assign(h, { alias })]).catch(() => []); save(); }
-  let line = 'ssh ' + q(alias);
-  if (!(await sshCovers(alias).catch(() => false))) {
-    if (h.hostName || h.user || h.port || h.proxyJump) {
-      const a = ['ssh']; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port));
-      a.push((h.user ? h.user + '@' : '') + (h.hostName || alias)); line = a.map(q).join(' ');
-      note('В ~/.ssh/config нет записи для «' + alias + '», подключаюсь по данным inventory' + (h.linked ? ' (' + h.linked + ')' : '') + '. Чтобы работали knock и ключи, запишите конфиг: меню «Хосты» → «SSH-правила».', 12000);
-    } else note('Для «' + alias + '» нет ни записи в ~/.ssh/config, ни адреса в inventory — имя может не разрешиться. Обновите inventory с group_vars или запишите SSH-правила.', 15000);
+  if (state.hosts[alias] && (!h.user || !h.port || !h.hostName)) { await linkHosts([Object.assign(h, { alias })]).catch(() => []); save(); }
+  const info = await sshInfo(alias).catch(() => ({ covered: false }));
+  const known = state.hosts[alias] ? h : null;
+  // Whatever is still unknown (no config entry, no inventory/SecureCRT data) is asked once and remembered.
+  let user = info.user || h.user;
+  if (!user) {
+    const v = await dialog({ title: 'Пользователь для «' + alias + '»', text: 'Не нашёл логин ни в ~/.ssh/config, ни в inventory/SecureCRT. Введите — запомню для этого хоста. Пусто — подключиться с локальным именем.', value: state.ui.lastUser || '', ok: 'Подключиться' });
+    if (v === null) return;
+    if (v.trim()) { user = v.trim(); state.ui.lastUser = user; if (known) { h.user = user; save(); } }
+  }
+  let addr = info.hostName || h.hostName;
+  if (!info.covered && !addr) {
+    const v = await dialog({ title: 'Адрес для «' + alias + '»', text: 'Имя не разрешится: нет записи в ~/.ssh/config и адреса в inventory/SecureCRT. Введите IP или FQDN. Пусто — пробовать как есть.', value: '', ok: 'Дальше' });
+    if (v === null) return;
+    if (v.trim()) { addr = v.trim(); if (known) { h.hostName = addr; save(); } }
+  }
+  let line;
+  if (info.covered) {
+    const a = ['ssh']; if (user && !info.user) a.push('-l', user); a.push(alias); line = a.map(q).join(' ');
+  } else {
+    const a = ['ssh']; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port));
+    a.push((user ? user + '@' : '') + (addr || alias)); line = a.map(q).join(' ');
+    note('В ~/.ssh/config нет записи для «' + alias + '», подключаюсь по данным inventory' + (h.linked ? ' (' + h.linked + ')' : '') + '. Чтобы работали knock и ключи, запишите конфиг: меню «Хосты» → «SSH-правила».', 12000);
   }
   addTab('ssh · ' + alias, 'ssh', shellCandidates(), undefined, () => line);
 }

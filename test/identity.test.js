@@ -40,3 +40,11 @@ test('duplicates between ansible and SecureCRT records', () => {
   const d = I.duplicates(hosts, (a, b) => (a.source === 'SecureCRT' ? b : a));
   assert.deepStrictEqual(d.map((x) => [x.keep, x.drop]), [['proxy.infra.it.vm', 'proxy-infra']]);
 });
+
+test('address is taken from a machine with the same short name', () => {
+  const host = { alias: 'ais-portal2' };
+  const ch = require('../src/core/identity').enrich(host, [{ names: ['ais-portal2.uni.vm'], hostName: '10.105.2.5', user: 'ops', origin: 'SecureCRT' }], []);
+  assert.strictEqual(host.hostName, '10.105.2.5');
+  assert.strictEqual(host.user, 'ops');
+  assert.ok(ch.length >= 2);
+});

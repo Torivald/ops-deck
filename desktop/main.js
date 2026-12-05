@@ -95,6 +95,7 @@ function createWindow() {
   win.loadFile(path.join(__dirname, 'app', 'index.html'));
   if (process.env.OPSDECK_SMOKE) smoke();
   if (process.env.OPSDECK_SHOT) win.webContents.once('did-finish-load', () => setTimeout(async () => {
+    if (process.env.OPSDECK_SHOT_JS) { try { await win.webContents.executeJavaScript(process.env.OPSDECK_SHOT_JS); } catch (e) { console.error('SHOT_JS', e.message); } await new Promise((r) => setTimeout(r, 2500)); }
     const img = await win.webContents.capturePage(); require('fs').writeFileSync(process.env.OPSDECK_SHOT, img.toPNG()); app.exit(0);
   }, 4000));
 }
