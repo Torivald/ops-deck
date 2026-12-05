@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -596,6 +596,8 @@ function palette() {
     ['Действие', 'Расход токенов', usageDialog],
     ['Действие', 'Интеграции (Jira, GitLab, GitHub)', integrationsDialog],
     ['Действие', 'GitLab: пайплайны, файлы, раннеры', () => gitlabDialog()],
+    ['Действие', 'Сводка времени и ворклоги Jira', () => worklogDialog()],
+    ['Действие', 'Динамика бэклога Jira', backlogDialog],
     ['Действие', 'Локальные модели (Ollama)', () => localModelsDialog()],
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
@@ -2018,6 +2020,192 @@ function pickFrom(title, items) {
   }, 560);
 }
 
+/* ---------- Worklog summary (day / week) and publishing to Jira ---------- */
+const addDays = (day, n) => { const d = new Date(day + 'T12:00:00'); d.setDate(d.getDate() + n); return WD.localDay(d.getTime()); };
+const weekDays = (day) => { const d = new Date(day + 'T12:00:00'); const dow = (d.getDay() + 6) % 7; const mon = addDays(day, -dow); return Array.from({ length: 7 }, (_, i) => addDays(mon, i)); };
+async function readActivity(fromDay) {
+  const out = []; const since = new Date(fromDay + 'T00:00:00').getTime();
+  const dirs = await desktop.fs.readdir(CLAUDE_DIR).catch(() => []);
+  for (const d of dirs) {
+    if (d.isDirectory === false) continue;
+    const files = await desktop.fs.readdir(CLAUDE_DIR + '/' + d.name).catch(() => []);
+    for (const f of files) {
+      if (!f.isFile || !f.name.endsWith('.jsonl')) continue;
+      const p = CLAUDE_DIR + '/' + d.name + '/' + f.name; const st = await desktop.fs.stat(p).catch(() => ({}));
+      if ((st.mtimeMs || 0) < since || (st.size || 0) > 200e6) continue;
+      const a = WD.parseActivity(await desktop.fs.readFile(p, 'utf8').catch(() => ''), state.ui.jiraPrefixes);
+      if (a.ts.length) out.push({ id: f.name.slice(0, -6), ...a, title: ((sessionsAll.find((x) => x.id === f.name.slice(0, -6)) || {}).title) || '' });
+    }
+  }
+  return out;
+}
+async function pushEvidence(days) {
+  const r = IG.resolve(state, 'gitlab'); if (!r.id) return [];
+  const res = await glUser(r.id, 'gl_events', { after: addDays(days[0], -1), before: addDays(days[days.length - 1], 1) }).catch(() => ({ ok: false }));
+  if (!res.ok) return [];
+  const out = [];
+  for (const e of res.data) { const k = Object.keys(WD.findKeys((e.title || '') + ' ' + (e.ref || ''), state.ui.jiraPrefixes))[0]; out.push({ key: k || '', title: e.title, ref: e.ref, project: e.project }); }
+  return out;
+}
+async function jiraId() {
+  const r = IG.resolve(state, 'jira');
+  if (r.id) return r.id;
+  if (r.choose) { const name = await pickFrom('Какая Jira?', r.choose.map((x) => state.integrations[x].name)); return name ? IG.list(state, 'jira').find((x) => x.name === name).id : null; }
+  return null;
+}
+async function jiraCall(id, req) {
+  let r = await integrationRequest(id, req.method, req.path, { body: req.body });
+  if (r.certProblem && (await trustCertificate(id))) r = await integrationRequest(id, req.method, req.path, { body: req.body });
+  return r;
+}
+async function buildSummary(days) {
+  const sessions = await readActivity(days[0]);
+  const evidence = await pushEvidence(days);
+  const sum = WD.summarize(sessions, days, { evidence });
+  const jid = IG.resolve(state, 'jira').id; const summaries = {};
+  if (jid) for (const k of Object.keys(sum.tasks)) {
+    const r = await jiraCall(jid, WD.jira.issue(k));
+    if (r.ok) summaries[k] = (r.json && r.json.fields && r.json.fields.summary) || '';
+    else if (r.status === 404) { sum.none.minutes += sum.tasks[k].minutes; sum.none.notes.push(...sum.tasks[k].notes, k + '?'); delete sum.tasks[k]; }
+  }
+  // commits without a key: remembered as notes on the unsorted row
+  for (const e of evidence) if (!e.key && e.title) sum.none.notes.push('коммит: ' + e.title);
+  return { sum, summaries, sessions: sessions.length, sessionData: sessions, evidence: evidence.length, jira: !!jid };
+}
+async function worklogDialog(startDay) {
+  return modal((box, close) => {
+    let day = startDay || WD.localDay(Date.now()), mode = 'day';
+    state.ui.worklogDrafts = state.ui.worklogDrafts || {}; state.ui.worklogJournal = state.ui.worklogJournal || [];
+    const btn = (t, f, cls) => { const b = el('button', 'btn' + (cls ? ' ' + cls : ''), t); b.onclick = f; return b; };
+    const draw = async (recalc) => {
+      box.textContent = '';
+      box.appendChild(el('div', '', 'Сводка времени')).style.fontWeight = '600';
+      const top = el('div'); top.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0';
+      const di = el('input'); di.type = 'date'; di.value = day; di.onchange = () => { day = di.value || day; draw(); };
+      top.append(btn('◂', () => { day = addDays(day, mode === 'day' ? -1 : -7); draw(); }), di, btn('▸', () => { day = addDays(day, mode === 'day' ? 1 : 7); draw(); }), btn('Сегодня', () => { day = WD.localDay(Date.now()); draw(); }),
+        btn('День', () => { mode = 'day'; draw(); }, mode === 'day' ? 'on' : ''), btn('Неделя', () => { mode = 'week'; draw(); }, mode === 'week' ? 'on' : ''));
+      const sp = el('span'); sp.style.flex = '1'; top.append(sp, btn('Журнал публикаций', journalDialog), btn('Динамика бэклога…', backlogDialog), btn('Закрыть', () => close()));
+      box.appendChild(top);
+      const info = el('div', 'tag', 'Считаю…'); info.style.margin = '4px 0'; box.appendChild(info);
+      const days = mode === 'day' ? [day] : weekDays(day); const dkey = mode + ':' + days[0];
+      const res = await buildSummary(days);
+      info.textContent = 'Сессий Claude: ' + res.sessions + ' · событий GitLab: ' + res.evidence + (res.jira ? '' : ' · Jira не подключена: ключи не проверены') + '. Время: активность в консоли (паузы больше 15 минут не считаются, +3 минуты на каждое начало работы), распределено по задачам по ключам в сообщениях и названии ветки.';
+      info.style.lineHeight = '1.5';
+      if (mode === 'week') return drawWeek(days, res);
+      // A draft is recomputed until the user edits it (new sessions and commits appear); after an edit it is kept as the user left it.
+      let draft = state.ui.worklogDrafts[dkey];
+      if (Array.isArray(draft)) draft = state.ui.worklogDrafts[dkey] = { rows: draft, edited: draft.length > 0 };
+      if (!draft || !draft.edited || recalc) { draft = state.ui.worklogDrafts[dkey] = { rows: WD.draftRows(res.sum, state.ui.worklogStep || 15, res.summaries), edited: false }; save(); }
+      const rows = draft.rows; const edit = () => { draft.edited = true; save(); };
+      const table = el('div'); table.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:48vh;overflow:auto';
+      const total = el('div', 'name'); const refresh = () => { total.textContent = 'Итого: ' + WD.fmtMin(rows.reduce((a, r) => a + (+r.minutes || 0), 0)) + (rows.some((r) => !r.key) ? ' · строки без задачи нельзя опубликовать, укажите ключ' : ''); };
+      for (const r of rows) {
+        const row = el('div', 'row'); row.style.gap = '6px';
+        const key = el('input'); key.value = r.key; key.placeholder = 'SCUNI-123'; key.style.width = '110px'; key.disabled = !!r.pub; key.onchange = () => { r.key = key.value.trim().toUpperCase(); edit(); refresh(); };
+        const m = el('input'); m.type = 'number'; m.step = String(state.ui.worklogStep || 15); m.min = '0'; m.value = r.minutes; m.style.width = '80px'; m.disabled = !!r.pub; m.onchange = () => { r.minutes = Math.max(0, +m.value || 0); edit(); refresh(); };
+        const ds = el('input'); ds.value = r.desc || ''; ds.placeholder = 'что сделано'; ds.style.cssText = 'flex:1;min-width:200px'; ds.disabled = !!r.pub; ds.onchange = () => { r.desc = ds.value; edit(); };
+        const sm = el('span', 'n', r.summary || ''); sm.style.cssText = 'max-width:200px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; sm.title = r.summary || '';
+        row.append(key, m, el('span', 'tag', 'мин'), ds, sm);
+        if (r.pub) row.appendChild(el('span', 'tag', 'опубликовано'));
+        else row.appendChild(btn('✕', () => { rows.splice(rows.indexOf(r), 1); edit(); draw(); }));
+        table.appendChild(row);
+      }
+      box.append(table, total); refresh();
+      const act = el('div'); act.style.cssText = 'display:flex;gap:6px;margin-top:10px;flex-wrap:wrap';
+      act.append(btn('+ строка', () => { rows.push({ key: '', minutes: 15, desc: '' }); edit(); draw(); }), btn('Пересчитать (сбросит правки)', () => draw(true)),
+        btn('Копировать отчёт', async () => { const t = reportText(day, rows); try { await navigator.clipboard.writeText(t); note('Отчёт скопирован.'); } catch (e) { note('Не удалось скопировать.'); } }),
+        btn('Опубликовать в Jira…', () => publish(day, rows, () => { edit(); draw(); }), 'primary'));
+      box.appendChild(act);
+    };
+    const reportText = (d, rows) => '| Задача | Время | Что сделано |\n|---|---|---|\n' + rows.filter((r) => +r.minutes).map((r) => '| ' + (r.key || 'без задачи') + (r.summary ? ' ' + r.summary : '') + ' | ' + WD.fmtMin(r.minutes) + ' | ' + (r.desc || '') + ' |').join('\n') + '\n\nИтого: ' + WD.fmtMin(rows.reduce((x, r) => x + (+r.minutes || 0), 0)) + ' (' + d + ')';
+    async function drawWeek(days, res) {
+      const per = {}; // key -> day -> minutes
+      for (const d of days) {
+        const s = WD.summarize(res.sessionData, [d], { evidence: [] });
+        const rows = WD.draftRows(s, state.ui.worklogStep || 15, {});
+        for (const r of rows) { (per[r.key] = per[r.key] || {})[d] = r.minutes; }
+      }
+      const t = el('div'); t.style.cssText = 'display:grid;grid-template-columns:150px repeat(7,60px) 70px;gap:4px;font-size:12px;align-items:center;max-height:50vh;overflow:auto';
+      const cell = (txt, b) => { const c = el('div', b ? 'name' : '', txt); return c; };
+      t.append(cell('Задача', 1), ...days.map((d) => cell(d.slice(5), 1)), cell('Итого', 1));
+      const keys = Object.keys(per).sort((a, b) => (a === '') - (b === ''));
+      let grand = 0;
+      for (const k of keys) { const sum = Object.values(per[k]).reduce((x, y) => x + y, 0); grand += sum; t.append(cell(k || 'без задачи', 0), ...days.map((d) => cell(per[k][d] ? WD.fmtMin(per[k][d]) : '', 0)), cell(WD.fmtMin(sum), 1)); }
+      box.appendChild(t);
+      const tx = '| Задача | ' + days.map((d) => d.slice(5)).join(' | ') + ' | Итого |\n|---|' + days.map(() => '---').join('|') + '|---|\n' + keys.map((k) => '| ' + (k || 'без задачи') + ' | ' + days.map((d) => (per[k][d] ? WD.fmtMin(per[k][d]) : '')).join(' | ') + ' | ' + WD.fmtMin(Object.values(per[k]).reduce((x, y) => x + y, 0)) + ' |').join('\n') + '\n\nИтого за неделю: ' + WD.fmtMin(grand);
+      const act = el('div'); act.style.cssText = 'display:flex;gap:6px;margin-top:10px'; act.append(btn('Копировать сводку за неделю', async () => { try { await navigator.clipboard.writeText(tx); note('Скопировано.'); } catch (e) { note('Не удалось скопировать.'); } }));
+      box.appendChild(act); box.appendChild(el('div', 'tag', 'Публикация делается по дням: переключитесь на «День».')).style.marginTop = '6px';
+    }
+    async function publish(d, rows, redraw) {
+      const todo = rows.filter((r) => +r.minutes > 0 && !r.pub);
+      if (rows.some((r) => !r.key && +r.minutes > 0 && !r.pub)) return note('Есть строки без ключа задачи: укажите ключ или удалите строку.', 9000);
+      if (!todo.length) return note('Нечего публиковать.');
+      const jid = await jiraId(); if (!jid) return note('Подключите Jira: Меню → Интеграции.', 9000);
+      const ok = await confirmBox('Записать ворклоги в ' + state.integrations[jid].name + '?', [...todo.map((r) => r.key + ' · ' + WD.fmtMin(r.minutes) + (r.desc ? ' · ' + r.desc : '')), 'Итого: ' + WD.fmtMin(todo.reduce((x, r) => x + +r.minutes, 0)) + ' за ' + d + '. Каждую запись можно откатить в «Журнале публикаций».'], 'Записать');
+      if (!ok) return;
+      let offset = 10 * 60; let done = 0;
+      for (const r of rows.filter((x) => x.pub)) offset += +r.minutes;
+      for (const r of todo) {
+        const started = new Date(d + 'T00:00:00').getTime() + offset * 60000; offset += +r.minutes;
+        const res = await jiraCall(jid, WD.jira.addWorklog(r.key, r.minutes, started, r.desc));
+        if (res.ok && res.json && res.json.id) { r.pub = res.json.id; state.ui.worklogJournal.push({ day: d, key: r.key, id: res.json.id, minutes: +r.minutes, desc: r.desc || '', at: Date.now(), integration: jid }); done++; save(); journalLine('WORKLOG ' + r.key + ' ' + r.minutes + ' мин #' + res.json.id); }
+        else { note('Не записано ' + r.key + ': ' + (res.status ? 'HTTP ' + res.status + ' ' : '') + (res.error || ''), 14000); break; }
+      }
+      if (done) note('Записано ворклогов: ' + done + '.', 9000);
+      redraw();
+    }
+    const journalLine = (t) => { try { journal(t); } catch (e) { /* optional */ } };
+    async function journalDialog() {
+      return modal((b2, close2) => {
+        const dr = () => {
+          b2.textContent = ''; b2.appendChild(el('div', '', 'Журнал публикаций')).style.fontWeight = '600';
+          const list = state.ui.worklogJournal.slice().reverse();
+          if (!list.length) b2.appendChild(el('div', 'tag', 'Пока ничего не публиковалось.'));
+          for (const w of list) {
+            const r = el('div', 'row'); r.append(el('span', 'name', w.key), el('span', 'tag', w.day), el('span', 'tag', WD.fmtMin(w.minutes)), el('span', 'n', w.desc || ''));
+            const u = btn('Откатить', async () => {
+              if (!(await confirmBox('Удалить ворклог в Jira?', [w.key + ' · ' + WD.fmtMin(w.minutes) + ' · ' + w.day], 'Удалить'))) return;
+              const res = await jiraCall(w.integration, WD.jira.deleteWorklog(w.key, w.id));
+              if (res.ok || res.status === 404) { state.ui.worklogJournal = state.ui.worklogJournal.filter((x) => x !== w); for (const dr0 of Object.values(state.ui.worklogDrafts)) for (const row of (dr0.rows || dr0)) if (String(row.pub) === String(w.id)) delete row.pub; save(); dr(); } else note('Не откатилось: ' + (res.error || res.status), 12000);
+            }); r.appendChild(u); b2.appendChild(r);
+          }
+          b2.appendChild(btn('Закрыть', () => close2())).style.marginTop = '8px';
+        }; dr();
+      }, 760);
+    }
+    draw();
+  }, 1000);
+}
+async function backlogDialog() {
+  const jid = await jiraId(); if (!jid) return note('Подключите Jira: Меню → Интеграции.', 9000);
+  const project = await dialog({ title: 'Динамика бэклога', text: 'Ключ проекта Jira (например SCUNI). За 6 месяцев: сколько задач создано и закрыто и сколько их остаётся открытыми на конец месяца.', value: state.ui.jiraProject || '', ok: 'Посчитать' });
+  if (!project) return; state.ui.jiraProject = project.trim().toUpperCase(); save();
+  const months = []; const now = new Date(); for (let i = 5; i >= 0; i--) { const d = new Date(now.getFullYear(), now.getMonth() - i, 1); const e = new Date(d.getFullYear(), d.getMonth() + 1, 1); months.push([WD.localDay(d.getTime()), WD.localDay(e.getTime())]); }
+  return modal((box, close) => {
+    box.appendChild(el('div', '', 'Динамика бэклога · ' + state.ui.jiraProject)).style.fontWeight = '600';
+    const st = el('div', 'tag', 'Считаю…'); st.style.margin = '6px 0'; box.appendChild(st);
+    const out = el('div'); box.appendChild(out);
+    (async () => {
+      const rows = [];
+      for (const [from, to] of months) {
+        const q = WD.backlogJql(state.ui.jiraProject, from, to); const got = {};
+        for (const k of ['created', 'resolved', 'openAt']) { const r = await jiraCall(jid, WD.jira.count(q[k])); if (!r.ok) { st.textContent = 'Не удалось: ' + (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || ''); return; } got[k] = (r.json && r.json.total) || 0; }
+        rows.push({ month: from.slice(0, 7), ...got });
+      }
+      st.textContent = 'Создано и закрыто задач по месяцам, открытых на конец месяца. Если «создано» стабильно выше «закрыто», очередь растёт.';
+      const max = Math.max(1, ...rows.map((r) => Math.max(r.created, r.resolved)));
+      for (const r of rows) {
+        const row = el('div', 'row'); const bar = (v, color) => { const t = el('span'); t.style.cssText = 'display:inline-block;height:8px;border-radius:4px;background:' + color + ';width:' + Math.round(160 * v / max) + 'px;margin-right:6px'; return t; };
+        const mid = el('span'); mid.append(bar(r.created, '#ffd166'), el('span', 'n', 'создано ' + r.created)); const mid2 = el('span'); mid2.append(bar(r.resolved, '#3ecfb0'), el('span', 'n', 'закрыто ' + r.resolved));
+        mid.style.cssText = mid2.style.cssText = 'flex:1'; row.append(el('span', 'name', r.month), mid, mid2, el('span', 'tag', 'открыто ' + r.openAt)); out.appendChild(row);
+      }
+      const tx = 'Месяц | создано | закрыто | открыто на конец\n' + rows.map((r) => [r.month, r.created, r.resolved, r.openAt].join(' | ')).join('\n');
+      const c = el('button', 'btn', 'Копировать таблицу'); c.style.marginTop = '8px'; c.onclick = async () => { try { await navigator.clipboard.writeText(tx); note('Скопировано.'); } catch (e) { note('Не удалось.'); } }; out.appendChild(c);
+    })();
+    const cl = el('button', 'btn', 'Закрыть'); cl.style.cssText = 'margin:8px 0 0 8px'; cl.onclick = () => close(); box.appendChild(cl);
+  }, 860);
+}
+
 async function localModelsDialog() {
   return modal((box, close) => {
     const draw = async () => {
@@ -2240,6 +2428,7 @@ async function main() {
     { label: 'Расход токенов…', click: usageDialog },
     { label: 'Интеграции (Jira, GitLab, GitHub)…', click: integrationsDialog },
     { label: 'GitLab: пайплайны, файлы, раннеры…', click: () => gitlabDialog() },
+    { label: 'Сводка времени и ворклоги Jira…', click: () => worklogDialog() },
     { label: 'Локальные модели (Ollama)…', click: localModelsDialog },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
     { label: 'Настройки и обновления…', click: settingsDialog },
@@ -2268,4 +2457,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

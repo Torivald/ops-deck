@@ -32,6 +32,8 @@ const ACTIONS = {
 // Actions only the user can trigger from the app's own GitLab panel. They are NOT reachable through ACTIONS, so Claude cannot call them.
 const USER_ACTIONS = {
   gl_runners: { req: (a) => ({ method: 'GET', path: a.project ? `/projects/${pid(a.project)}/runners` + qs({ per_page: 100 }) : '/runners/all' + qs({ per_page: 100 }) }), shape: (j) => (j || []).map((r) => ({ id: r.id, name: r.description || r.name, status: r.status, online: r.online, paused: r.paused === true || r.active === false, tags: r.tag_list, type: r.runner_type, version: r.version })) },
+  // the user's own push events (for the worklog summary); Claude has no access
+  gl_events: { req: (a) => ({ method: 'GET', path: '/events' + qs({ action: 'pushed', after: a.after, before: a.before, per_page: 100 }) }), shape: (j) => (j || []).map((e) => ({ title: e.push_data && e.push_data.commit_title, ref: e.push_data && e.push_data.ref, project: e.project_id, at: e.created_at })) },
   gl_runner_set: { req: (a) => ({ method: 'PUT', path: `/runners/${enc(a.id)}`, body: { paused: !!a.paused } }), shape: (j) => ({ id: j.id, paused: j.paused === true || j.active === false }) },
 };
 // Same as plan(), plus USER_ACTIONS and without policy: the user acts directly.
