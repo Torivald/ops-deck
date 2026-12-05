@@ -586,6 +586,87 @@ async function ensureComponent(id, reason) {
 
 /* ---------- Saved commands and broadcast ---------- */
 function snippets() { state.snippets = state.snippets || []; return state.snippets; }
+// ---- command sources: folders and git repositories with commands, plus a local folder where my own commands are mirrored ----
+let sourceSnippets = [];
+const allSnippets = () => [...snippets(), ...sourceSnippets];
+const sources = () => (state.snippetSources = state.snippetSources || []);
+const sep = () => (isWin ? '\\' : '/');
+const joinP = (...p) => p.join(sep());
+async function commandsRoot() { return opsPath('commands'); }
+async function mineDir() { return cfg().commandsDir || joinP(await commandsRoot(), 'local'); }
+async function walkSource(dir, rel, depth, out) {
+  if (depth > 4 || out.length > 400) return;
+  let names = []; try { names = await desktop.fs.readdir(dir); } catch (e) { return; }
+  for (const n of names) {
+    const nm = typeof n === 'string' ? n : n.name; if (!nm || nm === '.git' || nm === 'node_modules' || nm.startsWith('.')) continue;
+    const full = joinP(dir, nm), r = rel ? rel + '/' + nm : nm; const st = await desktop.fs.stat(full).catch(() => null); if (!st) continue;
+    if ((typeof st.isDirectory === 'function' ? st.isDirectory() : st.isDirectory === true) || st.type === 'directory') await walkSource(full, r, depth + 1, out);
+    else if (SN.SOURCE_FILE_RE.test(nm) && (st.size || 0) < 200000) out.push({ full, rel: r });
+  }
+}
+async function loadSources() {
+  const found = [];
+  for (const src of sources()) {
+    const files = []; await walkSource(src.path, '', 0, files);
+    for (const f of files) { try { found.push(...SN.parseSourceFile(f.rel, await desktop.fs.readFile(f.full, 'utf8'), src.name)); } catch (e) { /* unreadable file */ } }
+  }
+  sourceSnippets = found;
+}
+// Every change of my own commands is also written to a plain JSON file (default ~/.ops-deck/commands/local/commands.json), so it can live in git.
+let mirrorTimer = null;
+function mirrorSnippets() {
+  clearTimeout(mirrorTimer);
+  mirrorTimer = setTimeout(async () => {
+    try { const d = await mineDir(); await desktop.fs.mkdir(d, { recursive: true }); await desktop.fs.writeFile(joinP(d, 'commands.json'), JSON.stringify(snippets().map(({ id, ...r }) => r), null, 2), 'utf8'); } catch (e) { /* the mirror is a convenience */ }
+  }, 400);
+}
+async function restoreSnippets() {
+  if (snippets().length) return;
+  try { const f = joinP(await mineDir(), 'commands.json'); if (!(await desktop.fs.exists(f))) return; const list = JSON.parse(await desktop.fs.readFile(f, 'utf8')); if (!Array.isArray(list)) return;
+    for (const r of list) if (r && r.name && r.text) snippets().push({ id: Math.random().toString(36).slice(2), name: String(r.name), text: String(r.text), folder: String(r.folder || ''), tags: SN.parseTags((r.tags || []).join(',')), only: SN.parseTags((r.only || []).join(',')), envFile: String(r.envFile || '') });
+    if (snippets().length) save(); } catch (e) { /* ignore */ }
+}
+async function sourcesDialog() {
+  return modal((box, close) => {
+    const draw = async () => {
+      box.textContent = '';
+      box.appendChild(el('div', '', 'Источники команд')).style.fontWeight = '600';
+      const h = el('div', '', 'Репозиторий git или папка с командами: файлы .json (список команд) и скрипты .sh, .ps1, .txt (одна команда на файл, подпапка становится папкой команд). Команды из источников только читаются; свои пишутся в локальную папку ниже.'); h.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5'; box.appendChild(h);
+      for (const src of sources()) {
+        const r = el('div', 'row'); r.append(el('span', 'name', src.name), el('span', 'tag', src.url ? 'git' : 'папка'), el('span', 'n mono', src.path), el('span', 'tag', sourceSnippets.filter((x) => x.source === src.name).length + ' команд'));
+        const b = (t, f) => { const x = el('button', 'btn', t); x.onclick = f; r.appendChild(x); };
+        if (src.url) b('Обновить', async () => { const g = await runCmd('git', ['-C', src.path, 'pull', '--ff-only']); note(g.err && !/Already up to date|Fast-forward|up-to-date/i.test(g.out + g.err) ? 'git: ' + firstLine(g.err) : 'Обновлено.', 8000); await loadSources(); draw(); });
+        b('Убрать', async () => { if (!(await confirmBox('Убрать источник «' + src.name + '»?', ['Папка на диске не удаляется.'], 'Убрать'))) return; state.snippetSources = sources().filter((x) => x !== src); save(); await loadSources(); draw(); });
+        box.appendChild(r);
+      }
+      if (!sources().length) box.appendChild(el('div', '', 'Источников пока нет.')).style.color = 'var(--muted)';
+      const row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:6px';
+      const addGit = el('button', 'btn primary', '+ Репозиторий git'); addGit.onclick = async () => {
+        const url = await dialog({ title: 'Адрес репозитория', text: 'https://… или git@… Нужны права чтения: пароль или ключ спросит сам git (ssh-агент, менеджер учётных данных).', value: '', ok: 'Дальше' }); if (!url) return;
+        if (!/^(https?:\/\/|ssh:\/\/|git@)[\w.@:\/~+-]+$/.test(url.trim())) return note('Адрес не похож на git-репозиторий.', 8000);
+        const base = (url.trim().replace(/\.git$/, '').split(/[\/:]/).pop() || 'commands').replace(/[^\w.-]/g, '_');
+        const name = (await dialog({ title: 'Название источника', text: '', value: base, ok: 'Клонировать' })); if (!name) return;
+        const dest = joinP(await commandsRoot(), 'repos', name.replace(/[^\w.-]/g, '_'));
+        if (await desktop.fs.exists(dest).catch(() => false)) return note('Папка уже есть: ' + dest, 8000);
+        await desktop.fs.mkdir(joinP(await commandsRoot(), 'repos'), { recursive: true });
+        note('Клонирую…', 4000); const g = await runCmd('git', ['clone', '--depth', '1', '--', url.trim(), dest]);
+        if (!(await desktop.fs.exists(dest).catch(() => false))) return note('Не склонировалось: ' + firstLine(g.err), 12000);
+        sources().push({ name: name.trim(), path: dest, url: url.trim() }); save(); await loadSources(); draw();
+      };
+      const addDir = el('button', 'btn', '+ Локальная папка'); addDir.onclick = async () => {
+        const p = await dialog({ title: 'Папка с командами', text: 'Полный путь. Можно указать папку, которая уже под git.', value: '', ok: 'Добавить' }); if (!p) return;
+        if (!(await desktop.fs.exists(p.trim()).catch(() => false))) return note('Такой папки нет.', 6000);
+        sources().push({ name: p.trim().split(/[\\/]/).filter(Boolean).pop() || 'commands', path: p.trim() }); save(); await loadSources(); draw();
+      };
+      row.append(addGit, addDir); box.appendChild(row);
+      const mine = el('div'); mine.style.cssText = 'margin-top:12px;font-size:12px;color:var(--muted);line-height:1.5'; mine.textContent = 'Мои команды записываются в: …'; box.appendChild(mine);
+      mineDir().then((d) => { mine.textContent = 'Мои команды записываются в файл commands.json в папке: ' + d; });
+      const chg = el('button', 'btn', 'Другая папка для моих команд…'); chg.onclick = async () => { const p = await dialog({ title: 'Папка для моих команд', text: 'Например, папка клона вашего репозитория с командами: тогда файл можно закоммитить. Пусто: стандартная.', value: cfg().commandsDir || '', ok: 'Сохранить' }); if (p === null) return; cfg().commandsDir = p.trim(); save(); mirrorSnippets(); draw(); };
+      const x = el('button', 'btn', 'Закрыть'); x.style.marginLeft = 'auto'; x.onclick = () => close(null); const last = el('div'); last.style.cssText = 'display:flex;gap:8px;margin-top:6px'; last.append(chg, x); box.appendChild(last);
+    };
+    draw();
+  }, 760);
+}
 function sendToTab(t, text, enter) {
   if (!t || !t.alive || !t.pty) return false;
   t.pty.write(text.replace(/\r?\n/g, '\r') + (enter ? '\r' : '')).catch(() => {}); return true;
@@ -627,30 +708,32 @@ async function snippetsDialog() {
     const draw = () => {
       box.textContent = '';
       const top = el('div'); top.style.cssText = 'display:flex;gap:8px;align-items:center'; top.appendChild(el('div', '', 'Сохранённые команды')).style.cssText = 'font-weight:600;flex:1';
-      const addB = el('button', 'btn primary', '+ Команда'); addB.onclick = async () => { await editSnippet(null); draw(); };
+      const addB = el('button', 'btn primary', '+ Команда'); addB.onclick = async () => { await editSnippet(null); mirrorSnippets(); draw(); };
+      const srcB = el('button', 'btn', 'Источники…'); srcB.onclick = async () => { await sourcesDialog(); draw(); };
       const impB = el('button', 'btn', 'Импорт / экспорт…'); impB.onclick = async () => { await snippetsTransfer(); draw(); };
-      top.append(impB, addB); box.appendChild(top);
+      top.append(srcB, impB, addB); box.appendChild(top);
       const hint = el('div', '', 'Переменные $ИМЯ, ${ИМЯ} и {{имя}} перед запуском спросят значения или возьмут их из .env-файла. Команда с пометкой «только для» показывается лишь на нужных хостах.'); hint.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5'; box.appendChild(hint);
       const f = el('input'); f.placeholder = 'Поиск по названию, тексту, тегам, папкам'; f.value = query; f.style.cssText = fieldCss; f.oninput = () => { query = f.value; list(); }; box.appendChild(f);
-      const tagsAll = [...new Set(snippets().flatMap((x) => x.tags || []))].sort();
+      const tagsAll = [...new Set(allSnippets().flatMap((x) => x.tags || []))].sort();
       if (tagsAll.length) { const tr = el('div'); tr.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap'; for (const t of ['', ...tagsAll]) { const b = el('button', 'tab pin' + (t === tag ? ' on' : ''), t || 'Все'); b.onclick = () => { tag = t; draw(); }; tr.appendChild(b); } box.appendChild(tr); }
       const body = el('div'); body.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:52vh;overflow:auto'; box.appendChild(body);
       const x = el('button', 'btn', 'Закрыть'); x.style.alignSelf = 'flex-end'; x.onclick = () => close(null); box.appendChild(x);
       function list() {
-        body.textContent = ''; const host = activeHostInfo(); const groups = SN.grouped(snippets(), { query, tag });
-        if (!groups.length) body.appendChild(el('div', '', snippets().length ? 'Ничего не найдено.' : 'Пока пусто. Нажмите «+ Команда».')).style.color = 'var(--muted)';
+        body.textContent = ''; const host = activeHostInfo(); const groups = SN.grouped(allSnippets(), { query, tag });
+        if (!groups.length) body.appendChild(el('div', '', allSnippets().length ? 'Ничего не найдено.' : 'Пока пусто. Нажмите «+ Команда».')).style.color = 'var(--muted)';
         for (const [folder, items] of groups) {
           if (folder) { const h = el('div', '', '▾ ' + folder); h.style.cssText = 'font-size:12px;color:var(--muted);margin-top:8px'; body.appendChild(h); }
           for (const s of items) {
             const r = el('div', 'row'); const ok = SN.appliesTo(s, host); if (!ok) r.style.opacity = '.55';
             r.append(el('span', 'name', s.name), el('span', 'n mono', s.text.split(/\r?\n/)[0].slice(0, 48)));
+            if (s.source) { const sb = el('span', 'tag', '↧ ' + s.source); sb.title = 'Команда из источника: изменить можно в самом репозитории'; r.appendChild(sb); }
             for (const t of s.tags || []) r.appendChild(el('span', 'tag', t));
             if ((s.only || []).length) { const o = el('span', 'tag', 'только для ' + s.only.join(', ')); o.title = ok ? 'подходит активному хосту' : 'не подходит активному хосту'; r.appendChild(o); }
             const btn = (t, tip, f) => { const b = el('button', 'btn', t); b.title = tip; b.style.padding = '2px 8px'; b.onclick = f; r.appendChild(b); };
             btn('⧉', 'Копировать в буфер', () => useSnippet(s, 'copy'));
             btn('Вставить', 'Вставить в активный терминал без Enter', () => useSnippet(s, 'paste'));
             btn('▶', 'Выполнить в активном терминале (с подтверждением)', () => useSnippet(s, 'run'));
-            btn('⋯', 'Изменить или удалить', () => desktop.Menu.popup([{ label: 'Изменить…', click: async () => { await editSnippet(s); draw(); } }, { label: 'Дублировать', click: () => { snippets().push({ ...s, id: Math.random().toString(36).slice(2), name: s.name + ' (копия)' }); save(); draw(); } }, { label: 'Удалить', click: () => { state.snippets = snippets().filter((y) => y !== s); save(); draw(); } }]).catch(() => {}));
+            btn('⋯', 'Изменить или удалить', () => desktop.Menu.popup(s.source ? [{ label: 'Скопировать в мои команды', click: () => { const { source, ...rest } = s; snippets().push({ ...rest, id: Math.random().toString(36).slice(2) }); save(); mirrorSnippets(); draw(); } }] : [{ label: 'Изменить…', click: async () => { await editSnippet(s); mirrorSnippets(); draw(); } }, { label: 'Дублировать', click: () => { snippets().push({ ...s, id: Math.random().toString(36).slice(2), name: s.name + ' (копия)' }); save(); mirrorSnippets(); draw(); } }, { label: 'Удалить', click: () => { state.snippets = snippets().filter((y) => y !== s); save(); mirrorSnippets(); draw(); } }]).catch(() => {}));
             body.appendChild(r);
           }
         }
@@ -690,7 +773,7 @@ async function snippetsTransfer() {
     else {
       const list = JSON.parse(await desktop.fs.readFile(p.trim(), 'utf8')); if (!Array.isArray(list)) throw new Error('ожидался список команд');
       let n = 0; for (const r of list) { if (!r || !r.name || !r.text) continue; if (snippets().some((x) => x.name === r.name && x.text === r.text)) continue; snippets().push({ id: Math.random().toString(36).slice(2), name: String(r.name), text: String(r.text), folder: String(r.folder || ''), tags: SN.parseTags((r.tags || []).join(',')), only: SN.parseTags((r.only || []).join(',')), envFile: String(r.envFile || '') }); n++; }
-      save(); note('Добавлено команд: ' + n);
+      save(); mirrorSnippets(); note('Добавлено команд: ' + n);
     }
   } catch (e) { note('Не получилось: ' + e.message, 9000); }
 }
@@ -1507,14 +1590,29 @@ async function openHostInCode(alias) {
   if (/not recognized|не является|ENOENT|not found|не найден/i.test(r.err)) return note('Команда `code` не найдена (см. «Подготовить VS Code»).', 12000);
   note('Открываю ' + alias + ' в VS Code (Remote-SSH). Первый раз он ставит на сервер свой агент — это занимает минуту.', 12000);
 }
+const VSIX = window.OpsCore.vsix;
+// The companion extension ships inside the app: it is written next to the other temporary files and installed with `code --install-extension`.
+async function writeVsix() {
+  const dir = await opsPath('tmp'); await desktop.fs.mkdir(dir, { recursive: true }).catch(() => {}); const f = joinP(dir, VSIX.name);
+  await desktop.fs.writeFile(f, VSIX.b64, 'base64').catch(() => {});
+  const st = await desktop.fs.stat(f).catch(() => null);
+  if (!st || st.size !== VSIX.size) { // the file API wrote the text itself: decode it with the system
+    const t = f + '.b64'; await desktop.fs.writeFile(t, VSIX.b64, 'utf8');
+    const r = isWin ? await runCmd('powershell', ['-NoProfile', '-Command', "[IO.File]::WriteAllBytes('" + f.replace(/'/g, "''") + "',[Convert]::FromBase64String((Get-Content -Raw '" + t.replace(/'/g, "''") + "')))"]) : await runCmd('sh', ['-c', 'base64 -d < "$1" > "$2"', 'sh', t, f]);
+    await desktop.fs.rm(t).catch(() => {}); const st2 = await desktop.fs.stat(f).catch(() => null);
+    if (!st2 || st2.size !== VSIX.size) throw new Error('файл расширения не записался: ' + firstLine(r.err));
+  }
+  return f;
+}
 async function prepareVSCode() {
   const v = await codeAvailable();
   if (!v) { await ensureComponent('code'); return; }
   if (!v) return note('VS Code (команда `code`) не найден. Установите VS Code (code.visualstudio.com) и перезапустите приложение.', 15000);
   const exts = [['ms-vscode-remote.remote-ssh', 'Remote-SSH — работа на хостах'], ['anthropic.claude-code', 'Claude Code — claude внутри VS Code'], ['redhat.ansible', 'Ansible (необязательно)']];
-  if (!(await confirmBox('Подготовить VS Code ' + v + '?', exts.map(([id, d]) => 'code --install-extension ' + id + '   # ' + d), 'Установить'))) return;
+  if (!(await confirmBox('Подготовить VS Code ' + v + '?', [...exts.map(([id, d]) => 'code --install-extension ' + id + '   # ' + d), 'code --install-extension ' + VSIX.name + '   # Ops Deck: Jira и GitLab из VS Code через приложение (без токенов в редакторе)'], 'Установить'))) return;
   const out = [];
   for (const [id] of exts) { const r = await codeRun(['--install-extension', id, '--force'], 120000); out.push(id + ': ' + (firstLine(r.out + r.err) || 'ok')); }
+  try { const f = await writeVsix(); const r = await codeRun(['--install-extension', f, '--force'], 120000); out.push('Ops Deck: ' + (firstLine(r.out + r.err) || 'ok')); } catch (e) { out.push('Ops Deck: не установлено (' + e.message + ')'); }
   note(out.join(' · '), 20000);
 }
 
@@ -2227,7 +2325,10 @@ async function integrationsDialog() {
           if (i.kind === 'gitlab' && (await confirmBox('Отозвать токен ещё и на сервере GitLab?', ['Токен перестанет работать везде, где вы его использовали.'], 'Отозвать на сервере'))) {
             const rr = await integrationRequest(i.id, 'DELETE', '/personal_access_tokens/self'); if (!rr.ok) note('На сервере не отозван: ' + (rr.error || rr.status) + '. Отзовите вручную в профиле GitLab.', 12000);
           } else if (i.kind !== 'gitlab') note('На сервере отзовите токен вручную: профиль → токены доступа.', 9000);
-          await deleteToken(intSecret(i.id)); IG.revokeIntegration(state, i.id); save(); draw();
+          await deleteToken(intSecret(i.id)); IG.revokeIntegration(state, i.id);
+          const mine = IG.liveGrants(state.ui.pushGrants).filter((g) => g.integration === i.id);
+          if (mine.length && (await confirmBox('Удалить и запомненные разрешения?', ['Для «' + i.name + '» запомнено разрешений Claude: ' + mine.length + '.', 'Без токена они всё равно не сработают, но после нового токена снова начнут действовать, если их оставить.', '', '«Отмена» — оставить их.'], 'Удалить разрешения'))) state.ui.pushGrants = (state.ui.pushGrants || []).filter((g) => g.integration !== i.id);
+          save(); draw();
         });
         btn('Удалить', async () => {
           if (!(await dialog({ title: 'Удалить интеграцию «' + i.name + '»?', text: 'Токен, привязки проектов и хостов и запомненные разрешения push будут удалены.', ok: 'Удалить', danger: true }))) return;
@@ -2845,7 +2946,7 @@ async function main() {
   isWin = (await desktop.os.platform().catch(() => '')) === 'win32';
   desktop.app.dock.setIcon(icon()).catch(() => {});
   desktop.window.setOptions({ width: 1280, height: 800, minWidth: 900, minHeight: 560 }).catch(() => {});
-  await load(); pruneLogs();
+  await load(); pruneLogs(); restoreSnippets().then(loadSources).catch(() => {});
   await detectNauclaude(); providers();
   await seedProjects();
   render(); renderTabs();
@@ -2881,8 +2982,8 @@ async function main() {
     { label: 'Расход токенов…', click: usageDialog },
   ]).catch(() => {});
   $('b-cmd-menu').onclick = () => desktop.Menu.popup([
-    ...snippets().filter((s) => SN.appliesTo(s, activeHostInfo())).slice(0, 25).flatMap((s) => [{ label: (s.folder ? s.folder + ' / ' : '') + s.name + '  — вставить', click: () => useSnippet(s, 'paste') }, { label: (s.folder ? s.folder + ' / ' : '') + s.name + '  — выполнить ▶', click: () => useSnippet(s, 'run') }]),
-    ...(snippets().length ? [{ type: 'separator' }] : []),
+    ...allSnippets().filter((s) => SN.appliesTo(s, activeHostInfo())).slice(0, 25).flatMap((s) => [{ label: (s.folder ? s.folder + ' / ' : '') + s.name + '  — вставить', click: () => useSnippet(s, 'paste') }, { label: (s.folder ? s.folder + ' / ' : '') + s.name + '  — выполнить ▶', click: () => useSnippet(s, 'run') }]),
+    ...(allSnippets().length ? [{ type: 'separator' }] : []),
     { label: 'Отправить во все SSH-вкладки…', click: () => broadcastDialog() },
     { label: 'SSH-туннель (проброс порта)…', click: tunnelDialog },
     { label: 'Копировать файлы на хост / с хоста (scp, rsync)…', click: copyFileDialog },
@@ -2918,4 +3019,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { testSource: async (p) => { sources().push({ name: 'тест', path: p }); await loadSources(); }, sourcesDialog, openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

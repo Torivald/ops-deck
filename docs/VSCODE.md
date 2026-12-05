@@ -13,7 +13,7 @@
 
 Настройки: `opsDeck.jiraPrefixes` (ключи проектов), `opsDeck.brokerDir` (если папка брокера нестандартная).
 
-Установка вручную: `cd vscode && npx @vscode/vsce package`, затем в VS Code «Extensions → … → Install from VSIX».
+Установка: «Настройки → VS Code → Подготовить VS Code» (расширение входит в приложение). Вручную: `node scripts/pack-vsix.js`, затем в VS Code «Extensions → … → Install from VSIX» и файл из `dist/`.
 
 Ограничение: обычный `git push` из VS Code идёт мимо приложения и использует ваши собственные учётные данные Git. Правила «пуш в существующую ветку только с подтверждением» относятся к Claude и к коммитам через API приложения. Force-push блокируется только там, где пуш выполняет Claude или приложение.
 

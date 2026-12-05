@@ -64,4 +64,27 @@ function grouped(list, { query = '', tag = '' } = {}) {
   return [...out.entries()].sort((a, b) => (a[0] === '' ? -1 : b[0] === '' ? 1 : a[0].localeCompare(b[0], 'ru')));
 }
 
-module.exports = { findVars, parseEnv, applyVars, appliesTo, parseTags, grouped, shq };
+// ---- command sources (a local folder or a cloned git repository) ----
+// *.json: an array of commands or { commands: [...] } (the export format); *.sh / *.ps1 / *.txt: one command per file, the folder name is the folder,
+// optional header comments: "# name:", "# tags: a, b", "# only: prod", "# env: /path/to/file.env", "# description: ..."
+const clean = (r, folder, source) => ({ name: String(r.name).trim(), text: String(r.text).replace(/\s+$/, ''), folder: String(r.folder || folder || ''), tags: parseTags(Array.isArray(r.tags) ? r.tags.join(',') : r.tags), only: parseTags(Array.isArray(r.only) ? r.only.join(',') : r.only), envFile: String(r.envFile || ''), description: r.description ? String(r.description) : '', source });
+function parseScript(relPath, text, source) {
+  const parts = String(relPath).replace(/\\/g, '/').split('/'); const file = parts.pop(); const folder = parts.join(' / ');
+  const meta = {}; const body = [];
+  for (const line of String(text).split(/\r?\n/)) { const m = /^#\s*(name|tags|only|env|description)\s*:\s*(.*)$/i.exec(line); if (m && !body.some((l) => l.trim())) meta[m[1].toLowerCase()] = m[2].trim(); else body.push(line); }
+  const t = body.join('\n').replace(/^\s*\n/, '').replace(/\s+$/, ''); if (!t) return null;
+  return clean({ name: meta.name || file.replace(/\.[^.]+$/, ''), text: t, tags: meta.tags, only: meta.only, envFile: meta.env, description: meta.description }, folder, source);
+}
+function parseSourceFile(relPath, text, source) {
+  if (/\.json$/i.test(relPath)) {
+    let j; try { j = JSON.parse(text); } catch (e) { return []; }
+    const list = Array.isArray(j) ? j : Array.isArray(j && j.commands) ? j.commands : [];
+    const folder = String(relPath).replace(/\\/g, '/').split('/').slice(0, -1).join(' / ');
+    return list.filter((r) => r && r.name && r.text).map((r) => clean(r, folder, source));
+  }
+  if (/\.(sh|bash|ps1|txt)$/i.test(relPath)) { const r = parseScript(relPath, text, source); return r ? [r] : []; }
+  return [];
+}
+const SOURCE_FILE_RE = /\.(json|sh|bash|ps1|txt)$/i;
+
+module.exports = { parseScript, parseSourceFile, SOURCE_FILE_RE, findVars, parseEnv, applyVars, appliesTo, parseTags, grouped, shq };
