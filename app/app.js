@@ -869,6 +869,7 @@ async function testProvider(p) {
 const fieldCss = 'width:100%';
 // A dialog opened with embed() renders into a pane (settings window) instead of an overlay. Only the first modal() call takes the pane.
 let embedTarget = null;
+let zTop = 90; // every new dialog goes above the previous ones
 function embed(pane, fn) {
   embedTarget = pane; setTimeout(() => { if (embedTarget === pane) embedTarget = null; }, 3000);
   Promise.resolve().then(fn).catch((e) => note('Ошибка: ' + e.message, 9000));
@@ -887,7 +888,7 @@ function modal(build, width = 560) {
     });
   }
   return new Promise((resolve) => {
-    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:60px;z-index:90';
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:60px;z-index:' + (++zTop) + '';
     const box = el('div'); box.style.cssText = 'width:' + width + 'px;max-width:94%;height:fit-content;max-height:86vh;overflow:auto;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
     const close = (v) => { wrap.remove(); resolve(v); };
     wrap.appendChild(box); document.body.appendChild(wrap);
@@ -1770,7 +1771,7 @@ async function installBroker() {
 }
 function grantDialog(prefillPattern) {
   return new Promise((resolve) => {
-    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:60px;z-index:90';
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:60px;z-index:' + (++zTop) + '';
     const box = el('div'); box.style.cssText = 'width:640px;max-width:94%;height:fit-content;max-height:86vh;overflow:auto;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
     const render1 = () => {
       box.textContent = '';
@@ -1896,12 +1897,12 @@ async function integrationRequest(id, method, path, opts = {}) {
   try {
     await desktop.fs.writeFile(hf, '', 'utf8'); if (!isWin) await runCmd('chmod', ['600', hf]);
     await desktop.fs.writeFile(hf, Object.entries(headers).map(([k, v]) => k + ': ' + v).join('\n') + '\n', 'utf8');
-    const args = ['-sS', '-m', String(opts.timeout || 30), '-X', method, '-H', '@' + hf, '-w', '\n%{http_code}'];
+    const args = ['-sS', '-m', String(opts.timeout || 30), '-X', method, '-H', '@' + hf, '-w', '#HTTP#%{http_code}'];
     if (opts.body !== undefined) { await desktop.fs.writeFile(bf, JSON.stringify(opts.body), 'utf8'); args.push('--data-binary', '@' + bf); }
     if (i.certPem) { const pf = dir + (isWin ? '\\' : '/') + 'c-' + i.id + '.pem'; await desktop.fs.writeFile(pf, i.certPem, 'utf8'); args.push('--cacert', pf); }
     args.push(base + path);
     const r = await runCmd('curl', args);
-    const m = /\n(\d{3})\s*$/.exec(r.out);
+    const m = /#HTTP#(\d{3})\s*$/.exec(r.out);
     if (!m) return { ok: false, status: 0, error: firstLine(r.err) || 'нет ответа', certProblem: /SSL certificate|self[- ]signed|unable to get local issuer|certificate verify/i.test(r.err) };
     const text = r.out.slice(0, m.index); const status = +m[1]; let json; try { json = JSON.parse(text); } catch (e) { /* not json */ }
     return { ok: status >= 200 && status < 300, status, json, text, error: status >= 400 ? (json && (json.message || json.errorMessages?.[0] || json.error)) || 'HTTP ' + status : undefined };
@@ -2375,7 +2376,7 @@ async function settingsDialog(startSection) {
   ];
   const flat = SECTIONS.flatMap(([, l]) => l);
   return new Promise((resolve) => {
-    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;align-items:flex-start;padding-top:40px;z-index:90';
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;align-items:flex-start;padding-top:40px;z-index:' + (++zTop) + '';
     const win = el('div'); win.style.cssText = 'width:1020px;max-width:96%;height:min(660px,88vh);display:flex;background:#161a21;border:1px solid #2f3645;border-radius:12px;overflow:hidden';
     const nav = el('div'); nav.style.cssText = 'width:210px;flex:none;border-right:1px solid #2a3140;padding:12px 8px;overflow:auto;display:flex;flex-direction:column;gap:2px;background:#12161c';
     const pane = el('div'); pane.style.cssText = 'flex:1;min-width:0;padding:18px 20px;overflow:auto;display:flex;flex-direction:column;gap:10px';
@@ -2504,7 +2505,7 @@ async function permissionsPanel(action) {
   for (const [name, fn] of [['чтение ~/.ops-deck', () => desktop.fs.readdir('~/.ops-deck')], ['запись ~/.ops-deck/test', async () => { await desktop.fs.mkdir('~/.ops-deck', { recursive: true }); await desktop.fs.writeFile('~/.ops-deck/test.txt', 'ok', 'utf8'); return 'ok'; }]]) {
     try { await fn(); log.push('✓ ' + name); } catch (e) { log.push('✗ ' + name + ': ' + e.message); }
   }
-  const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.7);display:flex;justify-content:center;padding-top:60px;z-index:90';
+  const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.7);display:flex;justify-content:center;padding-top:60px;z-index:' + (++zTop) + '';
   const box = el('div'); box.style.cssText = 'width:720px;max-width:94%;height:fit-content;max-height:80vh;overflow:auto;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
   box.appendChild(el('div', '', 'Настройки · разрешения')).style.fontWeight = '600';
   box.appendChild(el('div', '', 'Если стоят ✗ с EPERM, разрешение «full-access» не выдано. «Запросить» показывает системный запрос, «Управлять» открывает список разрешений приложения.')).style.color = 'var(--muted)';
