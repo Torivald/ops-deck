@@ -3,6 +3,8 @@
 ## Unreleased
 
 ### Added
+- Claude access to Docker and Ansible through the broker (MCP tools `docker` and `ansible`). Docker: reading (ps, logs, stats, inspect, images) works at once on hosts the user granted; start/stop/restart/pause ask and can be remembered per host and container; exec, rm, prune and compose down ask every time; on prod hosts every change asks without remembering. Ansible: repos, playbooks, tags, inventory and files are read at once (secret files such as `.vault`, `cred`, keys are refused); check asks (rememberable); a real run asks every time and on prod only after a successful check with the same parameters. All of it lands in the journal and in the run history.
+
 - Ansible panel (Commands → Ansible): playbook repositories (local folder or git clone), playbook and inventory scan, tags, required `-e` variables (e.g. `hosts_target`), ready-made command lines from playbook comments, `--limit`, modes check+diff / check / real run, `-v`…`-vvvv`, `--forks`, `--become`, `--start-at-task`, `--skip-tags`, final command preview, syntax-check, ansible-lint, tags/hosts lists, inventory graph, galaxy install. Runner choice in settings: this computer, Docker image (user-set), WSL, SSH host, with a test button. Prod protection: a real run on `prod` hosts needs a fresh successful check with the same parameters or typing `prod`; run without `--limit` asks separately. Structured result (errors, recap, per task/host) plus raw log with filter; run history 30 days with repeat and compare; secrets are masked in history.
 - Core module `src/core/ansible.js` with tests (ini inventory, tag scan, command builder, runner wrappers, protection policy, output parser).
 

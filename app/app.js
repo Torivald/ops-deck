@@ -2331,12 +2331,85 @@ async function handleIntegrationRequest(req) {
   const shaped = M.shape(req.action, final.request.raw ? r.text : r.json, args);
   return respond(req.id, { status: 'ok', stdout: typeof shaped === 'string' ? shaped : JSON.stringify(shaped, null, 1) });
 }
+/* ---------- Claude access to Docker and Ansible (same broker, same rules as the panels) ---------- */
+const claudeChecks = { last: null };
+const clip = (t, n = 30000) => { t = String(t || ''); return t.length > n ? '…(обрезано)…\n' + t.slice(-n) : t; };
+async function askClaudeOp(req, cls, scopeRepo, scopeKey, title, lines, rememberLabel) {
+  const verdict = IG.policy(cls || 'none', { integration: req.kind, repo: scopeRepo, branch: scopeKey, grants: state.ui.pushGrants });
+  if (cls && verdict.verdict === 'allow') return true;
+  const ans = await approveIntegration({ title, lines, remember: cls && IG.REMEMBERABLE.has(cls) ? rememberLabel : undefined });
+  if (!ans) { journal(`OPS-USER-REFUSED ${req.kind} ${title}`); return false; }
+  if (ans.remember && cls && IG.REMEMBERABLE.has(cls)) { (state.ui.pushGrants = state.ui.pushGrants || []).push(IG.grantFor(req.kind, scopeRepo, scopeKey, ans.remember, Date.now(), cls)); save(); }
+  return true;
+}
+async function handleDockerRequest(req) {
+  const deny = (reason) => { journal(`DOCKER-DENY ${req.action}: ${reason}`); return respond(req.id, { status: 'denied', reason }); };
+  if (String(req.host || '').startsWith('-')) return deny('недопустимое имя хоста');
+  const known = resolveHostLoose(req.host); const alias = known || req.host;
+  if (!BRK.findGrant(grants(), alias, Date.now()) && !BRK.findGrant(grants(), req.host, Date.now())) return deny('нет доступа к хосту «' + req.host + '»: сначала выдайте его в Ops Deck (host_list)');
+  const a = req.args || {}; const host = state.hosts[alias] || { tags: [] }; const prod = (host.tags || []).includes('prod');
+  const map = { ps: 'ps', logs: 'logs', stats: 'stats', inspect: 'inspect', images: 'images', start: 'start', stop: 'stop', restart: 'restart', pause: 'pause', unpause: 'unpause', exec: 'execCmd', rm: 'rm', prune: 'prune', compose_up: 'composeUp', compose_pull: 'composePull', compose_restart: 'composeRestart', compose_down: 'composeDown' };
+  const kind = map[req.action]; if (!kind) return deny('неизвестное действие docker: ' + req.action);
+  let argv; try { argv = DK.cmd(kind, { id: a.container, ids: a.container ? [a.container] : undefined, tail: Math.min(+a.tail || 200, 2000), since: a.since, command: a.command, project: a.project, what: a.what, follow: false }); } catch (e) { return deny('параметры: ' + e.message); }
+  if (a.project !== undefined && !/^[\w.-]+$/.test(String(a.project))) return deny('имя проекта недопустимо');
+  if (kind === 'stats') argv = DK.cmd('stats');
+  const readOnly = DK.READ.includes(kind) || kind === 'execCmd' && false;
+  if (!readOnly) {
+    const always = ['execCmd', 'rm', 'prune', 'composeDown'].includes(kind);
+    const line = alias + ': ' + DK.shellLine(argv);
+    const ok = await askClaudeOp(req, always || prod ? null : 'docker_mutate', alias, a.container || a.project || '*', 'Claude просит Docker-действие' + (prod ? ' на PROD' : ''), [line, always ? 'Такое действие спрашивается каждый раз.' : prod ? 'Хост с тегом prod: без запоминания.' : ''].filter(Boolean), 'этого контейнера на этом хосте');
+    if (!ok) return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' });
+  }
+  journal(`DOCKER ${alias} ${DK.shellLine(argv)}`);
+  const r = await dockerRun(alias, argv);
+  if (kind === 'ps') return respond(req.id, { status: 'ok', stdout: JSON.stringify(DK.parsePs(r.out).map(({ labels, ...c }) => c), null, 1) });
+  if (kind === 'stats') return respond(req.id, { status: 'ok', stdout: JSON.stringify(DK.parseStats(r.out), null, 1) });
+  return respond(req.id, { status: r.err && !r.out ? 'error' : 'ok', reason: firstLine(r.err), stdout: clip(r.out + (r.err ? '\n' + r.err : '')) });
+}
+async function handleAnsibleRequest(req) {
+  const deny = (reason) => { journal(`ANSIBLE-DENY ${req.action}: ${reason}`); return respond(req.id, { status: 'denied', reason }); };
+  const a = req.args || {}; const repos = acfg().repos; const act = req.action;
+  if (act === 'repos') return respond(req.id, { status: 'ok', stdout: JSON.stringify(repos.map((r) => r.name)) });
+  const repo = repos.find((r) => r.name === a.repo) || (repos.length === 1 ? repos[0] : null); if (!repo) return deny('укажите repo: ' + repos.map((r) => r.name).join(', '));
+  const scan = await ansibleScan(repo.path);
+  if (act === 'playbooks') return respond(req.id, { status: 'ok', stdout: JSON.stringify(scan.playbooks.map((p) => ({ playbook: p.rel, tags: p.tags, requires_vars: p.need })), null, 1) });
+  const pb = scan.playbooks.find((p) => p.rel === a.playbook);
+  if (act === 'tags') return pb ? respond(req.id, { status: 'ok', stdout: JSON.stringify(pb.tags) }) : deny('нет такого плейбука');
+  const inv = scan.invs.find((i) => i.rel === a.inventory) || scan.invs[0] || null;
+  let invData = null; if (inv) { try { invData = AN.parseInventory(await desktop.fs.readFile(inv.full, 'utf8')); } catch (e) { /* unreadable */ } }
+  if (act === 'inventory') { if (!invData) return deny('inventory не найден'); return respond(req.id, { status: 'ok', stdout: JSON.stringify({ inventories: scan.invs.map((i) => i.rel), used: inv.rel, graph: AN.graph(invData), groups: Object.fromEntries(Object.keys(invData.groups).map((g) => [g, AN.groupHosts(invData, g)])) }, null, 1) }); }
+  if (act === 'file') {
+    const rel = String(a.path || ''); if (!rel || /(^|[\\/])\.\.([\\/]|$)|^[\\/]|^[A-Za-z]:/.test(rel)) return deny('недопустимый путь');
+    if (/(^|[\\/])(\.vault[^\\/]*|[^\\/]*vault[^\\/]*\.ya?ml|cred|credentials?|\.ssh|[^\\/]*\.(pem|key|pfx|kdbx))([\\/]|$)/i.test(rel)) return deny('файлы с секретами для Claude недоступны');
+    try { return respond(req.id, { status: 'ok', stdout: clip(await desktop.fs.readFile(joinP(repo.path, ...rel.split(/[\\/]/)), 'utf8'), 60000) }); } catch (e) { return deny('файл не читается'); }
+  }
+  if (act !== 'check' && act !== 'run') return deny('неизвестное действие ansible: ' + act);
+  if (!pb) return deny('нет такого плейбука');
+  const params = { playbook: pb.rel, inventory: inv ? inv.rel : '', limit: a.limit || '', tags: a.tags || [], skipTags: [], mode: act === 'run' ? 'run' : 'checkdiff', verbosity: Math.min(+a.verbosity || 0, 4), extraVars: a.extra_vars || {}, become: false };
+  let argv; try { argv = AN.buildArgv(params); } catch (e) { return deny('параметры: ' + e.message); }
+  const names = invData ? (params.limit ? params.limit.split(/[,:]/).flatMap((x) => (invData.groups[x] ? AN.groupHosts(invData, x) : [x])) : Object.keys(invData.hostVars)) : [];
+  const hs = [...new Set(names)].map((n) => ({ name: n, tags: (state.hosts[n] || state.hosts[(invData.hostVars[n] || {}).ansible_ssh_host] || { tags: [] }).tags || [] }));
+  const pol = AN.runPolicy(params, hs, claudeChecks.last, Date.now());
+  if (act === 'run' && pol.needs.includes('check-or-type-prod')) return deny('на prod сначала нужен успешный check с теми же параметрами (action check)');
+  const lines = ['Репозиторий: ' + repo.name, 'Команда: ' + AN.shellLine(argv), 'Хосты: ' + (hs.map((h) => h.name).slice(0, 12).join(', ') || 'все из inventory') + (pol.prod.length ? '  · PROD: ' + pol.prod.join(', ') : '')];
+  if (act === 'run' && pol.needs.includes('nolimit')) lines.push('БЕЗ --limit: затронет все хосты inventory.');
+  const cls = act === 'check' ? 'ansible_check' : pol.prod.length || pol.needs.includes('nolimit') ? null : 'ansible_run';
+  const ok = await askClaudeOp(req, cls, repo.name, pb.rel + '|' + params.limit, act === 'check' ? 'Claude просит проверку Ansible (check)' : 'Claude просит РЕАЛЬНЫЙ запуск Ansible', lines, 'этого плейбука и этих хостов');
+  if (!ok) return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' });
+  journal(`ANSIBLE ${act} ${AN.shellLine(argv)}`);
+  const run = AN.wrap(await ansibleRunner(), argv, repo.path); const r = await runCmd(run.file, run.args, run.cwd ? { cwd: run.cwd } : undefined); const text = r.out + (r.err ? '\n' + r.err : ''); const res = AN.parseOutput(text);
+  if (act === 'check') claudeChecks.last = { params: Object.assign({}, params, { mode: 'check' }), ok: res.finished && !res.failed, at: Date.now() };
+  try { const h = await ansibleHistory(); h.push(AN.historyEntry(params, hs.map((x) => x.name), res, text, Date.now())); await ansibleSaveHistory(h); } catch (e) { /* history is optional */ }
+  return respond(req.id, { status: 'ok', stdout: JSON.stringify({ finished: res.finished, failed: res.failed, changed: res.changed, recap: res.recap, errors: res.errors.slice(0, 20) }, null, 1) + '\n\n' + clip(text, 20000) });
+}
 async function handleRequest(file) {
   const path = BROKER + '/requests/' + file;
   let req; try { req = JSON.parse(await desktop.fs.readFile(path, 'utf8')); } catch (e) { return; }
   await desktop.fs.rm(path, { force: true }).catch(() => {});
   if (!req.id || !/^[\w-]+$/.test(req.id)) return;
   if (req.kind === 'integration') return handleIntegrationRequest(req);
+  if (req.kind === 'docker') return handleDockerRequest(req);
+  if (req.kind === 'ansible') return handleAnsibleRequest(req);
   if (String(req.host).startsWith('-')) return respond(req.id, { status: 'denied', reason: 'недопустимое имя хоста' });
   const known = resolveHostLoose(req.host);
   const grantOnly = !known && BRK.findGrant(grants(), req.host, Date.now());
@@ -3264,4 +3337,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { dockerDialog, ansibleDialog, ansibleAddRepo: (n, p) => { acfg().repos.push({ name: n, path: p }); }, testSource: async (p) => { sources().push({ name: 'тест', path: p }); await loadSources(); }, sourcesDialog, openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { handleDockerRequest, handleAnsibleRequest, dockerDialog, ansibleDialog, ansibleAddRepo: (n, p) => { acfg().repos.push({ name: n, path: p }); }, testSource: async (p) => { sources().push({ name: 'тест', path: p }); await loadSources(); }, sourcesDialog, openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

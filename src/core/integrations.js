@@ -82,6 +82,9 @@ function resolve(state, kind, { project, host } = {}) {
 // allow = no question; ask = the user confirms each time (can be remembered for repo+branch for an hour/day/week/forever);
 // deny = never, and there is no override of any kind.
 const ACTIONS = {
+  docker_mutate: 'ask',     // start/stop/restart/pause of a container on a host (remembered per host + container)
+  ansible_check: 'ask',     // ansible check run (remembered per playbook)
+  ansible_run: 'ask',       // real ansible run (remembered per playbook + limit, never on prod hosts)
   read: 'allow',            // repository, files, MRs, jobs and logs, pipelines, issues, worklogs
   create_branch: 'allow',   // a NEW branch
   push_new_branch: 'allow', // commits to a branch Claude created in this session
@@ -108,7 +111,7 @@ function isForcePush(argsOrText) {
 const DURATIONS = { hour: 3600e3, day: 864e5, week: 7 * 864e5, forever: 0 };
 // What can be remembered. A grant covers exactly one kind of action (a push grant never covers a merge) in one repository and one scope:
 // push_existing: the branch; pipeline_run: the ref ('*' for a retry); pipeline_cancel: '*'; merge_mr: 'mr!<iid>' (one merge request).
-const REMEMBERABLE = new Set(['push_existing', 'pipeline_run', 'pipeline_cancel', 'merge_mr']);
+const REMEMBERABLE = new Set(['push_existing', 'pipeline_run', 'pipeline_cancel', 'merge_mr', 'docker_mutate', 'ansible_check', 'ansible_run']);
 function grantFor(integration, repo, branch, duration, now = Date.now(), action = 'push_existing') {
   if (!(duration in DURATIONS)) throw new Error('duration: hour|day|week|forever');
   if (!REMEMBERABLE.has(action)) throw new Error('this action cannot be remembered: ' + action);

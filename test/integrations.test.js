@@ -90,3 +90,12 @@ test('policy: read and MR free, existing branch and merge ask, remembered per re
   assert.strictEqual(I.grantFor('i', 'r', 'b', 'forever').expires, 0);
   assert.throws(() => I.grantFor('i', 'r', 'b', 'year'));
 });
+
+test('docker/ansible actions are remembered per scope and never cover other kinds', () => {
+  const IGm = require('../src/core/integrations.js');
+  for (const a of ['docker_mutate', 'ansible_check', 'ansible_run']) assert.ok(IGm.REMEMBERABLE.has(a));
+  const g = IGm.grantFor('docker', 'h1', 'web-1', 'hour', 1000, 'docker_mutate');
+  assert.strictEqual(IGm.policy('docker_mutate', { integration: 'docker', repo: 'h1', branch: 'web-1', grants: [g], now: 2000 }).verdict, 'allow');
+  assert.strictEqual(IGm.policy('docker_mutate', { integration: 'docker', repo: 'h1', branch: 'db-1', grants: [g], now: 2000 }).verdict, 'ask');
+  assert.strictEqual(IGm.policy('ansible_run', { integration: 'docker', repo: 'h1', branch: 'web-1', grants: [g], now: 2000 }).verdict, 'ask');
+});

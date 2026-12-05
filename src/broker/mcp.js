@@ -49,12 +49,22 @@ const TOOLS = [
     description: 'Read PUBLIC github.com repositories through the Ops Deck app (read only): gh_repo{repo}, gh_tree{repo,path?,ref?}, gh_file{repo,path,ref?}, gh_issues{repo,state?}, gh_releases{repo}. repo = owner/name.',
     inputSchema: { type: 'object', properties: { action: { type: 'string' }, integration: { type: 'string' }, args: { type: 'object' } }, required: ['action'], additionalProperties: true },
   },
+  {
+    name: 'docker',
+    description: 'Docker on a host you were granted (host_list), through Ops Deck. Reading is immediate: ps{}, logs{container,tail?,since?}, stats{}, inspect{container}, images{}. Changes ask the user: start/stop/restart/pause/unpause{container} (can be remembered by the user); exec{container,command}, rm{container}, prune and compose down always ask every time. On prod hosts everything except reading asks.',
+    inputSchema: { type: 'object', properties: { host: { type: 'string' }, action: { type: 'string' }, args: { type: 'object' } }, required: ['host', 'action'], additionalProperties: true },
+  },
+  {
+    name: 'ansible',
+    description: 'Ansible repos the user connected in Ops Deck. Reading is immediate: repos{}, playbooks{repo}, tags{repo,playbook}, inventory{repo,inventory?} (hosts and groups), file{repo,path}. check{repo,playbook,inventory?,limit?,tags?,extra_vars?} runs --check --diff and asks the user (can be remembered). run{...same} is a real run: asks every time; on prod hosts only after a successful check with the same parameters. Never tries to bypass a refusal.',
+    inputSchema: { type: 'object', properties: { action: { type: 'string' }, args: { type: 'object' } }, required: ['action'], additionalProperties: true },
+  },
 ];
 
-async function integrationCall(params, provider = 'gitlab') {
+async function integrationCall(params, provider = 'gitlab', kind = 'integration') {
   const id = crypto.randomUUID();
   const tmp = path.join(REQ, id + '.tmp');
-  fs.writeFileSync(tmp, JSON.stringify({ id, kind: 'integration', provider, action: params.action, integration: params.integration, args: params.args || {}, cwd: process.cwd(), ts: Date.now() }));
+  fs.writeFileSync(tmp, JSON.stringify({ id, kind, provider, host: params.host, action: params.action, integration: params.integration, args: params.args || {}, cwd: process.cwd(), ts: Date.now() }));
   fs.renameSync(tmp, path.join(REQ, id + '.json'));
   const resFile = path.join(RES, id + '.json');
   const until = Date.now() + WAIT_MS;
@@ -108,7 +118,7 @@ async function handle(m) {
   if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
   if (method === 'tools/call') {
     const name = params && params.name;
-    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : name === 'integration_list' ? integrationList() : name === 'gitlab' || name === 'jira' || name === 'github' ? await integrationCall(params.arguments || {}, name) : text('unknown tool', true);
+    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : name === 'integration_list' ? integrationList() : name === 'gitlab' || name === 'jira' || name === 'github' ? await integrationCall(params.arguments || {}, name) : name === 'docker' || name === 'ansible' ? await integrationCall(params.arguments || {}, name, name) : text('unknown tool', true);
     return send({ jsonrpc: '2.0', id, result: out });
   }
   if (id !== undefined && id !== null) send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'method not found' } });
