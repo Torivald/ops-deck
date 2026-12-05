@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -1602,12 +1602,12 @@ function integrationForRequest(req) {
 }
 async function handleIntegrationRequest(req) {
   const deny = (reason) => { journal(`INT-DENY ${req.action}: ${reason}`); return respond(req.id, { status: 'denied', reason }); };
-  if (!GL.ACTIONS[req.action]) return deny('неизвестное действие ' + req.action);
+  const M = ({ gitlab: GL, jira: JR, github: GHB })[req.provider || 'gitlab']; if (!M || !M.ACTIONS[req.action]) return deny('неизвестное действие ' + req.action);
   const who = integrationForRequest(req); if (who.error) return deny(who.error);
   const integ = state.integrations[who.id];
   if (integ.revoked) return deny('токен интеграции отозван');
   const args = req.args || {};
-  const plan = GL.plan(req.action, args); if (plan.error) return deny(plan.error);
+  const plan = M.plan(req.action, args); if (plan.error) return deny(plan.error);
   const bkey = who.id + '|' + String(args.project || '').toLowerCase() + '|' + args.branch;
   let cls = plan.policy;
   if (req.action === 'gl_commit' && !claudeBranches.has(bkey)) cls = 'push_existing';
@@ -1622,12 +1622,12 @@ async function handleIntegrationRequest(req) {
     if (plan.commit) { if (!ans.message) return deny('сообщение коммита не задано'); message = ans.message; }
     if (ans.remember && cls === 'push_existing') { (state.ui.pushGrants = state.ui.pushGrants || []).push(IG.grantFor(who.id, args.project, args.branch, ans.remember)); save(); }
   }
-  const final = GL.plan(req.action, { ...args, message });
+  const final = M.plan(req.action, { ...args, message });
   journal(`INT-RUN ${integ.name} ${final.summary}`);
-  const r = await integrationRequest(who.id, final.request.method, final.request.path, { body: final.request.body, headers: final.request.raw ? { Accept: '*/*' } : undefined });
+  const r = await integrationRequest(who.id, final.request.method, final.request.path, { body: final.request.body, headers: final.request.raw ? { Accept: final.request.accept || '*/*' } : undefined });
   if (!r.ok) return respond(req.id, { status: 'error', reason: (r.certProblem ? 'сертификат сервера не прошёл проверку: откройте Интеграции → Проверить и подтвердите сертификат. ' : '') + (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || '') });
   if (req.action === 'gl_create_branch') claudeBranches.add(who.id + '|' + String(args.project).toLowerCase() + '|' + args.branch);
-  const shaped = GL.shape(req.action, final.request.raw ? r.text : r.json, args);
+  const shaped = M.shape(req.action, final.request.raw ? r.text : r.json, args);
   return respond(req.id, { status: 'ok', stdout: typeof shaped === 'string' ? shaped : JSON.stringify(shaped, null, 1) });
 }
 async function handleRequest(file) {

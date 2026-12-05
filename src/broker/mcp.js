@@ -39,12 +39,22 @@ const TOOLS = [
     description: 'Work with GitLab through the Ops Deck app (it holds the token; you never see it). Reading is free: gl_projects{q}, gl_tree{project,path?,ref?}, gl_file{project,path,ref?}, gl_branches{project,search?}, gl_mrs{project,state?}, gl_mr{project,iid}, gl_pipelines{project,ref?,status?}, gl_jobs{project,pipeline}, gl_job_log{project,job,max_chars?}. Writing: gl_create_branch{project,branch,ref}, gl_commit{project,branch,message,actions:[{action:create|update|delete|move,file_path,content?,previous_path?}]}, gl_create_mr{project,source,target?,title,description?} are allowed on NEW branches you created; a commit to an EXISTING branch, gl_merge_mr{project,iid}, gl_pipeline_run{project,ref,variables?}, gl_pipeline_retry/gl_pipeline_cancel{project,pipeline} make the app ask the user each time. The user always sees and may edit the commit message. Force-push, deleting branches/tags, runners, CI variables are impossible. project = path like group/repo.',
     inputSchema: { type: 'object', properties: { action: { type: 'string' }, integration: { type: 'string', description: 'Integration name from integration_list; optional when there is one GitLab or a default for this folder' }, args: { type: 'object' } }, required: ['action'], additionalProperties: true },
   },
+  {
+    name: 'jira',
+    description: 'Read Jira through the Ops Deck app (read only; it holds the token). jira_issue{key}, jira_comments{key}, jira_search{jql,max?}. You cannot write to Jira: worklogs are published by the user with their own button.',
+    inputSchema: { type: 'object', properties: { action: { type: 'string' }, integration: { type: 'string', description: 'Integration name from integration_list; optional when there is one Jira or a default for this folder' }, args: { type: 'object' } }, required: ['action'], additionalProperties: true },
+  },
+  {
+    name: 'github',
+    description: 'Read PUBLIC github.com repositories through the Ops Deck app (read only): gh_repo{repo}, gh_tree{repo,path?,ref?}, gh_file{repo,path,ref?}, gh_issues{repo,state?}, gh_releases{repo}. repo = owner/name.',
+    inputSchema: { type: 'object', properties: { action: { type: 'string' }, integration: { type: 'string' }, args: { type: 'object' } }, required: ['action'], additionalProperties: true },
+  },
 ];
 
-async function integrationCall(params) {
+async function integrationCall(params, provider = 'gitlab') {
   const id = crypto.randomUUID();
   const tmp = path.join(REQ, id + '.tmp');
-  fs.writeFileSync(tmp, JSON.stringify({ id, kind: 'integration', provider: 'gitlab', action: params.action, integration: params.integration, args: params.args || {}, cwd: process.cwd(), ts: Date.now() }));
+  fs.writeFileSync(tmp, JSON.stringify({ id, kind: 'integration', provider, action: params.action, integration: params.integration, args: params.args || {}, cwd: process.cwd(), ts: Date.now() }));
   fs.renameSync(tmp, path.join(REQ, id + '.json'));
   const resFile = path.join(RES, id + '.json');
   const until = Date.now() + WAIT_MS;
@@ -98,7 +108,7 @@ async function handle(m) {
   if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
   if (method === 'tools/call') {
     const name = params && params.name;
-    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : name === 'integration_list' ? integrationList() : name === 'gitlab' ? await integrationCall(params.arguments || {}) : text('unknown tool', true);
+    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : name === 'integration_list' ? integrationList() : name === 'gitlab' || name === 'jira' || name === 'github' ? await integrationCall(params.arguments || {}, name) : text('unknown tool', true);
     return send({ jsonrpc: '2.0', id, result: out });
   }
   if (id !== undefined && id !== null) send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'method not found' } });
