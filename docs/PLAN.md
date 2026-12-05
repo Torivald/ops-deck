@@ -42,7 +42,7 @@
 - Jira project keys are filled in by each user in Settings (different people, different projects).
 - Do not depend on tool versions: when a component is missing or too old (curl, python, docker, ansible, other packages), the app offers to install it and installs it after confirmation. Applies to every component.
 - Reminder tomorrow: check Jira on Windows, full v0.0.2 release, private repo torivald-kit.
-- VS Code stages 2-3 start after the items above.
+- VS Code stage 2 started: `vscode/` companion extension (Jira issue, MRs, pipelines, create MR, run pipeline, commit key helper) talks to the app through the broker folder, so tokens, bindings, approvals and the force-push ban are the same. Stage 3 (embedded editor) later.
 
 ## Design
 Mockups and a design system before code; dark and light themes; prod hosts clearly highlighted; accessibility checked.

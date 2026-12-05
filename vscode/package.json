@@ -1,0 +1,30 @@
+{
+  "name": "ops-deck-companion",
+  "displayName": "Ops Deck",
+  "description": "Jira and GitLab from VS Code through the Ops Deck app: same tokens, bindings and Claude rules, no secrets in the editor.",
+  "version": "0.0.1",
+  "publisher": "ops-deck",
+  "license": "MIT",
+  "engines": { "vscode": "^1.80.0" },
+  "categories": ["SCM Providers", "Other"],
+  "activationEvents": ["onStartupFinished"],
+  "main": "./extension.js",
+  "contributes": {
+    "commands": [
+      { "command": "opsDeck.menu", "title": "Ops Deck: меню" },
+      { "command": "opsDeck.jiraIssue", "title": "Ops Deck: задача Jira…" },
+      { "command": "opsDeck.mergeRequests", "title": "Ops Deck: merge requests репозитория" },
+      { "command": "opsDeck.pipelines", "title": "Ops Deck: пайплайны репозитория" },
+      { "command": "opsDeck.createMr", "title": "Ops Deck: создать merge request из этой ветки…" },
+      { "command": "opsDeck.runPipeline", "title": "Ops Deck: запустить пайплайн этой ветки…" },
+      { "command": "opsDeck.commitKey", "title": "Ops Deck: вставить ключ задачи в сообщение коммита" }
+    ],
+    "configuration": {
+      "title": "Ops Deck",
+      "properties": {
+        "opsDeck.brokerDir": { "type": "string", "default": "", "description": "Папка брокера приложения. Пусто: ~/.ops-deck/broker" },
+        "opsDeck.jiraPrefixes": { "type": "array", "items": { "type": "string" }, "default": [], "description": "Ключи проектов Jira (например SCUNI). Пусто: любые." }
+      }
+    }
+  }
+}

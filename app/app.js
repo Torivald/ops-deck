@@ -502,11 +502,15 @@ async function copyFileDialog() {
   const local = await dialog({ title: up ? 'Локальный файл или папка' : 'Куда сохранить локально', text: up ? 'Полный путь на этом компьютере.' : 'Полный путь папки или файла на этом компьютере.', value: '', ok: 'Дальше' }); if (!local) return;
   const remote = await dialog({ title: up ? 'Куда положить на ' + alias : 'Что скачать с ' + alias, text: 'Путь на хосте, например /tmp/ или /var/log/syslog.', value: up ? '/tmp/' : '', ok: 'Дальше' }); if (!remote) return;
   if (/[\r\n]/.test(local + remote)) return note('В пути нельзя переводы строк.');
+  const tool = await pickFrom('Чем копировать?', ['scp (просто и надёжно)', 'rsync (только изменения, докачка)', 'rsync: пробный запуск, ничего не меняет']); if (!tool) return;
+  const useRsync = tool.startsWith('rsync'); const dry = tool.includes('пробный');
+  if (!(await ensureComponent(useRsync ? 'rsync' : 'scp', useRsync ? 'Для rsync нужна программа rsync и на этом компьютере, и на хосте.' : undefined))) return;
   const recursive = /[\\/]$/.test(local) || (!up && /\/$/.test(remote));
-  const args = ['scp', ...(recursive ? ['-r'] : []), ...(up ? [q(local), q(alias + ':' + remote)] : [q(alias + ':' + remote), q(local)])];
-  if (!(await confirmBox('Скопировать файл?', [up ? local + '  →  ' + alias + ':' + remote : alias + ':' + remote + '  →  ' + local, 'Откроется терминал с командой scp: пароль или ключ спросит он сам.'], 'Копировать'))) return;
+  const from = up ? q(local) : q(alias + ':' + remote), to = up ? q(alias + ':' + remote) : q(local);
+  const args = useRsync ? ['rsync', '-avh', '--progress', ...(dry ? ['--dry-run'] : []), from, to] : ['scp', ...(recursive ? ['-r'] : []), from, to];
+  if (!(await confirmBox(dry ? 'Пробный запуск rsync' : 'Скопировать файл?', [up ? local + '  →  ' + alias + ':' + remote : alias + ':' + remote + '  →  ' + local, 'Команда: ' + args.join(' '), 'Откроется терминал: пароль или ключ спросит он сам.'], dry ? 'Показать, что изменится' : 'Копировать'))) return;
   const line = args.join(' ');
-  const tb = addTab('scp · ' + alias, 'scp', shellCandidates(), undefined, () => line); tb.sshAlias = null;
+  const tb = addTab((useRsync ? 'rsync · ' : 'scp · ') + alias, 'scp', shellCandidates(), undefined, () => line); tb.sshAlias = null;
 }
 
 // Old logs are removed once a day (default: older than 30 days; 0 = keep forever).
@@ -2857,7 +2861,7 @@ async function main() {
     ...(snippets().length ? [{ type: 'separator' }] : []),
     { label: 'Отправить во все SSH-вкладки…', click: () => broadcastDialog() },
     { label: 'SSH-туннель (проброс порта)…', click: tunnelDialog },
-    { label: 'Копировать файл на хост / с хоста…', click: copyFileDialog },
+    { label: 'Копировать файлы на хост / с хоста (scp, rsync)…', click: copyFileDialog },
     { label: 'Сохранённые команды…', click: snippetsDialog },
   ]).catch(() => {});
   $('b-int-menu').onclick = () => desktop.Menu.popup([
