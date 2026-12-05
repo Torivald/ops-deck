@@ -168,7 +168,7 @@ async function newFolder(parentId) {
   if (name && name.trim()) { const id = T.createFolder(state, parentId, name.trim()); if (parentId) state.folders[parentId].collapsed = false; save(); render(); return id; }
 }
 function folderMenu(r) {
-  if (r.virtual) return emptyMenu();
+  if (r.virtual) return emptyMenu(true);
   desktop.Menu.popup([
     { label: 'Новый подсписок…', click: () => newFolder(r.id) },
     { label: 'Переименовать…', click: async () => { const n = await dialog({ title: 'Переименовать', value: r.name, ok: 'Сохранить' }); if (n) { T.renameFolder(state, r.id, n); save(); render(); } } },
@@ -180,8 +180,14 @@ function folderMenu(r) {
     { label: 'Удалить папку вместе с хостами (' + T.hostsIn(state, r.id).length + ')', click: async () => { const n = T.hostsIn(state, r.id).length; if (await dialog({ title: 'Удалить «' + r.name + '» и хосты?', text: 'Будут удалены папка, подпапки и ' + n + ' хост(ов) из Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; при повторном импорте эти хосты не вернутся (вернуть: меню «Хосты» → «Вернуть удалённые»).', ok: 'Удалить всё', danger: true })) { T.deleteFolderWithHosts(state, r.id); save(); render(); note('Удалено хостов: ' + n); } } },
   ]).catch(() => {});
 }
-function emptyMenu() {
+function emptyMenu(loose) {
+  const lc = T.looseHosts(state).length;
   desktop.Menu.popup([
+    ...(loose ? [
+      { label: 'Удалить хосты…', click: () => deleteHostsDialog('') },
+      { label: 'Удалить все хосты без списка (' + lc + ')', enabled: lc > 0, click: async () => { if (await dialog({ title: 'Удалить ' + lc + ' хост(ов) без списка?', text: 'Хосты исчезнут из Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; при повторном импорте они не вернутся.', ok: 'Удалить всё', danger: true })) { T.deleteHosts(state, T.looseHosts(state)); save(); render(); note('Удалено хостов: ' + lc); } } },
+      { type: 'separator' },
+    ] : []),
     { label: 'Новая папка…', click: () => newFolder(null) },
     { label: 'Свернуть всё', click: () => { T.setAllCollapsed(state, true); save(); render(); } },
     { label: 'Развернуть всё', click: () => { T.setAllCollapsed(state, false); save(); render(); } },
@@ -211,6 +217,41 @@ function hostMenu(r) {
 }
 
 /* ---------- import from ~/.ssh/config ---------- */
+function deleteHostsDialog(prefill) {
+  return modal((box, close) => {
+    box.appendChild(el('div', '', 'Удалить хосты')).style.fontWeight = '600';
+    box.appendChild(el('div', '', 'Отметьте хосты, которые нужно убрать из Ops Deck. Ваши ssh-config, ansible и SecureCRT не меняются; при повторном импорте удалённые хосты не вернутся.')).style.cssText = 'color:var(--muted);font-size:12px';
+    const f = el('input'); f.placeholder = 'Фильтр по имени или адресу'; f.value = prefill || ''; f.setAttribute('aria-label', 'Фильтр'); box.appendChild(f);
+    const bar = el('div'); bar.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap'; box.appendChild(bar);
+    const list = el('div'); list.style.cssText = 'max-height:340px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px'; box.appendChild(list);
+    const sel = new Set(); let shown = [];
+    const del = el('button', 'btn primary', 'Удалить выбранные (0)'); del.style.cssText = 'background:#ff8a80;border-color:#ff8a80';
+    const draw = () => {
+      const q = f.value.trim().toLowerCase();
+      shown = Object.entries(state.hosts).filter(([a, h]) => !q || (a + ' ' + (h.hostName || '')).toLowerCase().includes(q)).map(([a]) => a).sort((x, y) => x.localeCompare(y));
+      list.textContent = '';
+      for (const a of shown.slice(0, 500)) {
+        const row = el('label'); row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:3px 6px;border-radius:6px;cursor:pointer';
+        const c = el('input'); c.type = 'checkbox'; c.checked = sel.has(a); c.onchange = () => { if (c.checked) sel.add(a); else sel.delete(a); upd(); };
+        const t = el('span', 'mono', a); t.style.fontSize = '12px'; row.append(c, t); list.appendChild(row);
+      }
+      if (shown.length > 500) list.appendChild(el('div', '', '… ещё ' + (shown.length - 500) + ' — уточните фильтр')).style.cssText = 'color:var(--muted);padding:6px';
+      if (!shown.length) list.appendChild(el('div', '', 'Ничего не найдено')).style.cssText = 'color:var(--muted);padding:6px';
+      upd();
+    };
+    const upd = () => { del.textContent = 'Удалить выбранные (' + sel.size + ')'; del.disabled = !sel.size; };
+    const mk = (l, fn) => { const b = el('button', 'btn', l); b.onclick = fn; bar.appendChild(b); };
+    mk('Отметить все показанные', () => { shown.forEach((a) => sel.add(a)); draw(); });
+    mk('Снять отметки', () => { sel.clear(); draw(); });
+    mk('Отметить имена-IP', () => { for (const a of Object.keys(state.hosts)) if (/^\d{1,3}(\.\d{1,3}){3}$/.test(a)) sel.add(a); f.value = '.'; draw(); });
+    f.oninput = draw;
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
+    const no = el('button', 'btn', 'Отмена'); no.onclick = () => close();
+    del.onclick = async () => { const n = sel.size; if (!n) return; if (await dialog({ title: 'Удалить ' + n + ' хост(ов)?', text: 'Это действие нельзя отменить, но вернуть хосты можно повторным импортом после «Вернуть удалённые хосты».', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [...sel]); save(); render(); close(); note('Удалено хостов: ' + n); } };
+    row.append(no, del); box.appendChild(row); draw(); f.focus();
+  }, 560);
+}
+
 async function importSsh() {
   try {
     const base = '~/.ssh';
@@ -376,7 +417,13 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     let p;
     try { p = desktop.pty.spawn(at.file, at.args, opts); } catch (e) { if (permHint(e)) { term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); tab.alive = false; renderTabs(); return; } term.write('\x1b[90m[spawn ' + at.file + ': ' + e.message + ']\x1b[0m\r\n'); return next(); }
     tab.pty = p;
-    p.onData((d) => { tab.got = true; term.write(d); });
+    p.onData((d) => {
+      tab.got = true; term.write(d);
+      if (tab.sshAlias && !tab.resolveAsked) {
+        tab.buf = ((tab.buf || '') + d).slice(-800);
+        if (/Could not resolve hostname|Name or service not known|Temporary failure in name resolution/i.test(tab.buf)) { tab.resolveAsked = true; setTimeout(() => resolveFix(tab), 700); }
+      }
+    });
     p.onExit((e) => {
       tab.alive = false;
       const code = e && e.exitCode !== undefined ? e.exitCode : '?';
@@ -515,13 +562,23 @@ async function openSsh(alias) {
   }
   let line;
   if (info.covered) {
-    const a = ['ssh']; if (user && !info.user) a.push('-l', user); a.push(alias); line = a.map(q).join(' ');
+    const a = ['ssh']; if (user && !info.user) a.push('-l', user); if (addr && !info.hostName && addr !== alias) a.push('-o', 'HostName=' + addr); a.push(alias); line = a.map(q).join(' ');
   } else {
     const a = ['ssh']; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port));
     a.push((user ? user + '@' : '') + (addr || alias)); line = a.map(q).join(' ');
     note('В ~/.ssh/config нет записи для «' + alias + '», подключаюсь по данным inventory' + (h.linked ? ' (' + h.linked + ')' : '') + '. Чтобы работали knock и ключи, запишите конфиг: меню «Хосты» → «SSH-правила».', 12000);
   }
-  addTab('ssh · ' + alias, 'ssh', shellCandidates(), undefined, () => line);
+  const tb = addTab('ssh · ' + alias, 'ssh', shellCandidates(), undefined, () => line); tb.sshAlias = alias;
+}
+// ssh could not resolve the name: ask for the real address (suggesting similar hosts that have one), remember it and reconnect.
+async function resolveFix(tab) {
+  const alias = tab.sshAlias; const h = state.hosts[alias];
+  const sim = Object.entries(state.hosts).filter(([a, x]) => a !== alias && x.hostName && x.hostName !== a && ID.score({ alias }, { alias: a, hostName: x.hostName }).score >= 55).slice(0, 4).map(([a, x]) => a + ' → ' + x.hostName);
+  const v = await dialog({ title: 'Имя «' + alias + '» не разрешается', text: 'Нет DNS-записи (возможно, это виртуальный адрес или имя из inventory). Введите IP или имя, по которому хост доступен — запомню и подключусь заново.' + (sim.length ? ' Похожие хосты: ' + sim.join('; ') + '.' : ''), value: (h && h.hostName && h.hostName !== alias) ? h.hostName : '', ok: 'Подключиться' });
+  if (!v || !v.trim()) return;
+  if (h) { h.hostName = v.trim(); save(); }
+  closeTab(tab);
+  if (h) openSsh(alias); else note('Хоста «' + alias + '» нет в списке: адрес не сохранён.');
 }
 async function openClaude(providerId, opts) {
   const label = provName(providerId);
@@ -554,6 +611,7 @@ function palette() {
     ['Действие', 'Локальные модели (Ollama)', () => localModelsDialog()],
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
+    ['Действие', 'Удалить хосты', () => deleteHostsDialog('')],
     ['Действие', 'Импорт из ~/.ssh/config', importSsh],
     ['Действие', 'SSH-правила (маски, knock)', sshRules],
     ['Действие', 'Импорт из SecureCRT', importSecureCrt],
@@ -1764,6 +1822,7 @@ async function main() {
     { label: 'Обновить из ansible inventory…', click: updateFromAnsible },
     { label: 'Импорт SecureCRT…', click: importSecureCrt },
     { label: 'Связать источники (ansible, ssh-config, SecureCRT)…', click: linkDialog },
+    { label: 'Удалить хосты…', click: () => deleteHostsDialog('') },
     { label: 'SSH-правила (knock, маски, конфиг)…', click: sshRules },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
   ]).catch(() => {});
@@ -1798,4 +1857,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

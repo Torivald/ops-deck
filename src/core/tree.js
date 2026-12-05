@@ -80,6 +80,13 @@ function deleteFolderWithHosts(s, id) {
   return hs.length;
 }
 
+/** Hosts that are in no list ("Без списка"). */
+function looseHosts(s) {
+  const inList = new Set();
+  for (const f of Object.values(s.folders)) for (const i of f.items) if (i.t === 'h') inList.add(i.alias);
+  return Object.keys(s.hosts).filter((a) => !inList.has(a));
+}
+
 /** Lets a deleted host be imported again. */
 function forgetIgnored(s) { const n = (s.ignored || []).length; s.ignored = []; return n; }
 
@@ -187,4 +194,4 @@ function setAllCollapsed(s, value) {
   s.ui.looseCollapsed = value;
 }
 
-module.exports = { emptyState, addHost, deleteHosts, hostsIn, deleteFolderWithHosts, forgetIgnored, createFolder, renameFolder, deleteFolder, moveFolder, placeHost, removeHostRef, flatten, toggleFolder, setAllCollapsed, parentOf };
+module.exports = { emptyState, addHost, deleteHosts, hostsIn, deleteFolderWithHosts, forgetIgnored, looseHosts, createFolder, renameFolder, deleteFolder, moveFolder, placeHost, removeHostRef, flatten, toggleFolder, setAllCollapsed, parentOf };

@@ -100,7 +100,7 @@ function knockPresent(alias, entries, matches = []) {
   }
   for (const m of matches) {
     if (!/knock/i.test(m.text)) continue;
-    const h = /(?:^|\s)host\s+("?)([^"\s]+)\1/i.exec(m.text);
+    const h = /(?:^|\s)(?:original)?host\s+("?)([^"\s]+)\1/i.exec(m.text);
     if (!h) return true; // Match without a host criterion applies to everything
     if (matchesHostLine(alias, h[2].split(','))) return true;
   }
@@ -151,19 +151,32 @@ function rulesToText(rules) {
 }
 
 /**
- * Managed config: mask blocks first (with knock via `Match host MASK exec`, only when the existing config has none),
+ * Managed config: mask blocks first (with knock via `Match originalhost MASK exec`, only when the existing config has none),
  * then single hosts that no existing pattern and no mask covers.
  */
 function renderManaged({ rules = [], hosts = [], existing = [], matches = [] }) {
   const out = ['# Managed by Ops Deck. Do not edit by hand; use "Update from ansible" in the app.', ''];
   const knockAdded = []; const knockExisting = [];
+  // Hosts whose real address differs from the name (inventory/SecureCRT knows the IP) get their own block FIRST:
+  // ssh takes the first value of every option, so HostName is already set when the knock `Match exec` and ProxyCommand run.
+  const emitted = new Set();
+  for (const h of hosts) {
+    if (!h.alias || /[*?!\s]/.test(h.alias) || !h.hostName || String(h.hostName).toLowerCase() === String(h.alias).toLowerCase()) continue;
+    if (existing.some((e) => e.patterns.length === 1 && e.patterns[0].toLowerCase() === h.alias.toLowerCase() && e.options && e.options.hostname)) continue; // the user's own entry wins
+    out.push(`Host ${h.alias}`, `    HostName ${h.hostName}`);
+    if (h.user) out.push(`    User ${h.user}`);
+    if (h.port && Number(h.port) !== 22) out.push(`    Port ${h.port}`);
+    if (h.proxyJump) out.push(`    ProxyJump ${h.proxyJump}`);
+    out.push('');
+    emitted.add(h.alias);
+  }
   for (const r of rules) {
     if (r.knock) {
       const rep = r.mask.replace(/[*?]/g, 'x');
       if (knockPresent(rep, existing, matches)) knockExisting.push(r.mask);
       else {
         const cmd = r.knock.replace(/\{host\}/g, '%h').replace(/"/g, '\\"');
-        out.push(`Match host ${r.mask} exec "${cmd}"`, '');
+        out.push(`Match originalhost ${r.mask} exec "${cmd}"`, '');
         knockAdded.push(r.mask);
       }
     }
@@ -174,6 +187,7 @@ function renderManaged({ rules = [], hosts = [], existing = [], matches = [] }) 
   const virtual = rules.map((r) => ({ patterns: [r.mask], file: '(rules)', line: 0, text: 'Host ' + r.mask }));
   const plan = planHosts(hosts, [...existing, ...virtual]);
   for (const h of plan.toAdd) {
+    if (emitted.has(h.alias)) continue;
     out.push(`Host ${h.alias}`);
     if (h.hostName) out.push(`    HostName ${h.hostName}`);
     if (h.user) out.push(`    User ${h.user}`);

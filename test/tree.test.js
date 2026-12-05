@@ -76,3 +76,8 @@ test('delete list with hosts removes nested hosts, plain delete keeps them', () 
   T.deleteFolder(b.s, b.uni);
   assert.strictEqual(Object.keys(b.s.hosts).length, 4);
 });
+
+test('looseHosts lists hosts that are in no list', () => {
+  const { s } = sample();
+  assert.deepStrictEqual(T.looseHosts(s), ['c1']);
+});
