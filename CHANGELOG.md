@@ -3,6 +3,9 @@
 ## Unreleased
 
 ### Added
+- Ansible panel (Commands → Ansible): playbook repositories (local folder or git clone), playbook and inventory scan, tags, required `-e` variables (e.g. `hosts_target`), ready-made command lines from playbook comments, `--limit`, modes check+diff / check / real run, `-v`…`-vvvv`, `--forks`, `--become`, `--start-at-task`, `--skip-tags`, final command preview, syntax-check, ansible-lint, tags/hosts lists, inventory graph, galaxy install. Runner choice in settings: this computer, Docker image (user-set), WSL, SSH host, with a test button. Prod protection: a real run on `prod` hosts needs a fresh successful check with the same parameters or typing `prod`; run without `--limit` asks separately. Structured result (errors, recap, per task/host) plus raw log with filter; run history 30 days with repeat and compare; secrets are masked in history.
+- Core module `src/core/ansible.js` with tests (ini inventory, tag scan, command builder, runner wrappers, protection policy, output parser).
+
 - Docker panel (Commands → Docker): this computer or any host over ssh (docker runs on the host, no open daemon port). Containers grouped by compose project with state, health, ports; start/stop/restart/remove; shell in a container (terminal tab); arbitrary command; logs with search, level filter, "since", follow, save to file; live CPU/memory/network/disk with 5-minute graphs kept only in memory; inspect; images, volumes, networks, events; prune; compose up/pull/restart/down. Destructive actions ask, on `prod` hosts also stop/restart/exec (prune/rm on prod require typing `prod`).
 - Core module `src/core/docker.js` with tests (parsers, command builders with id validation, policy for people and for Claude).
 
