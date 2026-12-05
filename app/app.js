@@ -402,6 +402,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     tab.pty = p;
     p.onData((d) => {
       tab.got = true; term.write(d);
+      if (tab.sshAlias && cfg().sessionLog) logSession(tab, d);
       if (tab.sshAlias && !tab.resolveAsked) {
         tab.buf = ((tab.buf || '') + d).slice(-800);
         if (/Could not resolve hostname|Name or service not known|Temporary failure in name resolution/i.test(tab.buf)) { tab.resolveAsked = true; setTimeout(() => resolveFix(tab), 700); }
@@ -453,6 +454,21 @@ function closeTab(tab) {
   if (activeTab === tab) activeTab = null;
   pickVisible(); if (state.ui.mode === 'claude') renderSessions();
 }
+/* ---------- Session log (opt-in, local only) ---------- */
+// What the terminal showed, without colours, appended every few seconds to ~/.ops-deck/logs/<host>-<date>.log
+function logSession(tab, d) {
+  tab.logBuf = (tab.logBuf || '') + String(d).replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '').replace(/\r(?!\n)/g, '');
+  if (tab.logTimer) return;
+  tab.logTimer = setTimeout(async () => {
+    tab.logTimer = null; const text = tab.logBuf; tab.logBuf = ''; if (!text) return;
+    try {
+      const dir = await opsPath('logs'); await desktop.fs.mkdir(dir, { recursive: true });
+      const f = dir + (isWin ? '\\' : '/') + String(tab.sshAlias).replace(/[^\w.-]/g, '_') + '-' + WD.localDay(Date.now()) + '.log';
+      const fresh = !(await desktop.fs.exists(f)); await desktop.fs.appendFile(f, text, 'utf8'); if (fresh && !isWin) await runCmd('chmod', ['600', f]);
+    } catch (e) { /* the log must never break the terminal */ }
+  }, 2500);
+}
+
 /* ---------- Saved commands and broadcast ---------- */
 function snippets() { state.snippets = state.snippets || []; return state.snippets; }
 function sendToTab(t, text, enter) {
@@ -2487,6 +2503,7 @@ async function settingsDialog(startSection) {
         action('Проверить совпадения', 'Похожие хосты, которые не объединены автоматически.', 'Открыть', reviewDialog);
         action('SSH-правила', 'Маски, опции и knock для групп хостов.', 'Править', sshRules);
         action('Дополнить ssh-конфиг', 'Блоки и маски для хостов, которых нет в вашем конфиге.', 'Записать…', () => writeManagedConfig(Object.entries(state.hosts).map(([alias, h]) => ({ alias, hostName: h.hostName, user: h.user, port: h.port, proxyJump: h.proxyJump, keyFile: h.keyFile }))));
+        toggleRow(pane, 'Вести журнал SSH-сессий', 'Всё, что показал терминал, пишется в ~/.ops-deck/logs/хост-дата.log (только на этом компьютере, без цветов). Осторожно: если на экране появился пароль или токен, он попадёт в файл.', () => cfg().sessionLog, (v) => { cfg().sessionLog = v; });
         action('Сбросить', 'Убрать из Ops Deck хосты, файл ssh-конфига приложения и при желании пароли.', 'Сбросить…', resetDialog);
       } else if (key === 'vscode') {
         head('VS Code', 'Открытие папок, сессий и хостов (Remote-SSH) в установленном VS Code.');
