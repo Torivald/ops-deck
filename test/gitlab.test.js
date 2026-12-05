@@ -38,3 +38,12 @@ test('gitlab: shaping, log tail and ansi stripping', () => {
   assert.strictEqual(G.stripAnsi('\x1b[31mred\x1b[0m'), 'red');
   assert.strictEqual(G.shape('gl_mrs', [{ iid: 3, title: 't', state: 'opened', source_branch: 's', target_branch: 'm', author: { username: 'u' }, web_url: 'w' }])[0].author, 'u');
 });
+
+test('gitlab: runner management exists only for the user, never for Claude', () => {
+  assert.ok(!G.ACTIONS.gl_runners && !G.ACTIONS.gl_runner_set);
+  assert.ok(G.plan('gl_runner_set', { id: 1 }).error); // Claude's plan() does not know it
+  assert.strictEqual(G.userPlan('gl_runner_set', { id: 5, paused: true }).request.body.paused, true);
+  assert.strictEqual(G.userPlan('gl_runners', {}).request.path.startsWith('/runners/all'), true);
+  assert.strictEqual(G.userPlan('gl_runners', { project: 'a/b' }).request.path.startsWith('/projects/a%2Fb/runners'), true);
+  assert.deepStrictEqual(G.userShape('gl_runner_set', { id: 5, active: false }), { id: 5, paused: true });
+});

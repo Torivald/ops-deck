@@ -595,6 +595,7 @@ function palette() {
     ['Действие', 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)', () => claudeManager()],
     ['Действие', 'Расход токенов', usageDialog],
     ['Действие', 'Интеграции (Jira, GitLab, GitHub)', integrationsDialog],
+    ['Действие', 'GitLab: пайплайны, файлы, раннеры', () => gitlabDialog()],
     ['Действие', 'Локальные модели (Ollama)', () => localModelsDialog()],
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
@@ -1914,6 +1915,109 @@ async function bindDialog(obj, title) {
   }, 560);
 }
 
+/* ---------- GitLab panel (the user's own full control; Claude has no access to these actions) ---------- */
+async function glUser(id, action, args) {
+  const p = GL.userPlan(action, args); if (p.error) return { ok: false, error: p.error };
+  const raw = !!(GL.ACTIONS[action] && GL.isRaw(action));
+  let r = await integrationRequest(id, p.request.method, p.request.path, { body: p.request.body, headers: raw ? { Accept: '*/*' } : undefined });
+  if (r.certProblem && (await trustCertificate(id))) r = await integrationRequest(id, p.request.method, p.request.path, { body: p.request.body, headers: raw ? { Accept: '*/*' } : undefined });
+  if (!r.ok) return { ok: false, error: (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || ''), status: r.status };
+  return { ok: true, data: GL.userShape(action, raw ? r.text : r.json, args), raw: r.text, json: r.json };
+}
+async function gitlabDialog(startId) {
+  const lab = IG.list(state, 'gitlab').filter((i) => !i.revoked);
+  if (!lab.length) { note('Сначала добавьте GitLab: Меню → Интеграции.', 9000); return integrationsDialog(); }
+  return modal((box, close) => {
+    let id = (startId && state.integrations[startId]) ? startId : lab[0].id, tab = 'pipes', project = '', ref = '', pipeline = null, job = null, file = null, tree = [], treePath = '';
+    const body = el('div'); body.style.cssText = 'display:flex;flex-direction:column;gap:8px;max-height:70vh;overflow:auto';
+    const stTag = (s) => { const t = el('span', 'tag', s); const c = /fail|error|cancel/i.test(s) ? '#ff8a80' : /success|passed|online/i.test(s) ? '#3ecfb0' : /running|pending|created|manual/i.test(s) ? '#ffd166' : ''; if (c) t.style.color = c; return t; };
+    const msg = (t, err) => { const d = el('div', 'tag', t); if (err) d.style.color = '#ff8a80'; return d; };
+    const row = (...kids) => { const r = el('div', 'row'); r.append(...kids); return r; };
+    const btn = (t, f, cls) => { const b = el('button', 'btn' + (cls ? ' ' + cls : ''), t); b.onclick = f; return b; };
+    const draw = async () => {
+      box.textContent = ''; body.textContent = '';
+      box.appendChild(el('div', '', 'GitLab')).style.fontWeight = '600';
+      const top = el('div'); top.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:8px 0';
+      if (lab.length > 1) { const s = el('select'); for (const i of lab) s.appendChild(new Option(i.name, i.id)); s.value = id; s.onchange = () => { id = s.value; project = ''; pipeline = job = file = null; draw(); }; top.appendChild(s); }
+      for (const [k, t] of [['pipes', 'Пайплайны'], ['files', 'Файлы'], ['runners', 'Раннеры'], ['mrs', 'Merge requests']]) { const tb = btn(t, () => { tab = k; draw(); }, tab === k ? 'on' : ''); if (tab === k) tb.style.cssText = 'border-color:var(--accent,#3ecfb0);color:var(--accent,#3ecfb0)'; top.appendChild(tb); }
+      const pin = el('input'); pin.placeholder = 'группа/проект'; pin.value = project; pin.style.cssText = 'width:240px;margin-left:auto';
+      pin.onchange = () => { project = pin.value.trim(); ref = ''; pipeline = job = file = null; tree = []; treePath = ''; draw(); };
+      const find = btn('Найти…', async () => {
+        const q = await dialog({ title: 'Поиск проекта', text: 'Часть названия.', value: project.split('/').pop(), ok: 'Искать' }); if (q === null) return;
+        const r = await glUser(id, 'gl_projects', { q }); if (!r.ok) return note('GitLab: ' + r.error, 9000);
+        if (!r.data.length) return note('Ничего не найдено.');
+        const pick = await pickFrom('Проект', r.data.map((p) => p.path)); if (pick) { project = pick; ref = (r.data.find((p) => p.path === pick) || {}).default_branch || ''; pipeline = job = file = null; tree = []; treePath = ''; draw(); }
+      });
+      top.append(pin, find, btn('Закрыть', () => close()));
+      box.append(top, body);
+      if (!project && tab !== 'runners') return body.appendChild(msg('Укажите проект (группа/проект) или нажмите «Найти…».'));
+      if (tab === 'pipes') await drawPipes(); else if (tab === 'files') await drawFiles(); else if (tab === 'runners') await drawRunners(); else await drawMrs();
+    };
+    async function drawPipes() {
+      if (job) {
+        body.append(row(btn('← К джобам', () => { job = null; draw(); }), el('span', 'name', job.name + ' · ' + job.status), btn('Обновить', draw)));
+        const r = await glUser(id, 'gl_job_log', { project, job: job.id, max_chars: 200000 });
+        const pre = el('pre', 'mono'); pre.style.cssText = 'background:#0f1218;border-radius:6px;padding:8px;font-size:12px;white-space:pre-wrap;max-height:55vh;overflow:auto'; pre.textContent = r.ok ? r.data : 'Не удалось: ' + r.error; body.appendChild(pre); pre.scrollTop = pre.scrollHeight; return;
+      }
+      if (pipeline) {
+        body.append(row(btn('← К пайплайнам', () => { pipeline = null; draw(); }), el('span', 'name', '#' + pipeline.id + ' · ' + pipeline.status), btn('Повторить', async () => { const r = await glUser(id, 'gl_pipeline_retry', { project, pipeline: pipeline.id }); note(r.ok ? 'Повтор запущен.' : 'Не удалось: ' + r.error, 8000); draw(); }), btn('Остановить', async () => { if (!(await confirmBox('Остановить пайплайн #' + pipeline.id + '?', [project], 'Остановить'))) return; const r = await glUser(id, 'gl_pipeline_cancel', { project, pipeline: pipeline.id }); note(r.ok ? 'Остановлен.' : 'Не удалось: ' + r.error, 8000); draw(); })));
+        const r = await glUser(id, 'gl_jobs', { project, pipeline: pipeline.id }); if (!r.ok) return body.appendChild(msg('Не удалось: ' + r.error, true));
+        for (const j of r.data) { const rr = row(el('span', 'name', j.name), el('span', 'tag', j.stage), stTag(j.status), el('span', 'n', (j.duration || 0) + ' с' + (j.runner ? ' · ' + j.runner : ''))); rr.style.cursor = 'pointer'; rr.onclick = () => { job = j; draw(); }; body.appendChild(rr); }
+        return;
+      }
+      body.append(row(btn('Запустить пайплайн…', runPipeline), btn('Обновить', draw)));
+      const r = await glUser(id, 'gl_pipelines', { project }); if (!r.ok) return body.appendChild(msg('Не удалось: ' + r.error, true));
+      for (const p of r.data) { const rr = row(el('span', 'name', '#' + p.id), stTag(p.status), el('span', 'n mono', p.ref), el('span', 'n', (p.created || '').slice(0, 16).replace('T', ' '))); rr.style.cursor = 'pointer'; rr.onclick = () => { pipeline = p; draw(); }; body.appendChild(rr); }
+    }
+    async function runPipeline() {
+      const refv = await dialog({ title: 'Ветка или тег', text: 'На чём запускать пайплайн.', value: ref || 'main', ok: 'Дальше' }); if (!refv) return;
+      const vars = await dialog({ title: 'Переменные', text: 'По одной в строке: ИМЯ=значение. Можно оставить пустым.', value: '', ok: 'Запустить' }); if (vars === null) return;
+      const variables = {}; for (const l of vars.split(/\r?\n/)) { const m = /^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=(.*)$/.exec(l); if (m) variables[m[1]] = m[2]; }
+      if (!(await confirmBox('Запустить пайплайн?', [project + ' @ ' + refv, ...Object.entries(variables).map(([k, v]) => k + '=' + v)], 'Запустить'))) return;
+      const r = await glUser(id, 'gl_pipeline_run', { project, ref: refv, variables }); note(r.ok ? 'Пайплайн #' + r.data.id + ' запущен.' : 'Не удалось: ' + r.error, 9000); draw();
+    }
+    async function drawFiles() {
+      if (file) {
+        body.append(row(btn('← К файлам', () => { file = null; draw(); }), el('span', 'name', file.path + ' @ ' + (ref || 'HEAD'))));
+        const ta = el('textarea'); ta.value = file.text; ta.style.cssText = 'width:100%;height:50vh;font-family:monospace;font-size:12px;background:#0f1218;color:inherit;border:1px solid #2a3140;border-radius:6px;padding:8px'; body.appendChild(ta);
+        body.appendChild(row(btn('Сохранить коммитом…', async () => {
+          if (ta.value === file.text) return note('Изменений нет.');
+          const branch = await dialog({ title: 'Ветка для коммита', text: 'Коммит в существующую ветку делается сразу. Чтобы не трогать её, введите имя новой ветки (создам от ' + (ref || 'HEAD') + ').', value: ref, ok: 'Дальше' }); if (!branch) return;
+          const message = await dialog({ title: 'Сообщение коммита', text: 'Ключ задачи не обязателен.', value: '', ok: 'Закоммитить' }); if (!message) return;
+          if (branch !== ref) { const cb = await glUser(id, 'gl_create_branch', { project, branch, ref: ref || 'HEAD' }); if (!cb.ok && !/already exists/i.test(cb.error)) return note('Ветка не создана: ' + cb.error, 9000); }
+          const r = await glUser(id, 'gl_commit', { project, branch, message, actions: [{ action: 'update', file_path: file.path, content: ta.value }] });
+          if (r.ok) { file.text = ta.value; ref = branch; note('Коммит ' + (r.data.commit || '') + ' в ' + branch + '.', 9000); } else note('Не удалось: ' + r.error, 12000);
+        }, 'primary')));
+        return;
+      }
+      const r = await glUser(id, 'gl_tree', { project, path: treePath, ref: ref || undefined }); if (!r.ok) return body.appendChild(msg('Не удалось: ' + r.error, true));
+      const rb = await glUser(id, 'gl_branches', { project }); const sel = el('select'); const names = rb.ok ? rb.data.map((b) => b.name) : []; if (ref && !names.includes(ref)) names.unshift(ref);
+      for (const n of names) sel.appendChild(new Option(n, n)); sel.value = ref || (rb.ok && (rb.data.find((b) => b.default) || rb.data[0] || {}).name) || ''; if (!ref) ref = sel.value; sel.onchange = () => { ref = sel.value; treePath = ''; draw(); };
+      body.append(row(el('span', 'tag', 'Ветка'), sel, el('span', 'n mono', '/' + treePath), ...(treePath ? [btn('Вверх', () => { treePath = treePath.split('/').slice(0, -1).join('/'); draw(); })] : [])));
+      for (const p of r.data) { const dir = p.endsWith('/'); const rr = row(el('span', 'name', (dir ? '▸ ' : '') + p.replace(/\/$/, '').split('/').pop())); rr.style.cursor = 'pointer'; rr.onclick = async () => { if (dir) { treePath = p.replace(/\/$/, ''); draw(); } else { const f = await glUser(id, 'gl_file', { project, path: p, ref }); if (f.ok) { file = { path: p, text: f.raw }; draw(); } else note('Не открыть: ' + f.error, 8000); } }; body.appendChild(rr); }
+    }
+    async function drawRunners() {
+      const r = await glUser(id, 'gl_runners', { project: project || undefined });
+      if (!r.ok) return body.appendChild(msg('Не удалось: ' + r.error + (project ? '' : ' (для списка всех раннеров нужны права администратора; укажите проект, чтобы увидеть его раннеры)'), true));
+      if (!r.data.length) body.appendChild(msg('Раннеров нет.'));
+      for (const x of r.data) body.appendChild(row(el('span', 'name', x.name || ('#' + x.id)), stTag(x.online ? 'online' : x.status || 'offline'), el('span', 'tag', x.paused ? 'на паузе' : 'активен'), el('span', 'n', (x.tags || []).join(', ')), btn(x.paused ? 'Возобновить' : 'Пауза', async () => { const rr = await glUser(id, 'gl_runner_set', { id: x.id, paused: !x.paused }); note(rr.ok ? 'Готово.' : 'Не удалось: ' + rr.error, 9000); draw(); })));
+    }
+    async function drawMrs() {
+      const r = await glUser(id, 'gl_mrs', { project, state: 'opened' }); if (!r.ok) return body.appendChild(msg('Не удалось: ' + r.error, true));
+      if (!r.data.length) body.appendChild(msg('Открытых merge request нет.'));
+      for (const m of r.data) body.appendChild(row(el('span', 'name', '!' + m.iid + ' ' + m.title), el('span', 'tag', m.source + ' → ' + m.target), el('span', 'tag', m.merge_status || ''), btn('Слить…', async () => { if (!(await confirmBox('Слить !' + m.iid + '?', [project, m.title, m.source + ' → ' + m.target], 'Слить'))) return; const rr = await glUser(id, 'gl_merge_mr', { project, iid: m.iid }); note(rr.ok ? 'Слито.' : 'Не удалось: ' + rr.error, 9000); draw(); })));
+    }
+    draw();
+  }, 980);
+}
+function pickFrom(title, items) {
+  return modal((box, close) => {
+    box.appendChild(el('div', '', title)).style.fontWeight = '600';
+    for (const it of items) { const r = el('div', 'row host', it); r.style.cursor = 'pointer'; r.onclick = () => close(it); box.appendChild(r); }
+    const c = el('button', 'btn', 'Отмена'); c.style.marginTop = '8px'; c.onclick = () => close(null); box.appendChild(c);
+  }, 560);
+}
+
 async function localModelsDialog() {
   return modal((box, close) => {
     const draw = async () => {
@@ -2135,6 +2239,7 @@ async function main() {
     { label: 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)…', click: () => claudeManager() },
     { label: 'Расход токенов…', click: usageDialog },
     { label: 'Интеграции (Jira, GitLab, GitHub)…', click: integrationsDialog },
+    { label: 'GitLab: пайплайны, файлы, раннеры…', click: () => gitlabDialog() },
     { label: 'Локальные модели (Ollama)…', click: localModelsDialog },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
     { label: 'Настройки и обновления…', click: settingsDialog },
@@ -2163,4 +2268,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, settingsDialog, wizard, providersDialog, claudeManager };

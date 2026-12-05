@@ -29,6 +29,19 @@ const ACTIONS = {
   gl_pipeline_cancel: { policy: 'pipeline_cancel', check: (a) => need(a, 'project', 'pipeline'), req: (a) => ({ method: 'POST', path: `/projects/${pid(a.project)}/pipelines/${enc(a.pipeline)}/cancel`, body: {} }), shape: (j) => ({ id: j.id, status: j.status }) },
 };
 
+// Actions only the user can trigger from the app's own GitLab panel. They are NOT reachable through ACTIONS, so Claude cannot call them.
+const USER_ACTIONS = {
+  gl_runners: { req: (a) => ({ method: 'GET', path: a.project ? `/projects/${pid(a.project)}/runners` + qs({ per_page: 100 }) : '/runners/all' + qs({ per_page: 100 }) }), shape: (j) => (j || []).map((r) => ({ id: r.id, name: r.description || r.name, status: r.status, online: r.online, paused: r.paused === true || r.active === false, tags: r.tag_list, type: r.runner_type, version: r.version })) },
+  gl_runner_set: { req: (a) => ({ method: 'PUT', path: `/runners/${enc(a.id)}`, body: { paused: !!a.paused } }), shape: (j) => ({ id: j.id, paused: j.paused === true || j.active === false }) },
+};
+// Same as plan(), plus USER_ACTIONS and without policy: the user acts directly.
+function userPlan(action, args = {}) {
+  const U = USER_ACTIONS[action];
+  if (U) { if (action === 'gl_runner_set' && args.id === undefined) return { error: 'нужен параметр id' }; return { action, request: U.req(args), summary: action }; }
+  return plan(action, args);
+}
+const userShape = (action, json, args) => (USER_ACTIONS[action] ? USER_ACTIONS[action].shape(json, args || {}) : shape(action, json, args));
+
 function mrShort(m) { return { iid: m.iid, title: m.title, state: m.state, source: m.source_branch, target: m.target_branch, author: m.author && m.author.username, url: m.web_url, merge_status: m.detailed_merge_status || m.merge_status }; }
 function cut(t, n) { t = String(t == null ? '' : t); return t.length > n ? t.slice(0, n) + '\n…[обрезано, всего ' + t.length + ' символов]' : t; }
 function tail(t, n) { t = String(t || ''); return t.length > n ? '…[показан конец лога, всего ' + t.length + ' символов]\n' + t.slice(-n) : t; }
@@ -59,4 +72,4 @@ function describe(action, a) {
 const shape = (action, json, args) => ACTIONS[action].shape(json, args || {});
 const isRaw = (action) => !!ACTIONS[action].req({}).raw;
 
-module.exports = { ACTIONS, plan, shape, isRaw, stripAnsi, describe };
+module.exports = { ACTIONS, USER_ACTIONS, userPlan, userShape, plan, shape, isRaw, stripAnsi, describe };
