@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const el = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
 const STATE_PATH = '~/.ops-deck/state.json';
@@ -469,10 +469,10 @@ function closeTab(tab) {
 /* ---------- Session log (opt-in, local only) ---------- */
 // What the terminal showed, without colours, appended every few seconds to ~/.ops-deck/logs/<host>-<date>.log
 function logSession(tab, d) {
-  tab.logBuf = (tab.logBuf || '') + String(d).replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '').replace(/\x1b\][^\x07]*\x07/g, '').replace(/\r(?!\n)/g, '');
+  tab.logBuf = (tab.logBuf || '') + String(d);
   if (tab.logTimer) return;
   tab.logTimer = setTimeout(async () => {
-    tab.logTimer = null; const text = tab.logBuf; tab.logBuf = ''; if (!text) return;
+    tab.logTimer = null; const text = SL.prepare(tab.logBuf || '', { maskSecrets: cfg().logMask !== false }); tab.logBuf = ''; if (!text) return;
     try {
       const dir = await opsPath('logs'); await desktop.fs.mkdir(dir, { recursive: true });
       const f = dir + (isWin ? '\\' : '/') + String(tab.sshAlias).replace(/[^\w.-]/g, '_') + '-' + WD.localDay(Date.now()) + '.log';
@@ -507,6 +507,17 @@ async function copyFileDialog() {
   if (!(await confirmBox('Скопировать файл?', [up ? local + '  →  ' + alias + ':' + remote : alias + ':' + remote + '  →  ' + local, 'Откроется терминал с командой scp: пароль или ключ спросит он сам.'], 'Копировать'))) return;
   const line = args.join(' ');
   const tb = addTab('scp · ' + alias, 'scp', shellCandidates(), undefined, () => line); tb.sshAlias = null;
+}
+
+// Old logs are removed once a day (default: older than 30 days; 0 = keep forever).
+async function pruneLogs() {
+  const days = cfg().logDays === undefined ? 30 : cfg().logDays; if (!(days > 0)) return;
+  try {
+    const dir = await opsPath('logs'); if (!(await desktop.fs.exists(dir))) return;
+    const names = await desktop.fs.readdir(dir); const entries = [];
+    for (const n of names) { const nm = typeof n === 'string' ? n : n.name; const st = await desktop.fs.stat(dir + (isWin ? '\\' : '/') + nm).catch(() => null); if (st) entries.push({ name: nm, mtimeMs: st.mtimeMs || (st.mtime ? +new Date(st.mtime) : Date.now()) }); }
+    for (const nm of SL.expired(entries, days)) await desktop.fs.rm(dir + (isWin ? '\\' : '/') + nm).catch(() => {});
+  } catch (e) { /* cleaning is optional */ }
 }
 
 /* ---------- Saved commands and broadcast ---------- */
@@ -2635,7 +2646,9 @@ async function settingsDialog(startSection) {
         action('Проверить совпадения', 'Похожие хосты, которые не объединены автоматически.', 'Открыть', reviewDialog);
         action('SSH-правила', 'Маски, опции и knock для групп хостов.', 'Править', sshRules);
         action('Дополнить ssh-конфиг', 'Блоки и маски для хостов, которых нет в вашем конфиге.', 'Записать…', () => writeManagedConfig(Object.entries(state.hosts).map(([alias, h]) => ({ alias, hostName: h.hostName, user: h.user, port: h.port, proxyJump: h.proxyJump, keyFile: h.keyFile }))));
-        toggleRow(pane, 'Вести журнал SSH-сессий', 'Всё, что показал терминал, пишется в ~/.ops-deck/logs/хост-дата.log (только на этом компьютере, без цветов). Осторожно: если на экране появился пароль или токен, он попадёт в файл.', () => cfg().sessionLog, (v) => { cfg().sessionLog = v; });
+        toggleRow(pane, 'Вести журнал SSH-сессий', 'Всё, что показал терминал, пишется в ~/.ops-deck/logs/хост-дата.log (только на этом компьютере, без цветов). Строки, похожие на пароли и токены, скрываются (это фильтр, а не гарантия).', () => cfg().sessionLog, (v) => { cfg().sessionLog = v; });
+        toggleRow(pane, 'Скрывать пароли и токены в журнале', 'Рекомендуется держать включённым.', () => cfg().logMask !== false, (v) => { cfg().logMask = v; });
+        { const r = el('label'); r.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-width:320px'; r.appendChild(el('span', '', 'Хранить журналы, дней (0 — не удалять)')); const i = el('input'); i.type = 'number'; i.min = 0; i.max = 3650; i.value = cfg().logDays === undefined ? 30 : cfg().logDays; i.onchange = () => { cfg().logDays = Math.max(0, Math.min(3650, +i.value || 0)); save(); pruneLogs(); }; r.appendChild(i); pane.appendChild(r); }
         action('Сбросить', 'Убрать из Ops Deck хосты, файл ssh-конфига приложения и при желании пароли.', 'Сбросить…', resetDialog);
       } else if (key === 'vscode') {
         head('VS Code', 'Открытие папок, сессий и хостов (Remote-SSH) в установленном VS Code.');
@@ -2749,7 +2762,7 @@ async function main() {
   isWin = (await desktop.os.platform().catch(() => '')) === 'win32';
   desktop.app.dock.setIcon(icon()).catch(() => {});
   desktop.window.setOptions({ width: 1280, height: 800, minWidth: 900, minHeight: 560 }).catch(() => {});
-  await load();
+  await load(); pruneLogs();
   await detectNauclaude(); providers();
   await seedProjects();
   render(); renderTabs();
