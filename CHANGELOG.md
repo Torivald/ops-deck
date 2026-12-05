@@ -1,6 +1,7 @@
 # Changelog
 
 ## Unreleased
+- Unified look of controls: buttons, inputs, selects, toggle switches instead of checkboxes, dialogs; readable permission status in settings.
 - Hosts can be deleted (menu «Удалить хост…»); lists: delete the folder only, or the folder together with its hosts; deleted hosts are not brought back by re-imports (menu «Хосты» → «Вернуть удалённые хосты»).
 - «Claude рядом» is pinned at the right of the tab bar and stays visible with many tabs; tabs keep a readable width and scroll; thin dark scrollbars everywhere.
 - ssh: missing user / address is taken from ssh-config masks, linked sources or asked once and remembered; address also from a machine with the same short name.

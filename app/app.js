@@ -66,11 +66,11 @@ function save() {
 function dialog({ title, text, value, ok = 'OK', danger = false }) {
   return new Promise((resolve) => {
     const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:140px;z-index:80';
-    const box = el('div'); box.style.cssText = 'width:420px;max-width:92%;height:fit-content;background:#161a21;border:1px solid #2f3645;border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
+    const box = el('div'); box.style.cssText = 'width:440px;max-width:92%;height:fit-content;background:#161a21;border:1px solid #2f3645;border-radius:14px;box-shadow:0 20px 60px rgba(0,0,0,.5);padding:18px;display:flex;flex-direction:column;gap:10px';
     box.appendChild(el('div', '', title)).style.fontWeight = '600';
     if (text) box.appendChild(el('div', '', text)).style.color = 'var(--muted)';
     let input = null;
-    if (value !== undefined) { input = el('input'); input.value = value; input.setAttribute('aria-label', title); input.style.cssText = 'background:var(--raise);border:1px solid var(--line2);border-radius:6px;color:var(--text);padding:8px 10px'; box.appendChild(input); }
+    if (value !== undefined) { input = el('input'); input.value = value; input.setAttribute('aria-label', title); box.appendChild(input); }
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end';
     const no = el('button', 'btn', 'Отмена'); const yes = el('button', 'btn primary', ok);
     if (danger) { yes.style.background = '#ff8a80'; yes.style.borderColor = '#ff8a80'; }
@@ -775,7 +775,7 @@ async function testProvider(p) {
   await desktop.fs.rm(script).catch(() => {});
   return PV.interpretTest(r.out + '\n' + r.err);
 }
-const fieldCss = 'background:var(--raise);border:1px solid var(--line2);border-radius:6px;color:var(--text);padding:7px 8px;width:100%';
+const fieldCss = 'width:100%';
 function modal(build, width = 560) {
   return new Promise((resolve) => {
     const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:rgba(5,6,8,.62);display:flex;justify-content:center;padding-top:60px;z-index:90';
@@ -1634,8 +1634,19 @@ async function settingsDialog() {
     const um = el('div'); um.style.cssText = 'font-size:12px;color:var(--muted);min-height:16px'; um.textContent = state.ui.updateInfo ? state.ui.updateInfo.text + ' ' + state.ui.updateInfo.url : (state.ui.lastUpdateCheck ? 'Последняя проверка: ' + new Date(state.ui.lastUpdateCheck).toLocaleString() : '');
     box.appendChild(um);
     box.appendChild(el('div', '', 'Разрешения')).style.cssText = 'font-weight:600;margin-top:4px';
-    const pm = el('div', 'mono'); pm.style.cssText = 'font-size:12px;color:var(--muted);word-break:break-all'; pm.textContent = 'Проверяю…'; box.appendChild(pm);
-    permCall('state', [], ['full-access']).then((t) => { pm.textContent = t + (/granted|true/i.test(t) ? '' : ' — без «full-access» терминалы и файлы недоступны: нажмите «Разрешения»'); });
+    const pm = el('div'); pm.style.cssText = 'font-size:12px;color:var(--muted)'; pm.textContent = 'Проверяю…'; box.appendChild(pm);
+    permCall('state', [], ['full-access']).then((t) => {
+      const names = { 'full-access': 'Полный доступ (терминалы, файлы)', notifications: 'Уведомления' };
+      let obj = null; try { obj = JSON.parse(String(t).replace(/^[^{]*/, '')).permissions; } catch (e) { /* plain text */ }
+      pm.textContent = ''; pm.className = ''; pm.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+      if (!obj) { pm.textContent = t; return; }
+      for (const [k, v] of Object.entries(obj)) {
+        const ok = /grant|true/i.test(String(v));
+        const r = el('div'); r.style.cssText = 'display:flex;align-items:center;gap:8px;font-size:12.5px';
+        const b = el('span', 'tag' + (ok ? '' : ' prod'), ok ? 'выдано' : 'нет'); r.append(b, el('span', '', names[k] || k)); pm.appendChild(r);
+      }
+      if (obj['full-access'] !== undefined && !/grant|true/i.test(String(obj['full-access']))) pm.appendChild(el('div', '', 'Без «Полного доступа» терминалы и файлы недоступны: нажмите «Разрешения».'));
+    });
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap';
     const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; row.appendChild(b); return b; };
     mk('Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); });
@@ -1785,3 +1796,6 @@ async function main() {
   if (!Object.keys(state.hosts).length) note('Начните с «Импорт ssh»: хосты возьмутся из вашего ~/.ssh/config.', 10000);
 }
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
+
+// debug/screenshot hook for the desktop shell
+window.__ops = { settingsDialog, wizard, providersDialog, claudeManager };
