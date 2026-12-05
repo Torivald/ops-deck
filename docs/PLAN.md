@@ -32,6 +32,9 @@
 8. VS Code stage 2 (extension) and stage 3 (embedded editor). Both must take over the integrations (Jira, GitLab, GitHub: same tokens, bindings and Claude permissions as in the app, see INTEGRATIONS.md), commits and repository work done inside VS Code, so the worklog summary and the GitLab panel see them too.
 9. Done in MVP-2 so far: token usage dashboard, integrations with Claude policy, GitLab panel, worklog summary with Jira publishing and rollback, backlog dynamics, handoff queue. Claude dock now resizable with bottom/right placement. Saved commands and SSH broadcast done. Web tabs done in the shell (webview, per-integration partition). Still open: domain masks for hosts outside the user's ssh config.
 
+10. Near the end: a full two-pane file browser (SFTP) with drag and drop; until then scp and rsync dialogs.
+11. VS Code stage 3: the editor inside the app with the same integrations.
+
 ## Decisions (user answers, 2026-12-05)
 - The product is a standalone desktop app, not only an artifact: embedded web tabs (Jira, GitLab, GitHub) are wanted and go into the roadmap (Electron webview, same tokens and bindings).
 - Every approval Claude asks for can be remembered (hour, day, week, forever), each kind separately; force-push is never allowed.
