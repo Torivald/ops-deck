@@ -1,7 +1,7 @@
 {
   "name": "ops-deck-desktop",
   "productName": "Ops Deck",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Ops Deck: терминалы, SSH-хосты и сессии Claude в одном окне",
   "main": "main.js",
   "author": "Torivald",
@@ -51,6 +51,8 @@
       "main.js",
       "preload.js",
       "api.js",
+      "debuglog.js",
+      "debug.flag",
       "app/**",
       "build/icon.png"
     ],

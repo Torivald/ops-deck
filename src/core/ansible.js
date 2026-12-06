@@ -51,6 +51,75 @@ function scanTags(text) {
   }
   return [...out].sort();
 }
+// What each tag means: the tasks, roles and plays it is attached to, or the comment on the tags line
+// (`tags: [nginx]  # только конфиг nginx`). Returns {tag: ['задача «…»', 'роль x', 'комментарий'], ...}.
+function tagInfo(text) {
+  const lines = String(text || '').split(/\r?\n/); const info = {};
+  const add = (t, w) => { const a = (info[t] = info[t] || []); if (w && !a.includes(w) && a.length < 6) a.push(w); };
+  const keyIndent = (l) => { const m = /^(\s*)(-\s+)?/.exec(l); return m[1].length + (m[2] ? m[2].length : 0); };
+  const unq = (s) => String(s || '').trim().replace(/^["']|["']$/g, '').trim();
+  lines.forEach((line, i) => {
+    if (/^\s*#/.test(line)) return;
+    const m = /\btags:\s*(\[[^\]]*\]|"[^"]*"|'[^']*'|[^\n}#,]+(?:,[^\n}#,]+)*)/.exec(line); if (!m) return;
+    const tags = m[1].replace(/^[\["']|[\]"']$/g, '').split(',').map((t) => t.trim().replace(/^["']|["']$/g, '')).filter((t) => t && /^[\w.-]+$/.test(t));
+    if (!tags.length) return;
+    const whats = [];
+    const cm = /#\s*(.+)$/.exec(line.slice(m.index)); if (cm) whats.push(cm[1].trim());
+    const inl = /\brole:\s*([\w.\/-]+)/.exec(line); if (inl) whats.push('роль ' + inl[1]);
+    if (!inl) {
+      const I = keyIndent(line);
+      for (let j = i - 1, n = 0; j >= 0 && n < 40; j--, n++) {
+        const l = lines[j]; if (!l.trim() || /^\s*#/.test(l)) continue;
+        const k = keyIndent(l); if (k < I) break;
+        if (k !== I) continue;
+        let x;
+        if ((x = /^\s*(?:-\s+)?name:\s*(.+)$/.exec(l))) whats.push('«' + unq(x[1]) + '»');
+        else if ((x = /^\s*(?:-\s+)?(?:role|include_role|import_role):\s*(\S.*)$/.exec(l))) whats.push('роль ' + unq(x[1]));
+        else if ((x = /^\s*(?:-\s+)?(?:include_tasks|import_tasks|import_playbook):\s*(\S.*)$/.exec(l))) whats.push('файл ' + unq(x[1]));
+        if (/^\s*-\s/.test(l)) break; // start of this list item
+      }
+    }
+    for (const t of tags) { add(t, null); for (const w of whats) add(t, w); }
+  });
+  return info;
+}
+// `ansible-playbook --list-tags`: every tag of the playbook, including the ones inside roles.
+function parseListTags(out) {
+  const set = new Set();
+  for (const m of String(out || '').matchAll(/TAGS:\s*\[([^\]]*)\]/g)) for (const t of m[1].split(',')) { const x = t.trim(); if (x && /^[\w.-]+$/.test(x)) set.add(x); }
+  return [...set].sort();
+}
+// A playbook whose plays all run on this machine (hosts: localhost) needs neither an inventory nor --limit.
+function localOnly(text) {
+  const vals = [...String(text || '').matchAll(/^\s*-?\s*hosts:\s*(.+?)\s*(?:#.*)?$/gm)].map((m) => m[1].trim().replace(/^["']|["']$/g, '').trim().toLowerCase());
+  return vals.length > 0 && vals.every((v) => /^(localhost|127\.0\.0\.1|::1)$/.test(v));
+}
+// `inventory = ...` from the [defaults] section of ansible.cfg (used when no inventory is picked)
+function cfgInventory(text) {
+  let sect = '';
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const l = raw.replace(/\s[#;].*$/, '').trim(); if (!l || /^[#;]/.test(l)) continue;
+    const s = /^\[([^\]]+)\]$/.exec(l); if (s) { sect = s[1].trim(); continue; }
+    const m = /^inventory\s*=\s*(.+)$/.exec(l); if (m && sect === 'defaults') return m[1].trim();
+  }
+  return '';
+}
+// Several inventories at once (ansible merges them the same way): groups with the same name are combined.
+function mergeInventories(list) {
+  const out = { groups: { ungrouped: { hosts: [], children: [] } }, hostVars: {}, groupVars: {} };
+  for (const inv of list || []) {
+    if (!inv) continue;
+    for (const [g, v] of Object.entries(inv.groups || {})) { const o = out.groups[g] || (out.groups[g] = { hosts: [], children: [] }); for (const h of v.hosts) if (!o.hosts.includes(h)) o.hosts.push(h); for (const c of v.children) if (!o.children.includes(c)) o.children.push(c); }
+    for (const [h, v] of Object.entries(inv.hostVars || {})) out.hostVars[h] = Object.assign({}, out.hostVars[h] || {}, v);
+    for (const [g, v] of Object.entries(inv.groupVars || {})) out.groupVars[g] = Object.assign({}, out.groupVars[g] || {}, v);
+  }
+  return out;
+}
+// Top-level groups (not a child of another group) for a tree view: [{name, children:[...], hosts:[...]}]
+function topGroups(inv) {
+  const kids = new Set(Object.values(inv.groups || {}).flatMap((g) => g.children));
+  return Object.keys(inv.groups || {}).filter((g) => g !== 'all' && g !== 'ungrouped' && !kids.has(g)).sort();
+}
 // "hosts: '{{ hosts_target | default([]) }}'" -> variable the user must supply
 function requiredVars(text) {
   const m = /^\s*-?\s*hosts:\s*['"]?\{\{\s*([A-Za-z_]\w*)/m.exec(String(text || ''));
@@ -68,8 +137,9 @@ function validToken(s) { return typeof s === 'string' && s !== '' && !/[\r\n\0]/
 function buildArgv(p) {
   if (!p || !validToken(p.playbook)) throw new Error('playbook required');
   const a = ['ansible-playbook', p.playbook];
-  if (p.inventory) a.push('-i', p.inventory);
-  if (p.limit) a.push('--limit', p.limit);
+  for (const i of [].concat(p.inventory || [])) if (validToken(i)) a.push('-i', i);
+  const limit = Array.isArray(p.limit) ? p.limit.join(',') : p.limit;
+  if (limit) a.push('--limit', limit);
   if (p.tags && p.tags.length) a.push('--tags', p.tags.join(','));
   if (p.skipTags && p.skipTags.length) a.push('--skip-tags', p.skipTags.join(','));
   if (p.mode === 'check') a.push('--check');
@@ -88,9 +158,10 @@ function buildArgv(p) {
   if (p.askBecome) a.push('--ask-become-pass');
   return a;
 }
-const listTagsArgv = (p) => ['ansible-playbook', p.playbook].concat(p.inventory ? ['-i', p.inventory] : [], p.extraVars ? Object.entries(p.extraVars).flatMap(([k, v]) => ['-e', k + '=' + v]) : [], ['--list-tags']);
-const listHostsArgv = (p) => ['ansible-playbook', p.playbook].concat(p.inventory ? ['-i', p.inventory] : [], p.extraVars ? Object.entries(p.extraVars).flatMap(([k, v]) => ['-e', k + '=' + v]) : [], ['--list-hosts']);
-const syntaxArgv = (p) => ['ansible-playbook', p.playbook].concat(p.inventory ? ['-i', p.inventory] : [], ['--syntax-check']);
+const invArgs = (inv) => [].concat(inv || []).filter(Boolean).flatMap((i) => ['-i', i]);
+const listTagsArgv = (p) => ['ansible-playbook', p.playbook].concat(invArgs(p.inventory), p.extraVars ? Object.entries(p.extraVars).flatMap(([k, v]) => ['-e', k + '=' + v]) : [], ['--list-tags']);
+const listHostsArgv = (p) => ['ansible-playbook', p.playbook].concat(invArgs(p.inventory), p.limit ? ['--limit', [].concat(p.limit).join(',')] : [], p.extraVars ? Object.entries(p.extraVars).flatMap(([k, v]) => ['-e', k + '=' + v]) : [], ['--list-hosts']);
+const syntaxArgv = (p) => ['ansible-playbook', p.playbook].concat(invArgs(p.inventory), ['--syntax-check']);
 const lintArgv = (p) => ['ansible-lint', p.playbook];
 const galaxyArgv = (file) => ['ansible-galaxy', 'install', '-r', file || 'requirements.yml'];
 const graphArgv = (inv) => ['ansible-inventory', '-i', inv, '--graph'];
@@ -104,9 +175,15 @@ const SSH_PREP = 'H="${HOME:-/root}"; mkdir -p "$H/.ssh" && chmod 700 "$H/.ssh" 
   + 'O="-i $H/.ssh/id_rsa -o IdentitiesOnly=yes"; '
   + 'if [ -f /tmp/.opsdeck/known_hosts ]; then cp /tmp/.opsdeck/known_hosts "$H/.ssh/known_hosts"; O="$O -o UserKnownHostsFile=$H/.ssh/known_hosts"; else O="$O -o StrictHostKeyChecking=accept-new"; fi; '
   + 'export GIT_SSH_COMMAND="ssh $O" ANSIBLE_PRIVATE_KEY_FILE="$H/.ssh/id_rsa"; exec "$@"';
+// The vault password file: a folder mounted from Windows (Docker, WSL) shows every file as executable, and Ansible then
+// tries to run the password file as a script ("Exec format error"). It is copied to /tmp with mode 600 first. It is
+// handed over as ANSIBLE_VAULT_PASSWORD_FILE, which also replaces a `vault_password_file` from ansible.cfg that may not
+// exist on this computer ("The vault password file .vault was not found").
+const vaultPrep = (src) => 'cp ' + q(src) + ' /tmp/.opsdeck-vault && chmod 600 /tmp/.opsdeck-vault && export ANSIBLE_VAULT_PASSWORD_FILE=/tmp/.opsdeck-vault; ';
 function wrap(runner, argv, workdir) {
   const r = runner || { kind: 'local' };
-  if (r.kind === 'local') return { file: argv[0], args: argv.slice(1), cwd: workdir };
+  const vf = r.vaultFile && /^\.opsdeck-vault-[a-z0-9]+$/.test(r.vaultFile) ? r.vaultFile : '';
+  if (r.kind === 'local') return Object.assign({ file: argv[0], args: argv.slice(1), cwd: workdir }, vf ? { env: { ANSIBLE_VAULT_PASSWORD_FILE: r.vaultPath || vf } } : {});
   if (r.kind === 'docker') {
     if (!r.image) throw new Error('docker image is not set');
     const mounts = (r.mounts || []).flatMap((m) => ['-v', m]);
@@ -114,10 +191,11 @@ function wrap(runner, argv, workdir) {
     const env = ['-e', 'ANSIBLE_NOCOLOR=1', '-e', 'ANSIBLE_FORCE_COLOR=0', '-e', 'PYTHONUNBUFFERED=1'].concat(r.cfg ? ['-e', 'ANSIBLE_CONFIG=/app/ansible.cfg'] : []);
     // The key: `~` is not expanded without a shell and a Windows mount shows wide permissions that ssh refuses, so the key (and known_hosts) is mounted aside and copied with proper rights before the command runs.
     const keyMounts = r.sshKey ? ['-v', r.sshKey + ':/tmp/.opsdeck/id_key:ro'].concat(r.knownHosts ? ['-v', r.knownHosts + ':/tmp/.opsdeck/known_hosts:ro'] : []) : [];
-    const prefix = r.sshKey ? ['sh', '-c', SSH_PREP, 'sh'] : [];
+    const prep = (vf ? vaultPrep('/app/' + vf) : '') + (r.sshKey ? SSH_PREP : 'exec "$@"');
+    const prefix = r.sshKey || vf ? ['sh', '-c', prep, 'sh'] : [];
     return { file: 'docker', args: ['run', '--rm', '--network', 'host', '-v', workdir + ':/app', '-w', '/app'].concat(env, mounts, keyMounts, [r.image], prefix, argv) };
   }
-  if (r.kind === 'wsl') return { file: 'wsl.exe', args: ['--cd', workdir, '--'].concat(argv) };
+  if (r.kind === 'wsl') return { file: 'wsl.exe', args: ['--cd', workdir, '--'].concat(vf ? ['sh', '-c', vaultPrep('./' + vf) + 'exec "$@"', 'sh'] : [], argv) };
   if (r.kind === 'ssh') return { file: 'ssh', args: ['-t', r.host, 'cd ' + q(r.workdir || workdir) + ' && ' + shellLine(argv)] };
   throw new Error('unknown runner ' + r.kind);
 }
@@ -158,7 +236,7 @@ function runPolicy(p, hosts, lastCheck, now) {
   const prod = (hosts || []).filter((h) => (h.tags || []).includes('prod')).map((h) => h.name);
   const out = { needs: [], prod, real };
   if (!real) return out;
-  if (!p.limit) out.needs.push('nolimit');
+  if (!p.limit && !p.localOnly) out.needs.push('nolimit');
   if (prod.length) {
     const fresh = lastCheck && lastCheck.ok && sameParams(lastCheck.params, p) && (now || Date.now()) - lastCheck.at < 3600e3;
     if (!fresh) out.needs.push('check-or-type-prod'); else out.checked = true;
@@ -192,7 +270,9 @@ function explainFailure(text) {
   if (/Could not read from remote repository|Permission denied \(publickey\)/i.test(t) && /git clone|git@|ssh:\/\//i.test(t)) out.push('Не удалось клонировать по SSH: ключ не попал в контейнер или у него нет доступа к репозиторию. Укажите SSH-ключ в «Запуск» (полный путь, лучше без ~), проверьте, что он без пароля и добавлен в GitLab.');
   else if (/Permission denied \(publickey|Host key verification failed/i.test(t)) out.push('Хост не пускает по ключу: ключ не передан или хост не в known_hosts. Проверьте SSH-ключ в настройках запуска.');
   if (/Could not match supplied host pattern|Specified inventory.*not found|No inventory was parsed/i.test(t)) out.push('Inventory не нашёл хосты: проверьте выбранный inventory и --limit.');
-  if (/vault.*(password|secret).*(not found|incorrect|wrong)|Decryption failed/i.test(t)) out.push('Пароль Ansible Vault не подошёл или не задан.');
+  if ((m = /vault password file (\S+?) was not found/i.exec(t))) out.push('В ansible.cfg указан файл пароля vault «' + m[1].split('/').pop() + '», а в папке репозитория его нет. Включите «Спросить пароль vault»: Ops Deck подставит пароль вместо этого файла.');
+  else if (/Problem running vault password script[\s\S]{0,200}Exec format error/i.test(t)) out.push('Файл пароля vault запустился как скрипт (папка с Windows выглядит исполняемой). Обновите Ops Deck: теперь файл копируется с правами 600 перед запуском.');
+  else if (/vault.*(password|secret).*(not found|incorrect|wrong)|Decryption failed/i.test(t)) out.push('Пароль Ansible Vault не подошёл или не задан.');
   return out;
 }
 const ANSI = TERM_SEQ;
@@ -232,4 +312,4 @@ function replayParams(p) { const r = Object.assign({}, p, { extraVars: {} }); fo
 function filterHistory(list, f) { const q = String((f && f.q) || '').toLowerCase(); return (list || []).filter((e) => (!f || !f.onlyFailed || e.failed) && (!f || !f.by || (e.by || 'вы') === f.by) && (!q || (e.params.playbook + ' ' + (e.hosts || []).join(' ') + ' ' + (e.params.limit || '')).toLowerCase().includes(q))); }
 function pruneHistory(list, now, days) { const lim = (now || Date.now()) - (days || 30) * 86400e3; return (list || []).filter((e) => e.at >= lim); }
 
-module.exports = { stripTerminal, explainFailure, replayParams, filterHistory, DEFAULT_PROD, isProd, groupsOf, hostsForPolicy, parseInventory, groupHosts, graph, scanTags, requiredVars, howtoLines, MODES, buildArgv, listTagsArgv, listHostsArgv, syntaxArgv, lintArgv, galaxyArgv, graphArgv, shellLine, wrap, runPolicy, sameParams, claudePolicy, parseOutput, compareRuns, historyEntry, pruneHistory };
+module.exports = { tagInfo, parseListTags, localOnly, cfgInventory, mergeInventories, topGroups, stripTerminal, explainFailure, replayParams, filterHistory, DEFAULT_PROD, isProd, groupsOf, hostsForPolicy, parseInventory, groupHosts, graph, scanTags, requiredVars, howtoLines, MODES, buildArgv, listTagsArgv, listHostsArgv, syntaxArgv, lintArgv, galaxyArgv, graphArgv, shellLine, wrap, runPolicy, sameParams, claudePolicy, parseOutput, compareRuns, historyEntry, pruneHistory };

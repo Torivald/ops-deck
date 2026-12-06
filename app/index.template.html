@@ -127,6 +127,40 @@ body[data-nav=side] #modebar{display:none}
 .od-title{font-size:var(--fs-l);font-weight:600}
 .od-sub{color:var(--muted);line-height:1.5}
 .od-foot{display:flex;gap:var(--gap);justify-content:flex-end;margin-top:4px;flex-wrap:wrap}
+/* menus drawn by the app */
+.od-menu-layer{position:fixed;inset:0}
+.od-menu{position:fixed;min-width:220px;max-width:min(460px,calc(100vw - 12px));max-height:calc(100vh - 12px);overflow:auto;background:var(--box);border:1px solid var(--line3);border-radius:var(--r-l);box-shadow:0 16px 40px var(--shadow);padding:5px;display:flex;flex-direction:column;gap:1px;animation:od-rise var(--t) ease-out}
+.od-menu .mi{display:flex;align-items:center;gap:8px;width:100%;text-align:left;border:0;background:none;border-radius:var(--r-s);padding:0 10px 0 6px;min-height:calc(var(--ctl-h) + 2px);color:var(--text);white-space:nowrap}
+.od-menu .mi:hover,.od-menu .mi:focus,.od-menu .mi.open{background:var(--hover);outline:none}
+.od-menu .mi:focus-visible{box-shadow:inset 0 0 0 1px var(--accent)}
+.od-menu .mi[disabled]{color:var(--faint);cursor:default;background:none}
+.od-menu .mk{width:16px;flex:0 0 16px;display:inline-flex;color:var(--accent)}
+.od-menu .lb{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis}
+.od-menu .ht{color:var(--faint);font-size:var(--fs-s);margin-left:16px}
+.od-menu .ar{color:var(--faint);display:inline-flex;margin-left:12px}
+.od-menu .sep{height:1px;background:var(--line);margin:4px 6px}
+.od-menu .hd{font-size:11px;color:var(--faint);padding:6px 10px 2px 28px;letter-spacing:.3px;text-transform:uppercase}
+/* cards and check lists (ansible launch, pickers) */
+.card{border:1px solid var(--line);border-radius:var(--r-l);background:var(--panel);padding:10px 12px;display:flex;flex-direction:column;gap:8px}
+.card>.ct{display:flex;align-items:center;gap:8px;font-weight:600}
+.card>.ct .num{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;border-radius:50%;background:var(--raise);color:var(--muted);font-size:11px;font-weight:600}
+.card>.ct .sum{font-weight:400;color:var(--muted);font-size:var(--fs-s);margin-left:auto;text-align:right;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;max-width:60%}
+.seg2{display:inline-flex;gap:2px;padding:2px;background:var(--bg);border:1px solid var(--line);border-radius:10px}
+.seg2 button{border:0;background:none;padding:0 12px;min-height:calc(var(--ctl-h) - 2px);border-radius:8px;color:var(--muted);white-space:nowrap}
+.seg2 button:hover{color:var(--text);background:var(--hover)}
+.seg2 button.on{background:var(--raise);color:var(--text);box-shadow:0 0 0 1px var(--line2)}
+.seg2 button.on.warn{color:var(--warn)}
+.chk{display:flex;align-items:flex-start;gap:8px;padding:4px 6px;border-radius:var(--r-s);cursor:pointer;user-select:none}
+.chk:hover{background:var(--hover)}
+.chk input[type=checkbox].box{appearance:none;-webkit-appearance:none;width:16px;height:16px;flex:0 0 16px;border-radius:4px;border:1px solid var(--line3);background:var(--ctl);margin:2px 0 0;position:relative}
+.chk input[type=checkbox].box::after{display:none}
+.chk input[type=checkbox].box:checked{background:var(--accent);border-color:var(--accent)}
+.chk input[type=checkbox].box:checked::before{content:'';position:absolute;left:4px;top:1px;width:5px;height:9px;border:solid var(--ink);border-width:0 2px 2px 0;transform:rotate(45deg)}
+.chk input[type=checkbox].box.part{background:var(--raise);border-color:var(--accent)}
+.chk input[type=checkbox].box.part::before{content:'';position:absolute;left:3px;top:6px;width:8px;height:2px;background:var(--accent)}
+.chk .t{flex:1;min-width:0}.chk .d{color:var(--muted);font-size:var(--fs-s);line-height:1.4}
+.chips{display:flex;gap:4px;flex-wrap:wrap}
+.chips .tag{font-size:11px;padding:2px 8px;border-radius:999px}
 #modal{position:fixed;inset:0;background:var(--scrim);display:none;justify-content:center;padding-top:min(12vh,110px);z-index:50}
 #modal.on{display:flex;animation:od-fade var(--t) ease-out}
 #box{width:640px;max-width:calc(100vw - 32px);height:fit-content;background:var(--box);border:1px solid var(--line3);border-radius:14px;box-shadow:0 24px 64px var(--shadow);overflow:hidden}
@@ -202,7 +236,8 @@ input[type=radio]{accent-color:var(--accent)}
   <span class="gap"></span>
   <button class="btn" id="b-sessions" title="Все сессии и их статус на одном экране"></button>
   <button class="btn" id="b-dock" title="Claude рядом с любым разделом (Ctrl+Shift+D)"></button>
-  <button class="btn" id="b-menu" title="Команды, Claude и интеграции"></button>
+  <button class="btn" id="b-scripts" title="Сохранённые команды и скрипты для текущей вкладки"></button>
+  <button class="btn" id="b-menu" title="Хосты и SSH, инструменты, Claude и интеграции"></button>
   <button class="btn ghost" id="b-k" title="Поиск и команды (Ctrl+K)"></button>
   <button class="btn ghost icon" id="b-settings" title="Настройки" aria-label="Настройки"></button>
  </div>

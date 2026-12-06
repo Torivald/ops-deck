@@ -102,3 +102,18 @@ test('suggestHostMasks: only uncovered hosts with identical settings become a ma
   assert.deepStrictEqual(r[0].options, { User: 'staff', ProxyJump: 'jump.ops.test' });
   assert.strictEqual(r[0].count, 3);
 });
+
+const { targetOpts, sshCommand } = require('../src/core/sshconfig');
+test('targetOpts: login asked in the tab reaches background ssh, config values are left to ssh', () => {
+  // host covered by ~/.ssh/config (HostName only), user remembered by Ops Deck
+  assert.deepStrictEqual(targetOpts('torivald', { hostName: '178.208.65.188' }, { hostName: '178.208.65.188', port: 22, user: 'root' }), ['-o', 'User=root']);
+  // config already has a User: nothing overrides it
+  assert.deepStrictEqual(targetOpts('a', { user: 'admin' }, { user: 'root' }), []);
+  // not in config at all: everything from inventory
+  assert.deepStrictEqual(targetOpts('db1', {}, { hostName: '10.0.0.5', port: 2222, user: 'ops', keyFile: 'C:\\k\\id', proxyJump: 'bastion' }),
+    ['-o', 'User=ops', '-o', 'HostName=10.0.0.5', '-o', 'Port=2222', '-o', 'IdentityFile=C:\\k\\id', '-o', 'ProxyJump=bastion']);
+  // fallback user for hosts that are not in the list; values with spaces are never passed
+  assert.deepStrictEqual(targetOpts('x', null, null, 'deploy'), ['-o', 'User=deploy']);
+  assert.deepStrictEqual(targetOpts('x', {}, { user: 'a b', keyFile: 'k.ppk' }), []);
+  assert.strictEqual(sshCommand(['-o', 'User=root']), 'ssh -o User=root');
+});

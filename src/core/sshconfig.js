@@ -221,4 +221,22 @@ function suggestHostMasks(hosts, existing = [], min = 3) {
   return out;
 }
 
-module.exports = { suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };
+// Options for a background ssh/scp/rsync call (BatchMode, no terminal) so it reaches the host exactly like the
+// interactive tab does: what ~/.ssh/config already says is left to ssh, what only Ops Deck knows (login asked once,
+// address, port, key and jump host from inventory or SecureCRT) is passed as `-o Key=Value`, which ssh, scp, sftp and
+// rsync -e all understand. info: sshInfo() result ({user, hostName, port, proxyJump, keyFile}); host: state.hosts record.
+function targetOpts(alias, info, host, fallbackUser) {
+  const i = info || {}; const h = host || {}; const o = [];
+  const ok = (v) => v !== undefined && v !== null && String(v) !== '' && !/[\s"'\0]/.test(String(v));
+  const user = h.user || fallbackUser;
+  if (!i.user && ok(user)) o.push('-o', 'User=' + user);
+  if (!i.hostName && ok(h.hostName) && h.hostName !== alias) o.push('-o', 'HostName=' + h.hostName);
+  if (!i.port && ok(h.port) && String(h.port) !== '22') o.push('-o', 'Port=' + h.port);
+  if (!i.keyFile && ok(h.keyFile) && !/\.ppk$/i.test(h.keyFile)) o.push('-o', 'IdentityFile=' + h.keyFile);
+  if (!i.proxyJump && ok(h.proxyJump)) o.push('-o', 'ProxyJump=' + h.proxyJump);
+  return o;
+}
+// The same options as one `ssh ...` string for rsync -e and terminal lines (values are already free of spaces and quotes).
+function sshCommand(opts) { return ['ssh'].concat(opts || []).join(' '); }
+
+module.exports = { targetOpts, sshCommand, suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };

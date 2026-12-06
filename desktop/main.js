@@ -3,6 +3,13 @@
 // (files, terminals, commands, menus) that Claude's installed-app runtime provides to the artifact version.
 const { app, BrowserWindow, ipcMain, Menu, Notification, nativeImage, dialog, screen } = require('electron');
 const path = require('path');
+// Screenshots and checks next to a running Ops Deck: own Electron profile (so the single-instance lock does not hand over
+// to the real window) and own home folder (~/.ops-deck with a test state.json), never the user's data.
+if (process.env.OPSDECK_TEST_HOME) {
+  const th = process.env.OPSDECK_TEST_HOME;
+  app.setPath('userData', path.join(th, 'electron'));
+  process.env.USERPROFILE = th; process.env.HOME = th;
+}
 const { fsApi, osApi, childProcess, expand } = require('./api');
 
 let pty = null; let ptyError = '';
@@ -11,10 +18,44 @@ try { pty = require('node-pty'); } catch (e) { ptyError = String((e && e.message
 let win = null;
 const ptys = new Map(); let ptySeq = 0;
 
+/* ---------- debug build: everything the app does goes to ~/.ops-deck/debug/*.log (secrets masked) ---------- */
+const DL = require('./debuglog');
+const DEBUG = process.env.OPSDECK_DEBUG === '1' || process.argv.includes('--debug') || require('fs').existsSync(path.join(__dirname, 'debug.flag'));
+let dbg = null;
+if (DEBUG) { try { dbg = DL.createLogger(); } catch (e) { console.error('debug log:', e.message); } }
+const dlog = (kind, msg, extra) => { if (dbg) dbg.write(kind, msg, extra); };
+if (dbg) {
+  dlog('start', 'Ops Deck ' + app.getVersion() + ' (debug) · ' + process.platform + ' ' + require('os').release() + ' · electron ' + process.versions.electron + ' · node-pty ' + (pty ? 'ok' : 'нет: ' + ptyError));
+  dlog('start', 'home ' + require('os').homedir() + ' · PATH ' + DL.clip(process.env.PATH || process.env.Path || '', 2000));
+  process.on('uncaughtException', (e) => dlog('crash', String((e && e.stack) || e)));
+  process.on('unhandledRejection', (e) => dlog('crash', 'unhandled rejection: ' + String((e && e.stack) || e)));
+}
+const ms = (t) => (Date.now() - t) + ' мс';
+
 const wrap = async (fn) => { try { return { value: await fn() }; } catch (e) { return { error: { message: String((e && e.message) || e), code: e && e.code } }; } };
-ipcMain.handle('fsCall', (_e, op, args) => wrap(() => { if (!fsApi[op]) throw new Error('unknown fs op ' + op); return fsApi[op](...args); }));
+ipcMain.handle('fsCall', async (_e, op, args) => {
+  const t = Date.now(); const r = await wrap(() => { if (!fsApi[op]) throw new Error('unknown fs op ' + op); return fsApi[op](...args); });
+  if (dbg) {
+    const p = String((args || [])[0]); const v = r.value;
+    const what = op === 'writeFile' || op === 'appendFile' ? ' (' + String((args || [])[1] == null ? '' : (args[1].length !== undefined ? args[1].length : '?')) + ' символов' + (DL.secretPath(p) ? ', секретный файл' : '') + ')'
+      : op === 'readFile' ? (r.error ? '' : ' (' + (v && v.length !== undefined ? v.length : '?') + ')') : op === 'readdir' ? (r.error ? '' : ' (' + (v || []).length + ' записей)') : op === 'exists' ? ' → ' + v : op === 'rm' || op === 'mkdir' ? ' ' + JSON.stringify((args || [])[1] || {}) : '';
+    dlog('fs', op + ' ' + p + what + (r.error ? '  ОШИБКА: ' + r.error.message : '') + '  ' + ms(t));
+  }
+  return r;
+});
 ipcMain.handle('osCall', (_e, op) => wrap(() => { if (!osApi[op]) throw new Error('unknown os op ' + op); return osApi[op](); }));
-ipcMain.handle('cpCall', (_e, op, args) => wrap(() => { if (!childProcess[op]) throw new Error('unknown childProcess op ' + op); return childProcess[op](...args); }));
+let cpSeq = 0;
+ipcMain.handle('cpCall', async (_e, op, args) => {
+  const id = ++cpSeq; const t = Date.now();
+  if (dbg) { const cmd = op === 'exec' ? String(args[0]) : String(args[0]) + ' ' + DL.maskArgs(args[1] || []).map((x) => (/[\s"]/.test(x) ? JSON.stringify(x) : x)).join(' '); const o = (op === 'exec' ? args[1] : args[2]) || {}; dlog('run #' + id, cmd + (o.cwd ? '   [в ' + o.cwd + ']' : '')); }
+  const r = await wrap(() => { if (!childProcess[op]) throw new Error('unknown childProcess op ' + op); return childProcess[op](...args); });
+  if (dbg) {
+    const v = r.value || {}; const secret = DL.secretCommand(args[0], op === 'exec' ? [] : args[1]);
+    const body = secret ? '[вывод скрыт: команда работает с паролем или токеном]' : [v.stdout ? 'stdout:\n' + DL.clip(v.stdout) : '', v.stderr ? 'stderr:\n' + DL.clip(v.stderr) : ''].filter(Boolean).join('\n');
+    dlog('done #' + id, 'код ' + (r.error ? 'ОШИБКА ' + r.error.message : v.code) + (v.error ? ' (' + v.error.message + ')' : '') + '  ' + ms(t), body);
+  }
+  return r;
+});
 
 /* ---------- terminals ---------- */
 ipcMain.on('pty:spawn', (e, file, args, opts) => {
@@ -29,14 +70,22 @@ ipcMain.on('pty:spawn', (e, file, args, opts) => {
     });
     ptys.set(id, p);
     const send = (ch, ...a) => { if (!e.sender.isDestroyed()) e.sender.send(ch, id, ...a); };
-    p.onData((d) => send('pty:data', d));
-    p.onExit((x) => { ptys.delete(id); send('pty:exit', { exitCode: x && x.exitCode !== undefined ? x.exitCode : 0 }); });
+    let buf = ''; let flushT = null; const flush = () => { flushT = null; if (buf) { dlog('term ' + id, 'вывод', DL.clip(buf, 8000)); buf = ''; } };
+    if (dbg) dlog('term ' + id, 'запуск ' + file + ' ' + DL.maskArgs(args || []).join(' ') + (o.cwd ? '   [в ' + o.cwd + ']' : ''));
+    p.onData((d) => { send('pty:data', d); if (dbg) { buf += d; if (!flushT) flushT = setTimeout(flush, 400); } });
+    p.onExit((x) => { ptys.delete(id); if (dbg) { flush(); dlog('term ' + id, 'завершён, код ' + (x && x.exitCode)); } send('pty:exit', { exitCode: x && x.exitCode !== undefined ? x.exitCode : 0 }); });
     e.returnValue = { id };
-  } catch (e2) { e.returnValue = { error: String((e2 && e2.message) || e2), code: e2 && e2.code }; }
+  } catch (e2) { dlog('term', 'не запустился: ' + file + ' ' + DL.maskArgs(args || []).join(' ') + ': ' + ((e2 && e2.message) || e2)); e.returnValue = { error: String((e2 && e2.message) || e2), code: e2 && e2.code }; }
 });
-ipcMain.handle('pty:write', (_e, id, data) => wrap(() => { const p = ptys.get(Number(id)); if (!p) throw new Error('pty ' + id + ' закрыт'); p.write(data); }));
+// What is typed is never logged (passwords): only its length and whether Enter was pressed.
+ipcMain.handle('pty:write', (_e, id, data) => wrap(() => { if (dbg) { const s = String(data); dlog('term ' + id, 'ввод: ' + s.length + ' симв.' + (/[\r\n]/.test(s) ? ' + Enter' : '')); } const p = ptys.get(Number(id)); if (!p) throw new Error('pty ' + id + ' закрыт'); p.write(data); }));
 ipcMain.handle('pty:resize', (_e, id, cols, rows) => wrap(() => { const p = ptys.get(Number(id)); if (p) p.resize(cols, rows); }));
-ipcMain.handle('pty:kill', (_e, id) => wrap(() => { const p = ptys.get(Number(id)); if (p) p.kill(); ptys.delete(Number(id)); }));
+ipcMain.handle('pty:kill', (_e, id) => wrap(() => { dlog('term ' + id, 'закрыт приложением'); const p = ptys.get(Number(id)); if (p) p.kill(); ptys.delete(Number(id)); }));
+
+/* ---------- debug: the page reports its own actions; the user opens the log folder from the menu ---------- */
+ipcMain.on('debug:state', (e) => { e.returnValue = dbg ? { on: true, file: dbg.file, dir: dbg.dir } : { on: false }; });
+ipcMain.on('debug:log', (_e, kind, msg, extra) => dlog(String(kind || 'ui').slice(0, 10), String(msg || '').slice(0, 4000), extra ? DL.clip(String(extra), 8000) : undefined));
+ipcMain.handle('debug:open', () => wrap(async () => { if (dbg) await require('electron').shell.openPath(dbg.dir); }));
 
 /* ---------- context menus: {click: key} comes back as an event ---------- */
 ipcMain.handle('menu:popup', (e, items) => wrap(async () => {
@@ -95,6 +144,15 @@ function createWindow() {
     ...(saved && saved.x !== undefined ? { x: saved.x, y: saved.y } : {}),
   };
   win = new BrowserWindow(opts);
+  if (dbg) {
+    win.setTitle('Ops Deck · DEBUG'); win.on('page-title-updated', (ev) => ev.preventDefault());
+    const lv = ['log', 'warn', 'error', 'error'];
+    win.webContents.on('console-message', (_ev, level, message, line, source) => dlog('console', lv[level] + ': ' + message + (source ? '  (' + String(source).split(/[\\/]/).pop() + ':' + line + ')' : '')));
+    win.webContents.on('render-process-gone', (_ev, d) => dlog('crash', 'страница упала: ' + (d && d.reason)));
+    win.webContents.on('unresponsive', () => dlog('crash', 'страница не отвечает'));
+    win.webContents.on('did-fail-load', (_ev, code, desc) => dlog('crash', 'страница не загрузилась: ' + code + ' ' + desc));
+    win.on('closed', () => { dlog('stop', 'окно закрыто'); });
+  }
   win.once('ready-to-show', () => win.show());
   // No menu bar on Windows and Linux: the same actions stay on the keyboard.
   if (process.platform !== 'darwin') {

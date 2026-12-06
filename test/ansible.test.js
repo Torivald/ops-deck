@@ -112,3 +112,51 @@ test('no inventory found: prod in --limit is still detected', () => {
   assert.ok(A.runPolicy({ mode: 'run', limit: 'db_prod' }, A.hostsForPolicy(null, 'db_prod', lookup, null), null).needs.includes('check-or-type-prod'));
   assert.deepStrictEqual(A.hostsForPolicy(null, '', lookup, null), []);
 });
+
+test('localOnly, cfgInventory, merged inventories', () => {
+  assert.strictEqual(A.localOnly('- name: Local\n  hosts: localhost\n  gather_facts: false\n'), true);
+  assert.strictEqual(A.localOnly('- hosts: localhost\n- hosts: "{{ target }}"\n'), false);
+  assert.strictEqual(A.localOnly('- hosts: all\n'), false);
+  assert.strictEqual(A.cfgInventory('[defaults]\ninventory          = ./inventories\n[ssh]\ninventory = x\n'), './inventories');
+  const m = A.mergeInventories([A.parseInventory('[pg]\na\n[web]\nw1\n'), A.parseInventory('[pg]\nb\n')]);
+  assert.deepStrictEqual(m.groups.pg.hosts, ['a', 'b']);
+  assert.deepStrictEqual(A.topGroups(A.parseInventory(INV)), ['app']);
+});
+test('tag descriptions from tasks, roles and comments; --list-tags output', () => {
+  const pb = `- name: Web
+  hosts: web
+  roles:
+    - { role: nginx, tags: [nginx, web] }
+  tasks:
+    - name: Install packages
+      apt: name=x
+      tags: pkg   # только пакеты
+    - name: "Deploy app"
+      copy: src=a dest=b
+      tags:
+        - deploy
+`;
+  const t = A.tagInfo(pb);
+  assert.ok(t.nginx.includes('роль nginx'));
+  assert.ok(t.pkg.includes('только пакеты'));
+  assert.ok(t.pkg.includes('«Install packages»'));
+  assert.deepStrictEqual(A.parseListTags('  play #1 (web): Web\tTAGS: []\n      TASK TAGS: [deploy, nginx, pkg]\n'), ['deploy', 'nginx', 'pkg']);
+});
+test('several inventories and limits; local playbook needs no --limit', () => {
+  const a = A.buildArgv({ playbook: 'p.yml', inventory: ['inv/a', 'inv/b'], limit: ['pg', 'w1'], mode: 'check' });
+  assert.deepStrictEqual(a, ['ansible-playbook', 'p.yml', '-i', 'inv/a', '-i', 'inv/b', '--limit', 'pg,w1', '--check']);
+  assert.ok(!A.runPolicy({ mode: 'run', localOnly: true }, [], null).needs.includes('nolimit'));
+  assert.ok(A.runPolicy({ mode: 'run' }, [], null).needs.includes('nolimit'));
+});
+test('vault password file: copied with mode 600 for docker/wsl, env for local', () => {
+  const d = A.wrap({ kind: 'docker', image: 'img', vaultFile: '.opsdeck-vault-ab12' }, ['ansible-playbook', 'p.yml'], 'C:\\r');
+  const i = d.args.indexOf('-c'); assert.ok(i > 0);
+  assert.match(d.args[i + 1], /cp '\/app\/\.opsdeck-vault-ab12' \/tmp\/\.opsdeck-vault && chmod 600/);
+  assert.match(d.args[i + 1], /export ANSIBLE_VAULT_PASSWORD_FILE=\/tmp\/\.opsdeck-vault; exec "\$@"$/);
+  assert.deepStrictEqual(d.args.slice(-2), ['ansible-playbook', 'p.yml']);
+  const w = A.wrap({ kind: 'wsl', vaultFile: '.opsdeck-vault-ab12' }, ['ansible-playbook', 'p.yml'], 'C:\\r');
+  assert.strictEqual(w.args[3], 'sh');
+  const l = A.wrap({ kind: 'local', vaultFile: '.opsdeck-vault-ab12', vaultPath: '/r/.opsdeck-vault-ab12' }, ['ansible-playbook', 'p.yml'], '/r');
+  assert.strictEqual(l.env.ANSIBLE_VAULT_PASSWORD_FILE, '/r/.opsdeck-vault-ab12');
+  assert.ok(A.explainFailure('[ERROR]: The vault password file /app/.vault was not found')[0].includes('«.vault»'));
+});

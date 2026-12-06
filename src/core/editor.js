@@ -168,6 +168,30 @@ function pathSuggestions(allFiles, curRel, typed) {
 function applyEditorConfig(text, ec) {
   let t = String(text); if (ec.trim) t = t.replace(/[ \t]+$/gm, ''); if (ec.eol) t = t.replace(/\r\n|\n/g, ec.eol); if (ec.finalNewline === true && t && !/\n$/.test(t)) t += ec.eol || '\n'; if (ec.finalNewline === false) t = t.replace(/(\r?\n)+$/, ''); return t;
 }
+// ---- line endings: keep what the repository stores ----
+// On Windows with core.autocrlf=true the files on disk have CRLF while git keeps LF; a file written with the disk's
+// CRLF can end up committed as CRLF (no autocrlf on another machine, -text files) and breaks scripts in GitLab CI and
+// on Linux hosts. So the editor writes what git stores for the file, not what the checkout shows.
+// `git ls-files --eol` lines: "i/lf    w/crlf  attr/text=auto   path"
+function gitEol(out) {
+  const c = { lf: 0, crlf: 0, mixed: 0 };
+  for (const m of String(out || '').matchAll(/^i\/(lf|crlf|mixed)\b/gm)) c[m[1]]++;
+  return c;
+}
+function detectEol(text) { const t = String(text || ''); const crlf = (t.match(/\r\n/g) || []).length; const lf = (t.match(/\n/g) || []).length - crlf; return crlf > lf ? '\r\n' : '\n'; }
+// .editorconfig wins, then what git stores for this file, then what most files of the repository use, then the file itself.
+// Returns {eol: '\n'|'\r\n', why}.
+function pickEol(o) {
+  const p = o || {};
+  if (p.ec === '\n' || p.ec === '\r\n') return { eol: p.ec, why: '.editorconfig' };
+  const f = gitEol(p.fileIndex);
+  if (f.lf || f.crlf) return { eol: f.crlf > f.lf ? '\r\n' : '\n', why: 'как в git' };
+  const r = p.repo || { lf: 0, crlf: 0 };
+  if (r.lf || r.crlf) return { eol: r.crlf > r.lf ? '\r\n' : '\n', why: 'как в репозитории' };
+  if (p.text && /\n/.test(p.text)) return { eol: detectEol(p.text), why: 'как в файле' };
+  return { eol: '\n', why: 'по умолчанию' };
+}
+const eolName = (e) => (e === '\r\n' ? 'CRLF' : 'LF');
 // ---- Q6: request for Claude (suggestions only) ----
 function claudeAsk(o) {
   const lines = ['# Запрос из редактора Ops Deck', '', 'Файл: ' + o.file + (o.range ? ' (строки ' + o.range + ')' : ''), 'Папка репозитория: ' + o.root, '', 'ВАЖНО: ничего не меняй, не запускай команд, не делай commit и push. Только предложи правки текстом (до/после), применит человек.', '', '## Вопрос', o.question || 'Объясни фрагмент и найди проблемы.', ''];
@@ -208,4 +232,4 @@ function integrationFor(items, host) {
   const list = (items || []).filter((i) => !i.revoked); const h = String(host || '').toLowerCase();
   return list.find((i) => { try { return new URL(i.url).host.toLowerCase() === h; } catch (e) { return false; } }) || (list.length === 1 ? list[0] : null);
 }
-module.exports = { parseRemote, keyFromText, integrationFor,  scanFile, scanReport, SCANNABLE,  outline, findSecrets, isSecretFile, parseHunksFull, hunkAt, revertHunk, parseLog, schemaKind, yamlKeys, schemaDiagnostics, schemaKeys, ansibleStrict, parseEditorConfig, pathSuggestions, applyEditorConfig, claudeAsk,  yamlDiagnostics, parseYamllint, parseAnsibleLint, parseDiffHunks, parseGrep, languageFor, ANSIBLE_KEYWORDS, ANSIBLE_MODULES, JINJA_FILTERS, TASK_SNIPPETS };
+module.exports = { gitEol, detectEol, pickEol, eolName, parseRemote, keyFromText, integrationFor,  scanFile, scanReport, SCANNABLE,  outline, findSecrets, isSecretFile, parseHunksFull, hunkAt, revertHunk, parseLog, schemaKind, yamlKeys, schemaDiagnostics, schemaKeys, ansibleStrict, parseEditorConfig, pathSuggestions, applyEditorConfig, claudeAsk,  yamlDiagnostics, parseYamllint, parseAnsibleLint, parseDiffHunks, parseGrep, languageFor, ANSIBLE_KEYWORDS, ANSIBLE_MODULES, JINJA_FILTERS, TASK_SNIPPETS };

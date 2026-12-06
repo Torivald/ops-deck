@@ -67,6 +67,8 @@ const desktop = {
     exec: (cmd, opts) => call('cpCall', 'exec', [cmd, opts]),
   },
   pty: { spawn: ptySpawn },
+  // Debug build only (on: false otherwise): the page writes its own actions to the same log.
+  debug: (() => { const st = ipcRenderer.sendSync('debug:state') || { on: false }; return { on: !!st.on, file: st.file || '', log: (kind, msg, extra) => { if (st.on) ipcRenderer.send('debug:log', kind, msg, extra); }, openFolder: () => call('debug:open') }; })(),
   Menu: { popup: menuPopup },
   window: {
     setOptions: (o) => call('win:setOptions', o),
