@@ -326,6 +326,7 @@ function hostMenu(r) {
     { label: 'Дать Claude доступ…', click: () => grantDialog(r.alias) },
     { label: 'Диагностика хоста…', click: () => diagnoseHost(r.alias) },
     { label: 'Заметки и чек-лист…', click: () => hostNotesDialog(r.alias) },
+    { label: 'Журналы сессий…', click: () => sessionLogsDialog({ host: r.alias }) },
     { label: 'Сравнить с другим хостом…', click: () => compareHostsDialog(r.alias) },
     { label: h.fav ? 'Убрать из избранного' : 'В избранное', click: () => { h.fav = !h.fav; save(); render(); pushRecent(); } },
     { label: 'Скопировать ссылку opsdeck://', click: () => copyLink({ type: 'ssh', alias: r.alias }) },
@@ -580,6 +581,7 @@ function activate(tab) {
   showTab(tab);
 }
 function closeTab(tab) {
+  if (tab.logBuf) flushLog(tab);
   if (tab.alive && tab.pty) tab.pty.kill().catch(() => {});
   tab.term.dispose(); tab.host.remove();
   tabs.splice(tabs.indexOf(tab), 1);
@@ -610,18 +612,42 @@ function openWebTab(url, title, key) {
 }
 
 /* ---------- Session log (opt-in, local only) ---------- */
-// What the terminal showed, without colours, appended every few seconds to ~/.ops-deck/logs/<host>-<date>.log
+// What the terminal showed, without colours, appended every few seconds to <folder>/<project>/<project>-<host>-<YYMMDD-hhmm>.log.
+// One file per SSH tab; the time in its name follows the last write (the file is renamed when a write lands in a new minute).
+const lsep = () => (isWin ? '\\' : '/');
+async function logRoot() { return (cfg().logDir || '').trim() || (await opsPath('logs')); }
 function logSession(tab, d) {
   tab.logBuf = (tab.logBuf || '') + String(d);
   if (tab.logTimer) return;
-  tab.logTimer = setTimeout(async () => {
-    tab.logTimer = null; const text = SL.prepare(tab.logBuf || '', { maskSecrets: cfg().logMask !== false }); tab.logBuf = ''; if (!text) return;
+  tab.logTimer = setTimeout(() => flushLog(tab), 2500);
+}
+function flushLog(tab) {
+  if (tab.logTimer) { clearTimeout(tab.logTimer); tab.logTimer = null; }
+  const text = SL.prepare(tab.logBuf || '', { maskSecrets: cfg().logMask !== false }); tab.logBuf = ''; if (!text) return tab.logChain;
+  // Writes of one tab go one after another, so a rename never races an append.
+  tab.logChain = (tab.logChain || Promise.resolve()).then(async () => {
     try {
-      const dir = await opsPath('logs'); await desktop.fs.mkdir(dir, { recursive: true });
-      const f = dir + (isWin ? '\\' : '/') + String(tab.sshAlias).replace(/[^\w.-]/g, '_') + '-' + WD.localDay(Date.now()) + '.log';
-      const fresh = !(await desktop.fs.exists(f)); await desktop.fs.appendFile(f, text, 'utf8'); if (fresh && !isWin) await runCmd('chmod', ['600', f]);
+      const now = Date.now(); let head = '';
+      if (!tab.logDir) {
+        tab.logProject = SL.projectOf(state, tab.sshAlias); tab.logDir = (await logRoot()).replace(/[\\/]+$/, '') + lsep() + SL.safePart(tab.logProject);
+        await desktop.fs.mkdir(tab.logDir, { recursive: true });
+        const h = state.hosts[tab.sshAlias] || {};
+        head = '# Ops Deck · проект ' + tab.logProject + ' · хост ' + tab.sshAlias + (h.hostName ? ' (' + (h.user ? h.user + '@' : '') + h.hostName + ')' : '') + ' · начало ' + new Date(now).toLocaleString('ru-RU') + '\n';
+      }
+      if (!tab.logFile || tab.logStamp !== SL.stamp(now)) {
+        let name = ''; for (let n = 1; n < 100 && !name; n++) { const c = SL.fileName(tab.logProject, tab.sshAlias, now, n); if (tab.logDir + lsep() + c === tab.logFile || !(await desktop.fs.exists(tab.logDir + lsep() + c))) name = c; }
+        if (name) {
+          const to = tab.logDir + lsep() + name;
+          if (tab.logFile && to !== tab.logFile && (await desktop.fs.exists(tab.logFile))) await desktop.fs.rename(tab.logFile, to);
+          tab.logFile = to; tab.logStamp = SL.stamp(now);
+        }
+      }
+      if (!tab.logFile) return;
+      const fresh = !(await desktop.fs.exists(tab.logFile)); await desktop.fs.appendFile(tab.logFile, head + text, 'utf8');
+      if (fresh) { if (!isWin) await runCmd('chmod', ['600', tab.logFile]); if (cfg().logMaxMB > 0) pruneLogs(); }
     } catch (e) { /* the log must never break the terminal */ }
-  }, 2500);
+  });
+  return tab.logChain;
 }
 
 /* ---------- SSH tunnel (local port forward) ---------- */
@@ -1684,15 +1710,118 @@ async function fileBrowserDialog(startAlias, startLeft) {
   }, 1180);
 }
 
-// Old logs are removed once a day (default: older than 30 days; 0 = keep forever).
+// Session logs on disk: files in the project folders, plus old-style files (<host>-<date>.log) in the root itself (project '').
+async function listLogs() {
+  const root = (await logRoot()).replace(/[\\/]+$/, ''); const out = [];
+  if (!(await desktop.fs.exists(root).catch(() => false))) return { root, files: out };
+  const scan = async (dir, project) => {
+    for (const e of await desktop.fs.readdir(dir).catch(() => [])) {
+      const p = dir + lsep() + e.name;
+      if (e.isDirectory && project === '') { await scan(p, e.name); continue; }
+      if (!e.isFile || !/\.log$/i.test(e.name)) continue;
+      const st = await desktop.fs.stat(p).catch(() => null); if (!st) continue;
+      out.push({ path: p, name: e.name, dir, project, size: st.size || 0, mtimeMs: st.mtimeMs || 0, ...SL.parseName(e.name, project || undefined) });
+    }
+  };
+  await scan(root, '');
+  return { root, files: out };
+}
+const logDays = () => (cfg().logDays === undefined ? SL.DEFAULT_DAYS : cfg().logDays);
+// Rotation: older than «keep, days» (default half a year; 0 = forever), then the oldest until the total fits the size limit (0 = no limit).
+// Logs of open tabs are never removed. Runs at start, every hour, on a new log file and when the settings change.
 async function pruneLogs() {
-  const days = cfg().logDays === undefined ? 30 : cfg().logDays; if (!(days > 0)) return;
   try {
-    const dir = await opsPath('logs'); if (!(await desktop.fs.exists(dir))) return;
-    const names = await desktop.fs.readdir(dir); const entries = [];
-    for (const n of names) { const nm = typeof n === 'string' ? n : n.name; const st = await desktop.fs.stat(dir + (isWin ? '\\' : '/') + nm).catch(() => null); if (st) entries.push({ name: nm, mtimeMs: st.mtimeMs || (st.mtime ? +new Date(st.mtime) : Date.now()) }); }
-    for (const nm of SL.expired(entries, days)) await desktop.fs.rm(dir + (isWin ? '\\' : '/') + nm).catch(() => {});
-  } catch (e) { /* cleaning is optional */ }
+    const { files } = await listLogs(); if (!files.length) return 0;
+    const keep = tabs.filter((t) => t.logFile).map((t) => t.logFile);
+    const del = SL.prunePlan(files, { days: logDays(), maxBytes: (cfg().logMaxMB || 0) * 1048576, keep });
+    for (const p of del) await desktop.fs.rm(p, { force: true }).catch(() => {});
+    // Project folders left empty go too.
+    for (const dir of new Set(files.filter((f) => f.project && del.includes(f.path)).map((f) => f.dir))) if (!(await desktop.fs.readdir(dir).catch(() => [1])).length) await desktop.fs.rm(dir, { recursive: true, force: true }).catch(() => {});
+    return del.length;
+  } catch (e) { return 0; /* cleaning is optional */ }
+}
+
+// Viewer: logs grouped by project, newest first; filter by project/host, search inside the files, read one file with a line filter.
+function sessionLogsDialog(opts = {}) {
+  return modal((box, close) => {
+    const top = el('div', 'bar'); top.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap';
+    const title = el('b', '', 'Журналы SSH-сессий'); const where = el('span', ''); where.style.cssText = 'color:var(--muted);font-size:12px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+    const bOpen = el('button', 'btn', '::files Открыть папку'); const bClose = el('button', 'btn', 'Закрыть'); bClose.onclick = () => close(null);
+    top.append(title, where, bOpen, bClose); box.appendChild(top);
+    if (!cfg().sessionLog) { const w = el('div', '', 'Журнал сейчас выключен: Настройки → Импорт и ssh-конфиг → «Вести журнал SSH-сессий».'); w.style.cssText = 'color:var(--warn,#c90);font-size:12px'; box.appendChild(w); }
+    const fl = el('div', 'bar'); fl.style.cssText = 'display:flex;gap:8px;align-items:center';
+    const proj = el('select'); proj.style.cssText = fieldCss + ';max-width:220px'; proj.setAttribute('aria-label', 'Проект');
+    const q = el('input'); q.placeholder = 'Хост, проект или дата (261207)'; q.value = opts.host || ''; q.style.cssText = fieldCss + ';flex:1'; q.setAttribute('aria-label', 'Фильтр журналов');
+    const inText = el('input'); inText.placeholder = 'Текст внутри журналов'; inText.style.cssText = fieldCss + ';flex:1'; inText.setAttribute('aria-label', 'Поиск по содержимому');
+    fl.append(proj, q, inText); box.appendChild(fl);
+    const body = el('div'); body.style.cssText = 'display:grid;grid-template-columns:minmax(240px,32%) 1fr;gap:10px;min-height:0;height:62vh';
+    const list = el('div'); list.style.cssText = 'overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px';
+    const view = el('div'); view.style.cssText = 'display:flex;flex-direction:column;gap:6px;min-width:0;min-height:0';
+    body.append(list, view); box.appendChild(body);
+    let all = [], root = '', sel = null, hits = null, seq = 0;
+    const when = (f) => new Date(f.time || f.mtimeMs).toLocaleString('ru-RU', { day: '2-digit', month: '2-digit', year: '2-digit', hour: '2-digit', minute: '2-digit' });
+    const paintList = () => {
+      list.textContent = '';
+      const t = q.value.trim().toLowerCase(); const p = proj.value;
+      const shown = all.filter((f) => (p === '*' || f.project === p) && (!t || (f.project + ' ' + f.host + ' ' + f.name).toLowerCase().includes(t)) && (!hits || hits.has(f.path)));
+      if (!shown.length) { list.appendChild(el('div', '', all.length ? 'Ничего не найдено.' : 'Журналов пока нет.')).style.cssText = 'color:var(--muted);padding:10px'; return; }
+      let last = null;
+      for (const f of shown) {
+        if (f.project !== last) { last = f.project; const h = el('div', '', f.project || 'Старые журналы (до 1.2.3)'); h.style.cssText = 'font-size:11.5px;color:var(--muted);text-transform:uppercase;letter-spacing:.04em;padding:8px 6px 4px'; list.appendChild(h); }
+        const r = el('div', 'row host' + (sel && sel.path === f.path ? ' sel' : '')); r.style.cssText = 'display:flex;gap:8px;align-items:baseline;cursor:pointer;padding:4px 6px;border-radius:6px';
+        const nm = el('span', 'name', f.host); nm.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+        const tm = el('span', 'tag', when(f)); const sz = el('span', '', FB.fmtSize(f.size)); sz.style.cssText = 'font-size:11px;color:var(--muted)';
+        r.append(nm, tm, sz); r.title = f.path + (tabs.some((x) => x.logFile === f.path) ? '\nСессия открыта, журнал пишется' : '');
+        r.onclick = () => { sel = f; paintList(); show(f); }; list.appendChild(r);
+      }
+    };
+    const show = async (f) => {
+      view.textContent = ''; const my = ++seq;
+      const bar = el('div', 'bar'); bar.style.cssText = 'display:flex;gap:6px;align-items:center';
+      const name = el('span', '', f.name); name.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px';
+      const grep = el('input'); grep.placeholder = 'Только строки с…'; grep.value = inText.value; grep.style.cssText = fieldCss + ';width:200px'; grep.setAttribute('aria-label', 'Фильтр строк');
+      const count = el('span', ''); count.style.cssText = 'font-size:11.5px;color:var(--muted)';
+      const bExt = el('button', 'btn', 'Открыть'); bExt.title = 'В программе по умолчанию'; bExt.onclick = () => openUrl(f.path);
+      const bDel = el('button', 'btn danger', 'Удалить'); bDel.disabled = tabs.some((x) => x.logFile === f.path); if (bDel.disabled) bDel.title = 'Сессия открыта, журнал пишется';
+      bDel.onclick = async () => { if (!(await confirmBox('Удалить журнал?', [f.name, 'Файл удаляется с диска без корзины.'], 'Удалить'))) return; await desktop.fs.rm(f.path, { force: true }).catch((e) => note('Не удалось: ' + e.message, 8000)); sel = null; view.textContent = ''; await reload(); };
+      bar.append(name, grep, count, bExt, bDel); view.appendChild(bar);
+      const pre = el('pre'); pre.style.cssText = 'flex:1;margin:0;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:8px;font:12px/1.45 var(--mono, monospace);white-space:pre-wrap;word-break:break-all;user-select:text';
+      view.appendChild(pre); pre.textContent = 'Читаю…';
+      let txt = await desktop.fs.readFile(f.path, 'utf8').catch((e) => '[не читается: ' + e.message + ']'); if (my !== seq) return;
+      const CAP = 4 * 1048576; let cut = '';
+      if (txt.length > CAP) { cut = '[показаны последние 4 МБ из ' + FB.fmtSize(f.size) + '; весь файл: «Открыть»]\n'; txt = txt.slice(-CAP); }
+      const lines = txt.replace(/\r?\n$/, '').split('\n');
+      const paint = () => {
+        const s = grep.value.trim().toLowerCase();
+        if (!s) { pre.textContent = cut + txt; count.textContent = lines.length + ' строк'; return; }
+        const m = []; lines.forEach((l, i) => { if (l.toLowerCase().includes(s)) m.push(String(i + 1).padStart(6) + '  ' + l); });
+        pre.textContent = m.length ? m.join('\n') : 'Нет строк с «' + grep.value.trim() + '».'; count.textContent = m.length + ' из ' + lines.length;
+      };
+      grep.oninput = paint; paint(); if (!grep.value) pre.scrollTop = pre.scrollHeight;
+    };
+    // Search inside files: reads them one by one (newest first) and keeps the ones that contain the text.
+    let searchSeq = 0;
+    const searchText = async () => {
+      const s = inText.value.trim().toLowerCase(); const my = ++searchSeq;
+      if (!s) { hits = null; paintList(); return; }
+      hits = new Set(); paintList();
+      for (const f of all) { const t = await desktop.fs.readFile(f.path, 'utf8').catch(() => ''); if (my !== searchSeq) return; if (t.toLowerCase().includes(s)) { hits.add(f.path); paintList(); } }
+      if (!hits.size) paintList();
+    };
+    let deb = null; inText.oninput = () => { clearTimeout(deb); deb = setTimeout(searchText, 400); };
+    q.oninput = paintList; proj.onchange = paintList;
+    const reload = async () => {
+      const r = await listLogs(); root = r.root; all = r.files.sort((a, b) => b.mtimeMs - a.mtimeMs);
+      where.textContent = root; where.title = root + '\nВсего ' + all.length + ' файл(ов), ' + FB.fmtSize(all.reduce((a, f) => a + f.size, 0));
+      const cur = proj.value || opts.project || '*'; proj.textContent = '';
+      const ps = [...new Set(all.map((f) => f.project))].sort((a, b) => (a === '' ? 1 : b === '' ? -1 : a.localeCompare(b)));
+      for (const [v, t] of [['*', 'Все проекты'], ...ps.map((p) => [p, p || 'Старые журналы'])]) { const o = el('option', '', t); o.value = v; proj.appendChild(o); }
+      proj.value = ps.includes(cur) || cur === '*' ? cur : '*';
+      if (inText.value.trim()) searchText(); else paintList();
+    };
+    bOpen.onclick = async () => { await desktop.fs.mkdir(root, { recursive: true }).catch(() => {}); openUrl(root); };
+    reload();
+  }, 1100);
 }
 
 /* ---------- Components (curl, git, python, docker, ansible, ...): check, offer, install ---------- */
@@ -4685,9 +4814,29 @@ async function settingsDialog(startSection) {
         action('Проверить совпадения', 'Похожие хосты, которые не объединены автоматически.', 'Открыть', reviewDialog);
         action('SSH-правила', 'Маски, опции и knock для групп хостов.', 'Править', sshRules);
         action('Дополнить ssh-конфиг', 'Блоки и маски для хостов, которых нет в вашем конфиге.', 'Записать…', () => writeManagedConfig(Object.entries(state.hosts).map(([alias, h]) => ({ alias, hostName: h.hostName, user: h.user, port: h.port, proxyJump: h.proxyJump, keyFile: h.keyFile }))));
-        toggleRow(pane, 'Вести журнал SSH-сессий', 'Всё, что показал терминал, пишется в ~/.ops-deck/logs/хост-дата.log (только на этом компьютере, без цветов). Строки, похожие на пароли и токены, скрываются (это фильтр, а не гарантия).', () => cfg().sessionLog, (v) => { cfg().sessionLog = v; });
+        toggleRow(pane, 'Вести журнал SSH-сессий', 'Всё, что показал терминал, пишется в файл (только на этом компьютере, без цветов): папка проекта, имя «проект-хост-ГГММДД-ччмм.log», время в имени: последняя запись. Строки, похожие на пароли и токены, скрываются (это фильтр, а не гарантия).', () => cfg().sessionLog, (v) => { cfg().sessionLog = v; });
         toggleRow(pane, 'Скрывать пароли и токены в журнале', 'Рекомендуется держать включённым.', () => cfg().logMask !== false, (v) => { cfg().logMask = v; });
-        { const r = el('label'); r.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-width:320px'; r.appendChild(el('span', '', 'Хранить журналы, дней (0, не удалять)')); const i = el('input'); i.type = 'number'; i.min = 0; i.max = 3650; i.value = cfg().logDays === undefined ? 30 : cfg().logDays; i.onchange = () => { cfg().logDays = Math.max(0, Math.min(3650, +i.value || 0)); save(); pruneLogs(); }; r.appendChild(i); pane.appendChild(r); }
+        {
+          const r = el('div'); r.style.cssText = 'display:flex;flex-direction:column;gap:4px';
+          r.appendChild(el('span', '', 'Папка журналов'));
+          const row = el('div', 'bar'); row.style.cssText = 'display:flex;gap:6px;align-items:center';
+          const p = el('input'); p.readOnly = true; p.style.cssText = 'flex:1'; p.setAttribute('aria-label', 'Папка журналов'); logRoot().then((v) => { p.value = v; });
+          const pick = el('button', 'btn', '::files Выбрать…'); const def = el('button', 'btn', 'По умолчанию'); def.title = '~/.ops-deck/logs';
+          pick.onclick = async () => { const d = await pickDirectory('Папка для журналов SSH-сессий'); if (!d || d.snapshot) return; cfg().logDir = d.path; save(); p.value = d.path; note('Новые журналы пишутся в ' + d.path + '. Старые остаются на прежнем месте.', 8000); };
+          def.onclick = async () => { delete cfg().logDir; save(); p.value = await logRoot(); };
+          row.append(p, pick, def); r.appendChild(row);
+          const hh = el('span', '', 'Внутри по папке на проект (верхняя папка хоста в дереве; хосты вне папок идут в «' + SL.NO_PROJECT + '»). Уже открытые вкладки дописывают в прежний файл.'); hh.style.cssText = 'font-size:11.5px;color:var(--muted)'; r.appendChild(hh);
+          pane.appendChild(r);
+        }
+        {
+          const row = el('div'); row.style.cssText = 'display:flex;gap:16px;flex-wrap:wrap;align-items:flex-end';
+          const num = (label, get, set, max) => { const r = el('label'); r.style.cssText = 'display:flex;flex-direction:column;gap:4px;width:240px'; r.appendChild(el('span', '', label)); const i = el('input'); i.type = 'number'; i.min = 0; i.max = max; i.value = get(); i.onchange = () => { set(Math.max(0, Math.min(max, Math.round(+i.value) || 0))); i.value = get(); save(); pruneLogs().then((n) => { if (n) note('Удалено старых журналов: ' + n, 6000); }); }; r.appendChild(i); row.appendChild(r); };
+          num('Хранить, дней (0: всегда)', logDays, (v) => { cfg().logDays = v; }, 36500);
+          num('Лимит, МБ (0: без лимита)', () => cfg().logMaxMB || 0, (v) => { cfg().logMaxMB = v; }, 10485760);
+          const view = el('button', 'btn', 'Просмотреть журналы…'); view.onclick = () => sessionLogsDialog(); row.appendChild(view);
+          pane.appendChild(row);
+          const hh = el('span', '', 'По умолчанию журналы хранятся полгода (' + SL.DEFAULT_DAYS + ' дней), размер не ограничен. При превышении лимита первыми удаляются самые старые; журналы открытых вкладок не трогаются.'); hh.style.cssText = 'font-size:11.5px;color:var(--muted)'; pane.appendChild(hh);
+        }
         action('Сбросить', 'Убрать из Ops Deck хосты, файл ssh-конфига приложения и при желании пароли.', 'Сбросить…', resetDialog);
       } else if (key === 'vscode') {
         head('VS Code', 'Открытие папок, сессий и хостов (Remote-SSH) в установленном VS Code.');
@@ -5125,7 +5274,7 @@ async function main() {
   isWin = (await desktop.os.platform().catch(() => '')) === 'win32';
   desktop.app.dock.setIcon(icon()).catch(() => {});
   desktop.window.setOptions({ width: 1280, height: 800, minWidth: 900, minHeight: 560 }).catch(() => {});
-  await load(); installDebugHooks(); await initDesign(); pruneLogs(); restoreSnippets().then(loadSources).catch(() => {});
+  await load(); installDebugHooks(); await initDesign(); pruneLogs(); setInterval(pruneLogs, 3600e3); restoreSnippets().then(loadSources).catch(() => {});
   providers();
   await seedProjects();
   render(); renderTabs(); setMode(['hosts', 'claude'].includes(state.ui.mode) ? state.ui.mode : (state.ui.baseMode || 'hosts'), true);
@@ -5174,6 +5323,7 @@ async function main() {
     { label: 'SSH-туннель (проброс порта)…', icon: 'link', click: tunnelDialog },
     { label: 'Копировать файлы (scp, rsync)…', icon: 'copy', click: copyFileDialog },
     { label: 'Сравнить два хоста…', icon: 'eye', click: () => compareHostsDialog() },
+    { label: 'Журналы SSH-сессий…', icon: 'files', click: () => sessionLogsDialog() },
   ]);
   const toolMenuItems = () => ([
     { label: 'Файлы: компьютер и хосты', icon: 'files', click: () => openSection('files', () => fileBrowserDialog()) },
@@ -5225,4 +5375,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { setMode, applyDesign, setD, D, drawModes, notifyTick, actionJournal, diagnoseHost, hostNotesDialog, compareHostsDialog, createWorktree, removeWorktree, sessionsOverview, openClaude, ansibleSecrets, ansibleForgetSecrets, readToken, workspaceDialog, editTextDialog, fileBrowserDialog, handleDockerRequest, handleAnsibleRequest, dockerDialog, ansibleDialog, ansibleAddRepo: (n, p) => { acfg().repos.push({ name: n, path: p }); }, testSource: async (p) => { sources().push({ name: 'тест', path: p }); await loadSources(); }, sourcesDialog, openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { sessionLogsDialog, logSession, flushLog, listLogs, pruneLogs, logEnv: () => ({ cfg: cfg(), state, T, SL, save }), setMode, applyDesign, setD, D, drawModes, notifyTick, actionJournal, diagnoseHost, hostNotesDialog, compareHostsDialog, createWorktree, removeWorktree, sessionsOverview, openClaude, ansibleSecrets, ansibleForgetSecrets, readToken, workspaceDialog, editTextDialog, fileBrowserDialog, handleDockerRequest, handleAnsibleRequest, dockerDialog, ansibleDialog, ansibleAddRepo: (n, p) => { acfg().repos.push({ name: n, path: p }); }, testSource: async (p) => { sources().push({ name: 'тест', path: p }); await loadSources(); }, sourcesDialog, openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, wizard, providersDialog, claudeManager };

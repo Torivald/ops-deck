@@ -19,3 +19,46 @@ test('sessionlog: expiry', () => {
   assert.deepStrictEqual(L.expired([{ name: 'a.log', mtimeMs: now - 31 * 864e5 }, { name: 'b.log', mtimeMs: now - 5 * 864e5 }, { name: 'c.txt', mtimeMs: 0 }], 30, now), ['a.log']);
   assert.deepStrictEqual(L.expired([{ name: 'a.log', mtimeMs: 0 }], 0, now), []);
 });
+
+/* ---------- Layout and rotation (1.2.3) ---------- */
+const LG = require('../src/core/sessionlog');
+
+test('file name is project-host-YYMMDD-hhmm.log with the local time of the last write', () => {
+  const t = new Date(2026, 11, 7, 9, 5).getTime();
+  assert.strictEqual(LG.fileName('uni', 'web-01', t), 'uni-web-01-261207-0905.log');
+  assert.strictEqual(LG.fileName('uni', 'web-01', t, 2), 'uni-web-01-261207-0905-2.log');
+  assert.strictEqual(LG.fileName('', 'h', t), LG.NO_PROJECT + '-h-261207-0905.log');
+});
+
+test('name parts are safe on every OS', () => {
+  assert.strictEqual(LG.safePart('a' + String.fromCharCode(92) + 'b/c:d e*?'), 'a_b_c_d_e_');
+  assert.strictEqual(LG.safePart('con'), '_con');
+  assert.strictEqual(LG.safePart('..x..'), 'x');
+  assert.strictEqual(LG.safePart(''), '_');
+  assert.strictEqual(LG.safePart('Проект'), 'Проект');
+});
+
+test('parseName gives the host and time back, also for old-style names', () => {
+  const p = LG.parseName('uni-web-01-261207-0905-2.log', 'uni');
+  assert.strictEqual(p.host, 'web-01'); assert.strictEqual(p.stamp, '261207-0905');
+  assert.strictEqual(p.time, new Date(2026, 11, 7, 9, 5).getTime());
+  const o = LG.parseName('web-01-2026-12-07.log');
+  assert.strictEqual(o.host, 'web-01'); assert.strictEqual(o.stamp, '');
+});
+
+test('project is the top-level folder that holds the host', () => {
+  const s = { root: ['a', 'b'], folders: { a: { name: 'uni', items: [{ t: 'f', id: 'c' }] }, c: { name: 'web', items: [{ t: 'h', alias: 'w1' }] }, b: { name: 'nkc', items: [{ t: 'h', alias: 'n1' }, { t: 'h', alias: 'w1' }] } } };
+  assert.strictEqual(LG.projectOf(s, 'w1'), 'uni');
+  assert.strictEqual(LG.projectOf(s, 'n1'), 'nkc');
+  assert.strictEqual(LG.projectOf(s, 'x'), LG.NO_PROJECT);
+});
+
+test('rotation: half a year by default, then oldest first down to the size limit, open logs kept', () => {
+  const now = Date.UTC(2026, 11, 7); const day = 864e5;
+  const f = (path, ageDays, size) => ({ path, size, mtimeMs: now - ageDays * day });
+  const files = [f('a.log', 200, 10), f('b.log', 100, 50), f('c.log', 10, 50), f('d.log', 1, 50), f('open.log', 300, 50), f('x.txt', 999, 1)];
+  assert.deepStrictEqual(LG.prunePlan(files, { now, keep: ['open.log'] }), ['a.log']);
+  assert.deepStrictEqual(LG.prunePlan(files, { now, days: 0 }), []);
+  assert.deepStrictEqual(LG.prunePlan(files, { now, keep: ['open.log'], maxBytes: 120 }).sort(), ['a.log', 'b.log', 'c.log']);
+  assert.strictEqual(LG.DEFAULT_DAYS, 183);
+});
