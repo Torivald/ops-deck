@@ -39,20 +39,24 @@ npm run prepare-app    # build the page + vendor the scripts
 npm test               # api.js unit tests
 npm start              # run the shell
 npx electron-builder --win nsis portable   # Windows: OpsDeck-Setup-x.y.z.exe + portable exe
-npx electron-builder --linux AppImage deb  # Linux: AppImage + .deb (on Linux)
+npx electron-builder --linux AppImage     # Linux: one AppImage (see below for the build system)
 ```
 
 `npmRebuild` is off in the build config on purpose: node-pty ships N-API
 prebuilds that work in both Node and Electron, so packaging needs no
 compiler toolchain.
 
-No Linux box needed either: `scripts/docker-build-linux.sh` builds both Linux
-installers inside a `node:22-bookworm` container, installs the resulting
-`.deb` and smoke-tests the installed app under xvfb:
+Linux ships as one AppImage for every distribution (Debian 10+, Ubuntu 22.04+,
+RHEL/Alma/Rocky 8+, Fedora, openSUSE, Arch). node-pty has no Linux prebuild and
+is compiled during the build, and the compiled module needs the glibc of the
+system it was built on. So the AppImage is always built on AlmaLinux 8
+(glibc 2.28) by `scripts/build-linux-appimage.sh`, which fails if the module
+needs anything newer. No Linux box needed: `scripts/docker-build-linux.sh`
+runs it in a container and copies the AppImage to /out:
 
 ```
-docker run --rm -v "<output dir>:/out" node:22-bookworm bash -c ^
-  "git clone --depth 1 https://github.com/Torivald/ops-deck /src && bash /src/scripts/docker-build-linux.sh"
+docker run --rm -v "<output dir>:/out" almalinux:8 bash -c ^
+  "dnf install -y -q git && git clone --depth 1 https://github.com/Torivald/ops-deck /src && bash /src/scripts/docker-build-linux.sh"
 ```
 
 ## Release (GitHub Actions)
@@ -62,8 +66,9 @@ docker run --rm -v "<output dir>:/out" node:22-bookworm bash -c ^
 1. **test** (ubuntu): unit tests + the page smoke test under xvfb
    (`OPSDECK_SMOKE=1` exercises fs, childProcess and a real pty from inside
    the page).
-2. **build** (ubuntu + windows): AppImage, `.deb`, NSIS installer and the
-   portable exe; all four are attached to the GitHub release.
+2. **build** (windows, macOS): NSIS installer, portable exe, dmg/zip.
+3. **build-linux** (AlmaLinux 8 container): the AppImage.
+   Everything is attached to the GitHub release.
 
 To release: push the changes, then
 

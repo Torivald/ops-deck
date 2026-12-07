@@ -44,7 +44,9 @@ const RAW = {
 // Every colour is checked against the background and nudged when it is too dim: the same code runs for the app and for the test.
 const PALETTES = {};
 for (const [id, p] of Object.entries(RAW)) {
-  const theme = { background: p.background, foreground: ensureContrast(p.foreground, p.background, 7), cursor: p.cursor, selectionBackground: p.selectionBackground };
+  const foreground = ensureContrast(p.foreground, p.background, 7);
+  // Selection must not hide the text: keep the text colour inside the selection and make the highlight translucent.
+  const theme = { background: p.background, foreground, cursor: p.cursor, selectionForeground: foreground, selectionBackground: p.selectionBackground + '80' };
   ANSI_KEYS.forEach((k, i) => { theme[k] = ensureContrast(p.ansi[i], p.background, 4.5); });
   PALETTES[id] = { id, name: p.name, dark: p.dark, theme };
 }

@@ -2061,16 +2061,24 @@ async function refreshTabTitles() {
   if (changed) { renderTabs(); if (state.ui.mode === 'claude') renderSessions(); }
 }
 // ssh runs inside a shell: connection errors and password prompts stay visible, the tab survives a disconnect.
+// Host entries in the order ssh reads them: an Include pulls its files in where it stands (`Include config.d/*` at the top puts
+// those masks before `Host *`), files of a glob in name order. config.d files the config does not include come last.
 async function sshEntries() {
-  const main = await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => '');
-  const parsed = SSH.parseConfig(main, 'config');
-  const entries = [...parsed.entries];
-  const incl = parsed.includes.some((i) => /config\.d/.test(i));
-  for (const f of await desktop.fs.readdir('~/.ssh/config.d').catch(() => [])) {
-    if (!f.isFile || (f.name === 'opsdeck-managed' && !incl)) continue;
-    entries.push(...SSH.parseConfig(await desktop.fs.readFile('~/.ssh/config.d/' + f.name, 'utf8').catch(() => ''), f.name).entries);
+  const parsed = SSH.parseConfig(await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => ''), 'config');
+  const files = (await desktop.fs.readdir('~/.ssh/config.d').catch(() => [])).filter((f) => f.isFile).map((f) => f.name).sort();
+  const read = async (n) => SSH.parseConfig(await desktop.fs.readFile('~/.ssh/config.d/' + n, 'utf8').catch(() => ''), n).entries;
+  const used = new Set(); const out = []; let pos = 0;
+  for (const inc of parsed.includeAt || []) {
+    out.push(...parsed.entries.slice(pos, inc.at)); pos = inc.at;
+    for (const v of inc.values) {
+      const m = /(?:^|\/)config\.d\/(.+)$/.exec(String(v).replace(/\\/g, '/').replace(/^"|"$/g, '')); if (!m) continue;
+      const re = SSH.globToRegExp(m[1]);
+      for (const n of files) if (!used.has(n) && re.test(n.toLowerCase())) { used.add(n); out.push(...(await read(n))); }
+    }
   }
-  return entries;
+  out.push(...parsed.entries.slice(pos));
+  for (const n of files) if (!used.has(n) && n !== 'opsdeck-managed') out.push(...(await read(n)));
+  return out;
 }
 // What ~/.ssh/config says about this alias: covered by a specific entry or mask (not just «Host *»), and the first User/HostName/Port found (ssh takes the first value).
 async function sshInfo(alias) {

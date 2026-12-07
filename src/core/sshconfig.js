@@ -27,6 +27,7 @@ function matchesHostLine(host, patterns) {
 function parseConfig(text, file = '') {
   const entries = [];
   const includes = [];
+  const includeAt = [];
   const matches = [];
   let hasMatch = false;
   let cur = null;
@@ -49,9 +50,10 @@ function parseConfig(text, file = '') {
     }
     if (key === 'include') {
       includes.push(...value.split(/\s+/));
+      includeAt.push({ at: entries.length, values: value.split(/\s+/) }); // ssh reads the included files at this point
     }
   });
-  return { entries, includes, hasMatch, matches };
+  return { entries, includes, includeAt, hasMatch, matches };
 }
 
 /**
@@ -105,6 +107,17 @@ function knockPresent(alias, entries, matches = []) {
     if (matchesHostLine(alias, h[2].split(','))) return true;
   }
   return false;
+}
+
+/** Host patterns of a `Match` line (`host`/`originalhost` criteria), or null when it has none. */
+function matchHostPatterns(text) {
+  const h = /(?:^|\s)(?:original)?host\s+("?)([^"\s]+)\1/i.exec(text || '');
+  return h ? h[2].split(',') : null;
+}
+/** Does the user's own config (Host names and masks, Match host criteria) cover this alias? A bare `Host *` does not. */
+function userCovers(alias, entries = [], matches = []) {
+  if (entries.some((e) => matchesHostLine(alias, e.patterns))) return true;
+  return matches.some((m) => { const p = matchHostPatterns(m.text); return !!p && matchesHostLine(alias, p); });
 }
 
 /** Suggest `*.suffix` masks for aliases sharing a domain suffix (at least `min` hosts). */
@@ -162,7 +175,7 @@ function renderManaged({ rules = [], hosts = [], existing = [], matches = [] }) 
   const emitted = new Set();
   for (const h of hosts) {
     if (!h.alias || /[*?!\s]/.test(h.alias) || !h.hostName || String(h.hostName).toLowerCase() === String(h.alias).toLowerCase()) continue;
-    if (existing.some((e) => e.patterns.length === 1 && e.patterns[0].toLowerCase() === h.alias.toLowerCase() && e.options && e.options.hostname)) continue; // the user's own entry wins
+    if (userCovers(h.alias, existing, matches)) continue; // the user's own config (a name or a mask such as *.uni.vm) wins
     out.push(`Host ${h.alias}`, `    HostName ${h.hostName}`);
     if (h.user) out.push(`    User ${h.user}`);
     if (h.port && Number(h.port) !== 22) out.push(`    Port ${h.port}`);
@@ -181,12 +194,18 @@ function renderManaged({ rules = [], hosts = [], existing = [], matches = [] }) 
         knockAdded.push(r.mask);
       }
     }
+    // Options the user's own config already sets for these hosts stay theirs: ssh would otherwise take ours (this file is read first).
+    const rep = r.mask.replace(/[*?]/g, 'x');
+    const own = existing.filter((e) => matchesHostLine(rep, e.patterns)).reduce((s, e) => Object.assign({}, e.options || {}, s), {});
+    const opts = Object.entries(r.options || {}).filter(([k]) => !(k.toLowerCase() in own));
+    if (!opts.length) continue;
     out.push(`Host ${r.mask}`);
-    for (const [k, v] of Object.entries(r.options || {})) out.push(`    ${k} ${v}`);
+    for (const [k, v] of opts) out.push(`    ${k} ${v}`);
     out.push('');
   }
   const virtual = rules.map((r) => ({ patterns: [r.mask], file: '(rules)', line: 0, text: 'Host ' + r.mask }));
-  const plan = planHosts(hosts, [...existing, ...virtual]);
+  const byMatch = matches.map((m) => matchHostPatterns(m.text)).filter(Boolean).map((p) => ({ patterns: p, file: '(match)', line: 0, text: 'Match host ' + p.join(',') }));
+  const plan = planHosts(hosts, [...existing, ...byMatch, ...virtual]);
   for (const h of plan.toAdd) {
     if (emitted.has(h.alias)) continue;
     out.push(`Host ${h.alias}`);
@@ -239,4 +258,4 @@ function targetOpts(alias, info, host, fallbackUser) {
 // The same options as one `ssh ...` string for rsync -e and terminal lines (values are already free of spaces and quotes).
 function sshCommand(opts) { return ['ssh'].concat(opts || []).join(' '); }
 
-module.exports = { targetOpts, sshCommand, suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };
+module.exports = { userCovers, matchHostPatterns, targetOpts, sshCommand, suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };

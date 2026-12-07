@@ -31,8 +31,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - os: ubuntu-latest
-            targets: --linux AppImage deb
           - os: windows-latest
             targets: --win nsis portable
           - os: macos-latest
@@ -75,3 +73,29 @@ jobs:
             desktop/release/*.zip
             desktop/release/latest*.yml
             desktop/release/*.blockmap
+
+  # Linux: one AppImage for every distribution (Debian 10+, Ubuntu 22.04+, RHEL/Alma/Rocky 8+, Fedora, openSUSE, Arch).
+  # Built on AlmaLinux 8 (glibc 2.28): node-pty has no linux prebuild and is compiled here, and a module compiled on a newer
+  # system needs that system's glibc, so terminals would not start on older distributions. The script checks it.
+  build-linux:
+    needs: test
+    runs-on: ubuntu-latest
+    container: almalinux:8
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/build-linux-appimage.sh
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-Linux
+          path: |
+            desktop/release/*.AppImage
+            desktop/release/latest*.yml
+          if-no-files-found: error
+      - name: Attach installers to the release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            desktop/release/*.AppImage
+            desktop/release/latest*.yml

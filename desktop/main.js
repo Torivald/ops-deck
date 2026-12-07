@@ -15,7 +15,8 @@ const { fsApi, osApi, childProcess, expand } = require('./api');
 if (process.platform === 'win32' && !process.env.WSL_UTF8) process.env.WSL_UTF8 = '1';
 
 let pty = null; let ptyError = '';
-try { pty = require('node-pty'); } catch (e) { ptyError = String((e && e.message) || e); }
+// node-pty's message joins paths with a doubled slash ("linux-x64//pty.node"); collapse it before it reaches the user.
+try { pty = require('node-pty'); } catch (e) { ptyError = String((e && e.message) || e).replace(/\/{2,}/g, '/'); }
 
 let win = null;
 // Tray, hotkey, badge, jump list, opsdeck:// links, notifications with buttons, keep-awake, autostart, safeStorage, crash dumps.

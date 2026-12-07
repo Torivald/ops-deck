@@ -1,7 +1,7 @@
 {
   "name": "ops-deck-desktop",
   "productName": "Ops Deck",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Ops Deck: терминалы, SSH-хосты и сессии Claude в одном окне",
   "main": "main.js",
   "author": "Torivald",
@@ -98,14 +98,26 @@
       "category": "Utility",
       "maintainer": "Torivald <Torivald@gmail.com>",
       "target": [
-        "AppImage",
-        "deb"
+        "AppImage"
       ],
       "syncDesktopName": true,
       "artifactName": "ops-deck-${version}-${arch}.${ext}"
     },
     "deb": {
-      "artifactName": "ops-deck_${version}_${arch}.${ext}"
+      "artifactName": "ops-deck_${version}_${arch}.${ext}",
+      "depends": [
+        "libgtk-3-0",
+        "libnotify4",
+        "libnss3",
+        "libxss1",
+        "libxtst6",
+        "xdg-utils",
+        "libatspi2.0-0",
+        "libuuid1",
+        "libsecret-1-0",
+        "libasound2 | libasound2t64",
+        "libgbm1"
+      ]
     },
     "mac": {
       "icon": "build/icon.png",

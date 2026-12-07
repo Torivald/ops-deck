@@ -29,7 +29,7 @@
 
 ### Скачать
 
-Установщики Windows (`OpsDeck-Setup-x.y.z.exe` и портативный exe) и Linux (AppImage и `.deb`) лежат в [Releases](https://github.com/Torivald/ops-deck/releases). Приложение также ставится как артефакт Claude («Установить как приложение»). Подробности: [docs/DESKTOP.md](docs/DESKTOP.md). Установщик Windows не подписан, SmartScreen покажет «неизвестный издатель».
+Установщики Windows (`OpsDeck-Setup-x.y.z.exe` и портативный exe) и Linux (один AppImage для всех дистрибутивов: Debian 10+, Ubuntu 22.04+, RHEL/Alma/Rocky 8+, Fedora, openSUSE, Arch) лежат в [Releases](https://github.com/Torivald/ops-deck/releases). Приложение также ставится как артефакт Claude («Установить как приложение»). Подробности: [docs/DESKTOP.md](docs/DESKTOP.md). Установщик Windows не подписан, SmartScreen покажет «неизвестный издатель».
 
 На Linux проверьте окружение скриптом `scripts/linux-check.sh`: нужны `bash`, `ssh`, `git`, `node` и `claude`. Токены лежат в `~/.ops-deck/secrets` с правами 600, на Windows они шифруются через DPAPI.
 
@@ -70,7 +70,7 @@
 
 ### Download
 
-Windows installers (`OpsDeck-Setup-x.y.z.exe` and a portable exe) and Linux packages (AppImage and `.deb`) are in [Releases](https://github.com/Torivald/ops-deck/releases). The app can also be installed as a Claude artifact ("Install as app"). Details: [docs/DESKTOP.md](docs/DESKTOP.md). The Windows installer is not code-signed, so SmartScreen shows "unknown publisher".
+Windows installers (`OpsDeck-Setup-x.y.z.exe` and a portable exe) and Linux (one AppImage for every distribution: Debian 10+, Ubuntu 22.04+, RHEL/Alma/Rocky 8+, Fedora, openSUSE, Arch) are in [Releases](https://github.com/Torivald/ops-deck/releases). The app can also be installed as a Claude artifact ("Install as app"). Details: [docs/DESKTOP.md](docs/DESKTOP.md). The Windows installer is not code-signed, so SmartScreen shows "unknown publisher".
 
 On Linux run `scripts/linux-check.sh` to check your environment: `bash`, `ssh`, `git`, `node` and `claude` are required. Tokens are stored in `~/.ops-deck/secrets` with mode 600; on Windows they are encrypted with DPAPI.
 
