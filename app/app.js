@@ -2078,6 +2078,8 @@ async function sshEntries() {
   }
   out.push(...parsed.entries.slice(pos));
   for (const n of files) if (!used.has(n) && n !== 'opsdeck-managed') out.push(...(await read(n)));
+  // what Ops Deck generated comes after all of the user's config, as in ~/.ops-deck/ssh/config
+  if (await sshConfigFile()) out.push(...SSH.parseConfig(await desktop.fs.readFile(MANAGED, 'utf8').catch(() => ''), 'ops-deck').entries);
   return out;
 }
 // What ~/.ssh/config says about this alias: covered by a specific entry or mask (not just «Host *»), and the first User/HostName/Port found (ssh takes the first value).
@@ -2090,7 +2092,29 @@ async function sshInfo(alias) {
 async function sshCovers(alias) { return (await sshInfo(alias)).covered; }
 // Background ssh, scp and rsync (Docker, Files, copying, Claude requests) reach the host exactly like the terminal tab:
 // the login asked once, the address, port, key and jump host Ops Deck knows are passed as -o options.
-async function sshTarget(alias) { const info = await sshInfo(alias).catch(() => ({})); return SSH.targetOpts(alias, info, state.hosts[alias], (state.ui.sshUsers || {})[alias]); }
+async function sshTarget(alias) { const info = await sshInfo(alias).catch(() => ({})); return [...(await sshF()), ...SSH.targetOpts(alias, info, state.hosts[alias], (state.ui.sshUsers || {})[alias])]; }
+// Ops Deck's own ssh config (~/.ops-deck/ssh/config): reads ~/.ssh/config first, then the hosts Ops Deck generated.
+// Every ssh, scp and rsync the app starts gets `-F <it>`; ~/.ssh/config and ~/.ssh/config.d are never written.
+// A managed file left in ~/.ssh/config.d by older versions (ours, recognised by its header) moves here once.
+let sshCfgPath = null;
+async function sshConfigFile() {
+  if (sshCfgPath !== null) return sshCfgPath;
+  try {
+    await desktop.fs.mkdir('~/.ops-deck/ssh', { recursive: true });
+    const old = await desktop.fs.readFile(OLD_MANAGED, 'utf8').catch(() => null);
+    if (old !== null && SSH.isManagedText(old)) {
+      if (!(await desktop.fs.exists(MANAGED).catch(() => false))) await desktop.fs.writeFile(MANAGED, old, 'utf8');
+      await desktop.fs.rm(OLD_MANAGED).catch(() => {});
+    }
+    if (!(await desktop.fs.exists(MANAGED).catch(() => false))) await desktop.fs.writeFile(MANAGED, '# Managed by Ops Deck. Do not edit by hand; use "Update from ansible" in the app.\n', 'utf8');
+    const want = SSH.wrapperConfig({ managed: MANAGED, win: isWin });
+    if ((await desktop.fs.readFile(SSH_WRAPPER, 'utf8').catch(() => '')) !== want) await desktop.fs.writeFile(SSH_WRAPPER, want, 'utf8');
+    const home = String((await resolveHome()) || '').replace(/[\\/]+$/, '');
+    sshCfgPath = home ? (home + '/.ops-deck/ssh/config').replace(/\\/g, '/') : '';
+  } catch (e) { sshCfgPath = ''; }
+  return sshCfgPath;
+}
+async function sshF() { const p = await sshConfigFile(); return p ? ['-F', p] : []; }
 async function openSsh(alias, force, forward) {
   if (state.hosts[alias]) rememberHost(alias);
   const h = state.hosts[alias] || {};
@@ -2110,11 +2134,11 @@ async function openSsh(alias, force, forward) {
     if (v.trim()) { addr = v.trim(); if (known) { h.hostName = addr; save(); } }
   }
   if (/\.ppk$/i.test(h.keyFile || '')) note('Ключ «' + h.keyFile + '» в формате PuTTY (.ppk): OpenSSH его не читает. Конвертируйте в PuTTYgen: Conversions → Export OpenSSH key.', 12000);
-  let line;
+  let line; const F = await sshF();
   if (info.covered) {
-    const a = ['ssh']; if (user && !info.user) a.push('-l', user); if (addr && (!info.hostName || (force && force.addr)) && addr !== alias) a.push('-o', 'HostName=' + addr); if (h.keyFile && !(info.keyFile)) a.push('-i', h.keyFile); a.push(alias); line = a.map(q).join(' ');
+    const a = ['ssh', ...F]; if (user && !info.user) a.push('-l', user); if (addr && (!info.hostName || (force && force.addr)) && addr !== alias) a.push('-o', 'HostName=' + addr); if (h.keyFile && !(info.keyFile)) a.push('-i', h.keyFile); a.push(alias); line = a.map(q).join(' ');
   } else {
-    const a = ['ssh']; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port)); if (h.keyFile) a.push('-i', h.keyFile);
+    const a = ['ssh', ...F]; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port)); if (h.keyFile) a.push('-i', h.keyFile);
     a.push((user ? user + '@' : '') + (addr || alias)); line = a.map(q).join(' ');
     note('В ~/.ssh/config нет записи для «' + alias + '», подключаюсь по данным inventory' + (h.linked ? ' (' + h.linked + ')' : '') + '. Чтобы работали knock и ключи, запишите конфиг: меню «Хосты» → «SSH-правила».', 12000);
   }
@@ -3289,7 +3313,7 @@ async function resetDialog() {
     box.appendChild(el('div', '', 'Ваши ~/.ssh/config, inventory и SecureCRT не меняются. Отметьте, что убрать из Ops Deck.')).style.cssText = 'color:var(--muted);font-size:12px';
     const groups = [
       { id: 'a', on: true, title: 'Хосты и списки', text: 'Хостов: ' + cnt + ', папок: ' + folders + ', кэш SecureCRT, список «Проверить совпадения». Импорт вернёт всё заново.' },
-      { id: 'b', on: true, title: 'SSH-конфиг, который написал Ops Deck', text: (hasManaged ? 'Файл ~/.ssh/config.d/opsdeck-managed будет удалён. ' : 'Файла opsdeck-managed нет. ') + (hasInclude ? 'Строка Include в ~/.ssh/config будет убрана (копия config.bak-opsdeck сохранится). ' : 'Строки Include нет. ') + 'SSH-правила (маски, knock) очистятся.' },
+      { id: 'b', on: true, title: 'SSH-конфиг, который написал Ops Deck', text: (hasManaged ? 'Хосты в ~/.ops-deck/ssh/managed очистятся. ' : '') + 'SSH-правила (маски, knock) очистятся. Ваш ~/.ssh/config не меняется' + (hasInclude ? '; строка «Include ~/.ssh/config.d/opsdeck-managed» в нём осталась от старых версий и больше не нужна, её можно удалить вручную.' : '.') },
       { id: 'c', on: false, title: 'Пароли и разрешения Claude', text: 'Сохранённых паролей: ' + secrets.length + '; разрешений Claude на хосты: ' + (state.ui.grants || []).length + '.' },
     ];
     const on = {}; for (const g of groups) on[g.id] = g.on;
@@ -3309,8 +3333,7 @@ async function resetDialog() {
       const done = [];
       if (on.a) { T.clearAll(state); state.ui.review = []; state.ui.conflicts = []; state.ui.crtSessions = []; done.push('хосты и списки'); }
       if (on.b) {
-        if (hasManaged) await desktop.fs.rm(MANAGED).catch(() => {});
-        if (hasInclude) { await desktop.fs.writeFile('~/.ssh/config.bak-opsdeck', main, 'utf8').catch(() => {}); await desktop.fs.writeFile('~/.ssh/config', main.replace(/^\s*Include\s+~\/\.ssh\/config\.d\/opsdeck-managed\s*\r?\n(\r?\n)?/mi, ''), 'utf8').catch(() => {}); }
+        if (hasManaged) await desktop.fs.writeFile(MANAGED, '# Managed by Ops Deck. Do not edit by hand; use "Update from ansible" in the app.\n', 'utf8').catch(() => {});
         state.ui.sshRulesText = ''; done.push('ssh-файлы');
       }
       if (on.c) { for (const f of secrets) await desktop.fs.rm('~/.ops-deck/secrets/' + f).catch(() => {}); state.ui.grants = []; await publishGrants().catch(() => {}); done.push('пароли и разрешения'); }
@@ -3321,7 +3344,9 @@ async function resetDialog() {
 }
 
 /* ---------- ansible inventory -> hosts + managed ssh config ---------- */
-const MANAGED = '~/.ssh/config.d/opsdeck-managed';
+const MANAGED = '~/.ops-deck/ssh/managed'; // hosts Ops Deck generated, read after the user's config through SSH_WRAPPER
+const SSH_WRAPPER = '~/.ops-deck/ssh/config';
+const OLD_MANAGED = '~/.ssh/config.d/opsdeck-managed'; // versions before 1.2.2 wrote here
 async function runCmd(cmd, args, opts) {
   const cp = desktop.childProcess;
   const qa = (x) => (/[\s"&|<>^]/.test(x) ? '"' + String(x).replace(/"/g, '\\"') + '"' : x);
@@ -3512,17 +3537,10 @@ async function writeManagedConfig(hosts) {
   }
   const r = SSH.renderManaged({ rules, hosts, existing: ex.entries, matches: ex.matches });
   const text = `Масок из правил: ${rules.length}. Knock добавится для: ${r.knockAdded.join(', ') || 'нет'}; уже настроен в вашем конфиге для: ${r.knockExisting.join(', ') || 'нет'}. Одиночных хостов: ${r.toAdd.length}; уже покрыто масками или дублями: ${r.skipped.length}. Файл целиком принадлежит приложению.`;
-  if (!(await dialog({ title: 'Обновить ~/.ssh/config.d/opsdeck-managed?', text, ok: 'Записать' }))) return;
-  await desktop.fs.mkdir('~/.ssh/config.d', { recursive: true });
+  if (!(await dialog({ title: 'Обновить ssh-конфиг Ops Deck (~/.ops-deck/ssh/managed)?', text: text + ' Ваш ~/.ssh/config не меняется: Ops Deck читает его первым, свой файл после него.', ok: 'Записать' }))) return;
+  await sshConfigFile();
   await desktop.fs.writeFile(MANAGED, r.text, 'utf8');
-  const main = await desktop.fs.readFile('~/.ssh/config', 'utf8').catch(() => '');
-  if (!/^\s*Include\s+.*config\.d\/\*/mi.test(main) && !/opsdeck-managed/.test(main)) {
-    if (await dialog({ title: 'Добавить Include в ~/.ssh/config?', text: 'Строка «Include ~/.ssh/config.d/opsdeck-managed» будет добавлена в начало файла (копия, config.bak-opsdeck).', ok: 'Добавить' })) {
-      await desktop.fs.writeFile('~/.ssh/config.bak-opsdeck', main, 'utf8');
-      await desktop.fs.writeFile('~/.ssh/config', 'Include ~/.ssh/config.d/opsdeck-managed\n\n' + main, 'utf8');
-    }
-  }
-  note('ssh-конфиг записан.');
+  note('ssh-конфиг Ops Deck записан.');
 }
 function sshRulesDialog() {
   return new Promise((resolve) => {

@@ -255,7 +255,28 @@ function targetOpts(alias, info, host, fallbackUser) {
   if (!i.proxyJump && ok(h.proxyJump)) o.push('-o', 'ProxyJump=' + h.proxyJump);
   return o;
 }
-// The same options as one `ssh ...` string for rsync -e and terminal lines (values are already free of spaces and quotes).
-function sshCommand(opts) { return ['ssh'].concat(opts || []).join(' '); }
+// The same options as one `ssh ...` string for rsync -e and terminal lines. -o values are free of spaces and quotes;
+// the -F path may hold spaces (a home folder such as C:\Users\Ivan Petrov) and is double-quoted, which rsync -e understands.
+function sshCommand(opts) { return ['ssh'].concat(opts || []).map((x) => (/\s/.test(x) ? '"' + x + '"' : x)).join(' '); }
 
-module.exports = { userCovers, matchHostPatterns, targetOpts, sshCommand, suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };
+/**
+ * The config Ops Deck passes to ssh, scp and rsync with `-F`. Ops Deck never edits ~/.ssh/config or ~/.ssh/config.d:
+ * this file reads the user's own config first (its Includes such as config.d/* resolve from ~/.ssh as usual), then
+ * what Ops Deck generated for hosts that config does not cover, then the system config that -F would otherwise skip.
+ * ssh takes the first value of every option, so the user's settings always win.
+ */
+function wrapperConfig({ managed = '~/.ops-deck/ssh/managed', win = false } = {}) {
+  return [
+    '# Written by Ops Deck. Ops Deck runs ssh, scp and rsync with -F <this file>; your ~/.ssh/config is never changed.',
+    '# Order: your ~/.ssh/config (with its Includes), then hosts Ops Deck knows that your config does not cover' + (win ? '.' : ', then the system config.'),
+    'Include ~/.ssh/config',
+    'Match all',
+    'Include ' + managed,
+    ...(win ? [] : ['Match all', 'Include /etc/ssh/ssh_config']),
+    '',
+  ].join('\n');
+}
+/** Is this file one Ops Deck generated (safe to move or delete)? */
+function isManagedText(text) { return /^# Managed by Ops Deck\./.test(String(text || '')); }
+
+module.exports = { wrapperConfig, isManagedText, userCovers, matchHostPatterns, targetOpts, sshCommand, suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };

@@ -42,3 +42,19 @@ test('a bare Host * does not count as the user covering a host', () => {
   const ex = X.parseConfig(main, 'config');
   assert.equal(X.userCovers('x.example', ex.entries, ex.matches), false);
 });
+
+test('Ops Deck ssh config: the user config first, ours after it, the system config last; ~/.ssh/config itself is only included', () => {
+  const t = X.wrapperConfig({ managed: '~/.ops-deck/ssh/managed' });
+  const lines = t.split('\n').filter((l) => l && !l.startsWith('#'));
+  assert.deepEqual(lines, ['Include ~/.ssh/config', 'Match all', 'Include ~/.ops-deck/ssh/managed', 'Match all', 'Include /etc/ssh/ssh_config']);
+  assert.equal(X.wrapperConfig({ win: true }).includes('/etc/ssh'), false);
+});
+
+test('sshCommand quotes a -F path with spaces for rsync -e', () => {
+  assert.equal(X.sshCommand(['-F', 'C:/Users/Ivan Petrov/.ops-deck/ssh/config', '-o', 'User=a']), 'ssh -F "C:/Users/Ivan Petrov/.ops-deck/ssh/config" -o User=a');
+});
+
+test('only files Ops Deck wrote are moved out of ~/.ssh/config.d', () => {
+  assert.equal(X.isManagedText('# Managed by Ops Deck. Do not edit by hand\nHost a\n'), true);
+  assert.equal(X.isManagedText('Host a\n  User me\n'), false);
+});

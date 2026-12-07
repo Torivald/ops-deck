@@ -66,7 +66,7 @@ docker run --rm -v "<output dir>:/out" almalinux:8 bash -c ^
 1. **test** (ubuntu): unit tests + the page smoke test under xvfb
    (`OPSDECK_SMOKE=1` exercises fs, childProcess and a real pty from inside
    the page).
-2. **build** (windows, macOS): NSIS installer, portable exe, dmg/zip.
+2. **build** (windows): NSIS installer and portable exe. macOS builds are paused.
 3. **build-linux** (AlmaLinux 8 container): the AppImage.
    Everything is attached to the GitHub release.
 

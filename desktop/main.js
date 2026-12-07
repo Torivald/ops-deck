@@ -110,7 +110,7 @@ ipcMain.handle('app:close-confirmed', () => wrap(async () => {
 
 /* ---------- in-app update (electron-updater) ----------
    Windows installer and AppImage download only the changed blocks (blockmap) and install over the current version, settings stay.
-   deb downloads the new package and installs it with pkexec. Portable, unsigned macOS and the debug build cannot replace themselves. */
+   Linux ships only as an AppImage since 1.2.1 (a .deb install is sent to the release page). Portable, unsigned macOS and the debug build cannot replace themselves. */
 let updater = null;
 function updateSupport() {
   if (!app.isPackaged) return { ok: false, why: 'Запуск из исходников: обновлять нечего.' };
@@ -119,7 +119,9 @@ function updateSupport() {
   if (require('fs').existsSync(path.join(__dirname, 'debug.flag'))) return { ok: false, why: 'Отладочная сборка обновляется установщиком Ops Deck Debug.' };
   if (process.platform === 'linux' && !process.env.APPIMAGE) {
     let kind = ''; try { kind = require('fs').readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim(); } catch (e) { /* not a package */ }
-    if (kind !== 'deb') return { ok: false, why: 'Эта установка не из AppImage и не из .deb: обновите её тем же способом, каким ставили.' };
+    // Since 1.2.1 Linux ships only as an AppImage: a .deb install has no newer .deb to take.
+    if (kind === 'deb') return { ok: false, why: 'Linux-версия теперь выходит одним AppImage, .deb больше не выпускается. Удалите пакет (sudo apt remove ops-deck-desktop; настройки и хосты в ~/.ops-deck останутся), скачайте AppImage со страницы релиза и запустите его: дальше обновления ставятся кнопкой «Обновить».' };
+    return { ok: false, why: 'Эта установка не из AppImage: скачайте AppImage со страницы релиза.' };
   }
   if (!process.env.OPSDECK_UPDATE_URL && !require('fs').existsSync(path.join(process.resourcesPath, 'app-update.yml'))) return { ok: false, why: 'В этой сборке нет данных для обновления: поставьте новую версию со страницы релиза один раз, дальше кнопка будет работать.' };
   return { ok: true };
