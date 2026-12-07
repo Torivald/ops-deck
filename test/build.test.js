@@ -10,6 +10,6 @@ test('page destructures only modules that the build wraps', () => {
   const build = fs.readFileSync(path.join(root, 'scripts/build.js'), 'utf8');
   const m = /const \{([^}]+)\} = window\.OpsCore;/.exec(app);
   const names = m[1].split(',').map((x) => x.trim()).filter(Boolean).map((x) => x.split(':')[0].trim());
-  const special = new Set(['version']);
+  const special = new Set(['version', 'changelog']); // values the build injects directly, not modules
   for (const n of names) if (!special.has(n)) assert.ok(build.includes(`wrap('${n}',`), 'module not bundled: ' + n);
 });

@@ -27,6 +27,7 @@ const fsApi = {
   async exists(p) { try { await fs.promises.access(expand(p)); return true; } catch (e) { return false; } },
   async mkdir(p, opts) { await fs.promises.mkdir(expand(p), opts); },
   async rm(p, opts) { await fs.promises.rm(expand(p), opts); },
+  async rename(from, to) { await fs.promises.rename(expand(from), expand(to)); },
 };
 
 const osApi = {

@@ -32,8 +32,9 @@ test('launcher scripts read the secret file and quote values', () => {
   assert.match(w, /\$env:ANTHROPIC_BASE_URL = 'https:\/\/a\.b\/it''s'/);
   assert.match(w, /Remove-Item Env:ANTHROPIC_API_KEY/);
   assert.ok(!/glm-secret/.test(w));
-  const l = P.renderLauncher(ep, { platform: 'linux', secretPath: '/h/.ops-deck/s' });
-  assert.match(l, /ANTHROPIC_AUTH_TOKEN="\$\(cat '\/h\/\.ops-deck\/s'\)"/);
+  const l = P.renderLauncher(ep, { platform: 'linux', secretPath: '/h/.ops-deck/s.token' });
+  // encrypted store: the app writes s.once just before the start, the launcher reads and deletes it; else the plain s.token
+  assert.ok(l.includes(`if [ -f '/h/.ops-deck/s.once' ]; then ANTHROPIC_AUTH_TOKEN="$(cat '/h/.ops-deck/s.once')"; rm -f '/h/.ops-deck/s.once'; else ANTHROPIC_AUTH_TOKEN="$(cat '/h/.ops-deck/s.token' 2>/dev/null)"; fi; export ANTHROPIC_AUTH_TOKEN`), l);
   assert.match(l, /exec 'claude' "\$@"/);
 });
 

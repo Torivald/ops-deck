@@ -49,5 +49,7 @@ if (fs.existsSync(monaco)) { fs.rmSync(path.join(out, 'vendor', 'monaco'), { rec
 try { require('./build-yaml.js')().catch((e) => console.log('build-yaml failed:', e.message)); } catch (e) { console.log('build-yaml failed:', e.message); }
 const sd = path.join(__dirname, '..', 'desktop', 'schemas');
 if (fs.existsSync(path.join(sd, 'index.json'))) { const index = JSON.parse(fs.readFileSync(path.join(sd, 'index.json'), 'utf8')); const files = {}; for (const e of index) files[e.id] = JSON.parse(fs.readFileSync(path.join(sd, e.id + '.json'), 'utf8')); fs.mkdirSync(path.join(out, 'vendor'), { recursive: true }); fs.writeFileSync(path.join(out, 'vendor', 'schemas.js'), 'window.__schemas=' + JSON.stringify({ index, files }) + ';'); }
+// opsdeck:// links are parsed in the main process too (desktop/shell.js): one source, src/core/deeplink.js
+fs.copyFileSync(path.join(root, 'src', 'core', 'deeplink.js'), path.join(out, 'deeplink.js'));
 fs.writeFileSync(path.join(out, 'index.html'), html);
 console.log('desktop/app/index.html', html.length, 'bytes');

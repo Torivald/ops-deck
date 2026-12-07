@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK, ansible: AN, sftp: FB, validate: VAL, editor: ED, worktree: WT, activity: ACT, hostdiag: HD , design: DZ, icons: IC } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, whatsnew: WN, changelog: CHANGELOG_MD, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK, ansible: AN, sftp: FB, validate: VAL, editor: ED, worktree: WT, activity: ACT, hostdiag: HD , design: DZ, icons: IC } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // el(tag, cls, text): text may start with '::name ' to put a line icon before the label ('::play Запуск').
@@ -327,7 +327,8 @@ function hostMenu(r) {
     { label: 'Диагностика хоста…', click: () => diagnoseHost(r.alias) },
     { label: 'Заметки и чек-лист…', click: () => hostNotesDialog(r.alias) },
     { label: 'Сравнить с другим хостом…', click: () => compareHostsDialog(r.alias) },
-    { label: h.fav ? 'Убрать из избранного' : 'В избранное', click: () => { h.fav = !h.fav; save(); render(); } },
+    { label: h.fav ? 'Убрать из избранного' : 'В избранное', click: () => { h.fav = !h.fav; save(); render(); pushRecent(); } },
+    { label: 'Скопировать ссылку opsdeck://', click: () => copyLink({ type: 'ssh', alias: r.alias }) },
     { type: 'separator' }, tagItem('prod'), tagItem('dev'), tagItem('личное'),
   ];
   items.push({ type: 'separator' }, { label: 'Интеграции хоста…', click: () => bindDialog(state.hosts[r.alias] = state.hosts[r.alias] || {}, 'Интеграции для «' + r.alias + '»') }, { label: 'Забыть сохранённый пароль', click: async () => { await deleteToken(hostSecretId(r.alias)); note('Пароль для «' + r.alias + '» удалён.'); } }, { label: 'Удалить хост…', click: async () => { if (await dialog({ title: 'Удалить «' + r.alias + '»?', text: 'Хост исчезнет из всех списков Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; повторный импорт вернёт его.', ok: 'Удалить', danger: true })) { T.deleteHosts(state, [r.alias]); save(); render(); } } });
@@ -872,6 +873,7 @@ async function ansibleSecrets(repo, P, runnerKind) {
 function ansibleStream(runner, argv, cwd, onData) {
   const run = AN.wrap(runner, argv, cwd); let h = null; let buf = '';
   const done = new Promise((resolve) => { try { h = desktop.pty.spawn(run.file, run.args, { cwd: run.cwd, cols: 220, rows: 50, env: { ANSIBLE_FORCE_COLOR: '0', ANSIBLE_NOCOLOR: '1', PYTHONUNBUFFERED: '1', ...(run.env || {}) } }); } catch (e) { return resolve({ text: 'Не запустилось: ' + e.message, code: -1 }); } h.onData((d) => { buf += d; onData(buf); }); h.onExit((i) => resolve({ text: buf, code: i && i.exitCode })); h.onError((e) => { buf += '\n' + e.message; }); });
+  trackBusy('Ansible', done); setTaskProgress(2, 'indeterminate'); done.finally(() => { if (![...busyJobs.values()].includes('Ansible')) setTaskProgress(-1); });
   return { done, kill: () => { try { h && h.kill(); } catch (e) { /* already gone */ } } };
 }
 let ansibleClosed = null;
@@ -1449,6 +1451,9 @@ async function workspaceDialog(root) {
       for (const { rp, h } of rows) { const d = el('div'); d.style.cssText = 'cursor:pointer;padding:2px 4px;border-bottom:1px solid var(--raise)'; d.appendChild(el('b', '', (targets.length > 1 ? nameOf(rp) + ' / ' : '') + h.file + ':' + h.line)); d.appendChild(el('div', 'n', h.text)); d.onclick = () => openFile(rp, h.file, h.line); res.appendChild(d); } };
     x.onclick = async () => { if ([...files.values()].some((f) => f.dirty) && !(await confirmBox('Есть несохранённые файлы', ['Закрыть всё без сохранения?'], 'Закрыть'))) return; for (const f of files.values()) f.model.dispose(); for (const p of panes) p.editor.dispose(); close(null); };
     paintRepos(); drawTabs();
+    // What is open here, for the snapshot taken when the app closes (only while this editor is on screen).
+    repoFilesNow = () => (box.isConnected ? [...files.values()].map((f) => ({ root: f.root, rel: f.rel, dirty: !!f.dirty })) : []);
+    if (pendingRepoFiles) { const list = pendingRepoFiles; pendingRepoFiles = null; (async () => { for (const f of list) { try { await openFile(f.root, f.rel); } catch (e) { /* file gone */ } } })(); }
   }, 1320);
 }
 async function workspacePick() { await workspaceDialog(null); }
@@ -1995,16 +2000,65 @@ function toggleDock() {
   ]).catch(() => {});
 }
 
+// Claude tabs are named after their session (the title Claude Code gives the conversation); the launch label is the fallback.
+function tabName(t) {
+  if (t.kind === 'claude' && t.sessionId) { const x = sessionsAll.find((v) => v.id === t.sessionId); if (x && x.title && !x.title.startsWith('(')) return x.title; }
+  return t.title;
+}
+// Hint text: for a claude tab «Проект: …» first (a saved project or the session's folder), then the session name; otherwise the full name.
+function tabTipText(t, name) {
+  if (t.kind !== 'claude') return name;
+  const dir = t.projDir || ''; const user = Object.values(state.projects || {}).find((p) => S.projectKey(p.dir) === t.projKey);
+  const proj = user ? user.name : dir && dir !== '~' ? baseOf(dir) : '';
+  return proj ? 'Проект: ' + proj + '\n' + name : name;
+}
+// A small hint under a tab with its full name, only when the name does not fit.
+let tipEl = null;
+function hideTip() { if (tipEl) { tipEl.remove(); tipEl = null; } }
+function showTip(anchor, text) {
+  hideTip(); tipEl = el('div', '', text);
+  tipEl.style.cssText = 'position:fixed;z-index:300;max-width:520px;padding:5px 9px;border-radius:6px;background:var(--box);border:1px solid var(--line3);color:var(--text);font-size:12px;line-height:1.35;box-shadow:0 4px 14px rgba(0,0,0,.35);pointer-events:none;white-space:pre-line;overflow-wrap:anywhere';
+  document.body.appendChild(tipEl); const r = anchor.getBoundingClientRect();
+  tipEl.style.left = Math.max(4, Math.min(window.innerWidth - tipEl.offsetWidth - 4, r.left)) + 'px'; tipEl.style.top = (r.bottom + 4) + 'px';
+}
 function renderTabs() {
-  const bar = $('tabs'); bar.textContent = '';
+  const bar = $('tabs'); bar.textContent = ''; hideTip();
   for (const t of visibleTabs()) {
     const b = el('button', 'tab' + (t === activeTab ? ' on' : '') + (isProdTab(t) ? ' prod' : ''));
-    b.append(el('span', '', (t.alive ? '' : '(закрыта) ') + t.title));
+    const name = (t.alive ? '' : '(закрыта) ') + tabName(t); const sp = el('span', '', name); b.append(sp);
+    b.onmouseenter = () => { if (sp.scrollWidth > sp.clientWidth + 1) showTip(b, tabTipText(t, name)); };
+    b.onmouseleave = hideTip;
     const x = el('button', 'x', '×'); x.setAttribute('aria-label', 'Закрыть вкладку'); x.onclick = (e) => { e.stopPropagation(); closeTab(t); };
     b.appendChild(x); b.onclick = () => activate(t); bar.appendChild(b);
   }
   const cur = bar.querySelector('.tab.on'); if (cur && cur.scrollIntoView) cur.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  $('st1').textContent = activeTab ? activeTab.title : 'Нет открытых вкладок';
+  $('st1').textContent = activeTab ? tabName(activeTab) : 'Нет открытых вкладок';
+}
+// Session titles change while Claude works (it writes ai-title records): reread the files of open claude tabs when they change.
+const sessPaths = {};
+async function sessionPath(id) {
+  if (sessPaths[id]) return sessPaths[id];
+  for (const d of await desktop.fs.readdir(CLAUDE_DIR).catch(() => [])) {
+    const p = CLAUDE_DIR + '/' + d.name + '/' + id + '.jsonl';
+    if (await desktop.fs.exists(p).catch(() => false)) return (sessPaths[id] = p);
+  }
+  return null;
+}
+let titlesBusy = false;
+async function refreshTabTitles() {
+  if (titlesBusy) return; titlesBusy = true; let changed = false;
+  try {
+    for (const t of tabs.filter((x) => x.kind === 'claude' && x.alive && x.sessionId)) {
+      const p = await sessionPath(t.sessionId); if (!p) continue;
+      const st = await desktop.fs.stat(p).catch(() => null); if (!st || (st.size || 0) > 60e6) continue;
+      const old = sessionsAll.find((v) => v.id === t.sessionId);
+      if (old && old.mtime === (st.mtimeMs || 0) && old.size === (st.size || 0)) continue;
+      const text = await desktop.fs.readFile(p, 'utf8').catch(() => ''); const x = S.parseSession(text, t.sessionId + '.jsonl', st.size, st.mtimeMs); if (!x) continue;
+      state.ui.sessCache = state.ui.sessCache || {}; state.ui.sessCache[x.id] = x;
+      if (old) { if (old.title !== x.title) changed = true; Object.assign(old, x); } else { sessionsAll.push(x); changed = true; }
+    }
+  } finally { titlesBusy = false; }
+  if (changed) { renderTabs(); if (state.ui.mode === 'claude') renderSessions(); }
 }
 // ssh runs inside a shell: connection errors and password prompts stay visible, the tab survives a disconnect.
 async function sshEntries() {
@@ -2030,6 +2084,7 @@ async function sshCovers(alias) { return (await sshInfo(alias)).covered; }
 // the login asked once, the address, port, key and jump host Ops Deck knows are passed as -o options.
 async function sshTarget(alias) { const info = await sshInfo(alias).catch(() => ({})); return SSH.targetOpts(alias, info, state.hosts[alias], (state.ui.sshUsers || {})[alias]); }
 async function openSsh(alias, force, forward) {
+  if (state.hosts[alias]) rememberHost(alias);
   const h = state.hosts[alias] || {};
   const info = await sshInfo(alias).catch(() => ({ covered: false }));
   const known = state.hosts[alias] ? h : null;
@@ -2080,8 +2135,17 @@ async function openClaude(providerId, opts, inWorktree) {
   let spec; try { spec = await providerSpec(providerId); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
   let wt = null;
   if (dir && (inWorktree || cfg().worktreeAlways)) { wt = await createWorktree(dir); if (wt === false) return; if (wt) dir = wt.path; }
-  const tab = runClaude(spec.command, spec.prefix, dir, label + ' · ' + name + (wt ? ' · ' + wt.branch.replace(/^claude\//, '') : ''), opts);
+  const sid = newSessionId(providerId);
+  const tab = runClaude(spec.command, [...spec.prefix, ...(sid ? ['--session-id', sid] : [])], dir, label + ' · ' + name + (wt ? ' · ' + wt.branch.replace(/^claude\//, '') : ''), opts);
   if (wt && tab) tab.worktree = wt;
+  if (tab) { tab.sessionId = sid || ''; tab.provider = providerId || 'claude'; }
+}
+// A known session id for a new claude tab, so that the tab can be restored with its conversation after a restart.
+// Launchers run an arbitrary command that may not accept --session-id: they get none.
+function newSessionId(providerId) {
+  const p = providers()[providerId || 'claude'] || providers().claude;
+  if (p && p.kind === 'launcher') return null;
+  try { return crypto.randomUUID(); } catch (e) { return null; }
 }
 function claudeMoreMenu() {
   const ps = Object.values(providers());
@@ -2092,6 +2156,7 @@ const notifyMem = { m: {} };
 function notifyTick() {
   const live = tabs.filter((t) => t.kind !== 'web');
   const r = ACT.transitions(notifyMem.m, live); notifyMem.m = r.next;
+  updateAttention();
   try { const bg = ACT.badge(live); document.title = bg + 'Ops Deck'; setSessCount(Number((/\d+/.exec(bg) || [0])[0])); } catch (e) { /* ignore */ }
   if (cfg().notify === false) return;
   for (const ev of r.events) {
@@ -2442,6 +2507,7 @@ async function scanSessions() {
         const p = CLAUDE_DIR + '/' + d.name + '/' + f.name;
         const st = await desktop.fs.stat(p).catch(() => ({}));
         const id = f.name.slice(0, -6);
+        sessPaths[id] = p;
         const c = state.ui.sessCache[id];
         if (c && c.mtime === (st.mtimeMs || 0) && c.size === (st.size || 0)) { found.push(c); continue; }
         if ((st.size || 0) > 60e6) { found.push({ id, cwd: '', title: '(очень большой файл)', started: 0, size: st.size, mtime: st.mtimeMs || 0 }); continue; }
@@ -2452,7 +2518,7 @@ async function scanSessions() {
       }
     }
   } catch (e) { note('История недоступна: ' + e.message); }
-  sessionsAll = found; if (fresh) save(); renderSessions();
+  sessionsAll = found; if (fresh) save(); renderSessions(); renderTabs();
 }
 
 function ago(ms) {
@@ -2472,6 +2538,98 @@ function projectViews() {
   return [...map.values()].sort((a, b) => b.live - a.live || b.last - a.last);
 }
 function selectProject(key) { selProj = key; renderSessions(); pickVisible(); }
+
+// Deleting claude sessions: the transcript <id>.jsonl and its folder <id>/ (subagents, tool output) go to the Recycle Bin,
+// so a mistake can be undone there. The project's memory/ folder is never touched. Sessions open in a tab are skipped.
+async function deleteSessions(list, title) {
+  const live = new Set(tabs.filter((t) => t.alive && t.sessionId).map((t) => t.sessionId));
+  const busy = list.filter((s) => live.has(s.id)); const todo = list.filter((s) => !live.has(s.id));
+  if (!todo.length) return note(busy.length ? 'Эта сессия открыта во вкладке: сначала закройте вкладку.' : 'Нечего удалять.', 7000);
+  const canTrash = !!(desktop.shell && desktop.shell.trash);
+  const lines = todo.slice(0, 8).map((s) => s.title + ' · ' + ago(s.mtime)); if (todo.length > 8) lines.push('…и ещё ' + (todo.length - 8));
+  if (busy.length) lines.push('Открытые во вкладках пропускаю: ' + busy.length);
+  lines.push(canTrash ? 'Файлы истории уйдут в корзину, их можно восстановить оттуда. Память проекта (memory) остаётся.' : 'Корзина недоступна: файлы истории будут удалены без возможности восстановления.');
+  if (!(await confirmBox(title, lines, canTrash ? 'В корзину' : 'Удалить навсегда'))) return;
+  const home = String((await desktop.os.homedir()) || '').replace(/[\\/]+$/, '');
+  const abs = (p) => (p.startsWith('~') ? home + p.slice(1) : p).replace(/\//g, isWin ? '\\' : '/');
+  let ok = 0; const errs = [];
+  for (const s of todo) {
+    const f = sessPaths[s.id]; if (!f) { errs.push(s.title + ': файл не найден'); continue; }
+    const dir = f.slice(0, -6);
+    try {
+      if (canTrash) { await desktop.shell.trash(abs(f)); if (await desktop.fs.exists(dir).catch(() => false)) await desktop.shell.trash(abs(dir)); }
+      else { await desktop.fs.rm(f, { force: true }); await desktop.fs.rm(dir, { recursive: true, force: true }); }
+      ok++; delete sessPaths[s.id]; if (state.ui.sessCache) delete state.ui.sessCache[s.id]; if (state.pinned) delete state.pinned[s.id];
+      sessionsAll = sessionsAll.filter((x) => x.id !== s.id);
+      dbgLog('sessions', 'удалена сессия ' + s.id + (canTrash ? ' (в корзину)' : ''));
+    } catch (e) { errs.push(s.title + ': ' + e.message); }
+  }
+  if (selProj !== null && !projectViews().some((v) => v.key === selProj)) selProj = null;
+  save(); renderSessions(); renderTabs();
+  note('Удалено сессий: ' + ok + (errs.length ? ' · не удалось: ' + errs.length + ' (' + errs[0] + ')' : ''), errs.length ? 12000 : 5000);
+  return ok;
+}
+
+// Moving claude sessions to another project: the transcript goes to that folder's ~/.claude/projects/<slug>, its cwd records
+// are rewritten to the new folder (so «Продолжить» runs claude there), and the folder <id>/ (subagents, tool output) moves along.
+// The old transcript goes to the Recycle Bin, so a mistake can be undone. Sessions open in a tab are skipped.
+function moveTargets(exceptKey) {
+  return projectViews().filter((v) => v.key !== exceptKey && v.dir && v.key !== '~');
+}
+function moveMenuItems(list, exceptKey) {
+  const items = moveTargets(exceptKey).slice(0, 30).map((v) => ({ label: v.name + (v.user ? '' : ' (папка)'), click: () => moveSessions(list, v.dir, v.name) }));
+  if (items.length) items.push({ type: 'separator' });
+  items.push({ label: 'Другая папка…', click: async () => { const d = await dialog({ title: 'Перенести в папку', text: 'Сессии будут продолжаться в этой папке.', value: '', browse: true, ok: 'Перенести' }); if (d && d.trim()) moveSessions(list, d.trim(), baseOf(d.trim())); } });
+  return items;
+}
+async function moveSessions(list, toDir, toName) {
+  const live = new Set(tabs.filter((t) => t.alive && t.sessionId).map((t) => t.sessionId));
+  const toKey = S.projectKey(toDir);
+  const todo = list.filter((s) => !live.has(s.id) && S.projectKey(s.cwd) !== toKey); const busy = list.filter((s) => live.has(s.id));
+  if (!todo.length) return note(busy.length ? 'Сессия открыта во вкладке: сначала закройте вкладку.' : 'Сессии уже в этом проекте.', 7000);
+  if (!(await desktop.fs.exists(toDir).catch(() => false))) return note('Папки «' + toDir + '» нет на этом компьютере.', 9000);
+  const lines = todo.slice(0, 8).map((s) => s.title + ' · ' + baseOf(s.cwd)); if (todo.length > 8) lines.push('…и ещё ' + (todo.length - 8));
+  if (busy.length) lines.push('Открытые во вкладках пропускаю: ' + busy.length);
+  lines.push('Продолжение сессии будет запускать claude в папке ' + toDir + '. Старые файлы истории уйдут в корзину.');
+  if (!(await confirmBox('Перенести в «' + toName + '»?', lines, 'Перенести'))) return;
+  const home = String((await desktop.os.homedir()) || '').replace(/[\\/]+$/, '');
+  const abs = (p) => (p.startsWith('~') ? home + p.slice(1) : p).replace(/\//g, isWin ? '\\' : '/');
+  const destDir = CLAUDE_DIR + '/' + S.claudeSlug(toDir);
+  await desktop.fs.mkdir(destDir, { recursive: true });
+  const canTrash = !!(desktop.shell && desktop.shell.trash);
+  let ok = 0; const errs = []; const srcDirs = new Set();
+  for (const s of todo) {
+    const f = sessPaths[s.id]; if (!f) { errs.push(s.title + ': файл не найден'); continue; }
+    srcDirs.add(f.slice(0, f.lastIndexOf('/')));
+    const nf = destDir + '/' + s.id + '.jsonl';
+    try {
+      if (abs(nf).toLowerCase() !== abs(f).toLowerCase() && (await desktop.fs.exists(nf).catch(() => false))) throw new Error('в целевом проекте уже есть файл этой сессии');
+      const text = await desktop.fs.readFile(f, 'utf8');
+      const r = S.moveTranscript(text, s.cwd, toDir);
+      await desktop.fs.writeFile(nf + '.part', r.text, 'utf8');
+      const back = await desktop.fs.readFile(nf + '.part', 'utf8');
+      if (back.length !== r.text.length) throw new Error('копия записалась не полностью');
+      if (abs(nf).toLowerCase() === abs(f).toLowerCase()) await desktop.fs.rm(f, { force: true });
+      else if (canTrash) await desktop.shell.trash(abs(f)); else await desktop.fs.rm(f, { force: true });
+      await desktop.fs.rename(nf + '.part', nf);
+      const od = f.slice(0, -6), nd = destDir + '/' + s.id;
+      if (await desktop.fs.exists(od).catch(() => false)) await desktop.fs.rename(od, nd).catch((e) => errs.push(s.title + ': папка вложений не перенесена (' + e.message + ')'));
+      const st = await desktop.fs.stat(nf).catch(() => ({}));
+      sessPaths[s.id] = nf;
+      const moved = Object.assign({}, s, { cwd: toDir, mtime: st.mtimeMs || s.mtime, size: st.size || s.size });
+      if (state.ui.sessCache) state.ui.sessCache[s.id] = moved;
+      sessionsAll = sessionsAll.map((x) => (x.id === s.id ? moved : x));
+      dbgLog('sessions', 'перенесена сессия ' + s.id + ' в ' + toDir + ' (cwd: ' + r.changed + ')');
+      ok++;
+    } catch (e) { errs.push(s.title + ': ' + e.message); await desktop.fs.rm(nf + '.part', { force: true }).catch(() => {}); }
+  }
+  // a project folder of Claude left empty (no sessions, no memory/) is removed too
+  for (const d of srcDirs) { const left = await desktop.fs.readdir(d).catch(() => null); if (left && !left.length) await desktop.fs.rm(d, { recursive: true, force: true }).catch(() => {}); }
+  if (selProj !== null && !projectViews().some((v) => v.key === selProj)) selProj = null;
+  save(); renderSessions(); renderTabs();
+  note('Перенесено сессий: ' + ok + ' в «' + toName + '»' + (errs.length ? ' · ошибки: ' + errs.length + ' (' + errs[0] + ')' : ''), errs.length ? 12000 : 6000);
+  return ok;
+}
 
 function renderSessions() {
   state.pinned = state.pinned || {}; state.projects = state.projects || {};
@@ -2511,10 +2669,15 @@ function renderSessions() {
       { label: live ? 'Перейти к открытой вкладке' : 'Продолжить сессию', click: () => resumeSession(s) },
       { label: state.pinned[s.id] ? 'Открепить' : 'Закрепить', click: () => { state.pinned[s.id] = !state.pinned[s.id]; save(); renderSessions(); } },
       { label: 'Продолжить на другом провайдере…', click: () => continueElsewhere(s) },
+      { label: 'Скопировать ссылку opsdeck://', click: () => copyLink({ type: 'session', id: s.id }) },
       { label: 'Отложить в очередь передачи…', click: () => queueForLater(s) },
       ...(s.cwd ? [{ label: 'Открыть папку сессии в VS Code', click: () => openFolderInCode(s.cwd) }] : []),
       { label: 'Скопировать ID сессии', click: () => copyText(s.id) },
+      { type: 'separator' },
+      { label: 'Перенести в проект', enabled: !live, hint: live ? 'открыта во вкладке' : '', submenu: moveMenuItems([s], S.projectKey(s.cwd)) },
+      { label: 'Удалить сессию…', icon: 'trash', enabled: !live, hint: live ? 'открыта во вкладке' : 'Del', click: () => deleteSessions([s], 'Удалить сессию «' + s.title.slice(0, 60) + '»?') },
     ]).catch(() => {}); };
+    r.tabIndex = 0; r.onkeydown = (e) => { if (e.key === 'Delete' && !live) { e.preventDefault(); deleteSessions([s], 'Удалить сессию «' + s.title.slice(0, 60) + '»?'); } };
     box.appendChild(r);
   }
   if (!shown.length) box.appendChild(el('div', '', 'Ничего нет. Запустите claude или создайте проект.')).style.cssText = 'color:var(--muted);padding:12px';
@@ -2546,7 +2709,11 @@ function providers() {
 const provName = (id) => (providers()[id] || { name: id }).name;
 async function opsPath(rel) { const h = ((await resolveHome()) || '').replace(/[\\/]+$/, ''); const full = h + '/.ops-deck/' + rel; return isWin ? full.replace(/\//g, '\\') : full; }
 const secretFile = (id) => opsPath('secrets/' + id + (isWin ? '.dpapi' : '.token'));
-async function hasToken(id) { return desktop.fs.exists(await secretFile(id)).catch(() => false); }
+// Linux and macOS: tokens are encrypted by the OS store through Electron safeStorage (libsecret / KWallet / Keychain) into <id>.safe.
+// Without a store (no keyring) or outside the app they stay in <id>.token with mode 600, as before. Windows keeps DPAPI (.dpapi).
+const safeFile = (id) => opsPath('secrets/' + id + '.safe');
+const useSafe = () => !isWin && hasShell() && !!(shellInfo && shellInfo.secrets && shellInfo.secrets.ok);
+async function hasToken(id) { if (!isWin && (await desktop.fs.exists(await safeFile(id)).catch(() => false))) return true; return desktop.fs.exists(await secretFile(id)).catch(() => false); }
 async function saveToken(id, token) {
   await desktop.fs.mkdir('~/.ops-deck/secrets', { recursive: true });
   const dest = await secretFile(id);
@@ -2558,16 +2725,28 @@ async function saveToken(id, token) {
     const r = await runCmd('powershell', ['-NoProfile', '-Command', ps]);
     await desktop.fs.rm(tmp).catch(() => {});
     if (!(await desktop.fs.exists(dest).catch(() => false))) throw new Error('не удалось зашифровать токен: ' + firstLine(r.err));
+  } else if (useSafe()) {
+    const sf = await safeFile(id);
+    await desktop.fs.writeFile(sf, await desktop.shell.encrypt(token.trim()), 'utf8');
+    await runCmd('chmod', ['600', sf]);
+    await desktop.fs.rm(dest, { force: true }).catch(() => {});
   } else {
     await desktop.fs.writeFile(dest, token.trim(), 'utf8');
     await runCmd('chmod', ['600', dest]);
   }
 }
-async function deleteToken(id) { await desktop.fs.rm(await secretFile(id)).catch(() => {}); }
+async function deleteToken(id) { await desktop.fs.rm(await secretFile(id)).catch(() => {}); if (!isWin) await desktop.fs.rm(await safeFile(id)).catch(() => {}); }
 async function readToken(id) {
   const f = await secretFile(id);
+  if (!isWin) {
+    const sf = await safeFile(id);
+    if (await desktop.fs.exists(sf).catch(() => false)) { if (!hasShell()) return null; return (await desktop.shell.decrypt((await desktop.fs.readFile(sf, 'utf8')).trim()).catch(() => '')) || null; }
+    if (!(await desktop.fs.exists(f).catch(() => false))) return null;
+    const plain = (await desktop.fs.readFile(f, 'utf8').catch(() => '')).trim() || null;
+    if (plain && useSafe()) await saveToken(id, plain).catch(() => {}); // an old plain file: encrypted on first read
+    return plain;
+  }
   if (!(await desktop.fs.exists(f).catch(() => false))) return null;
-  if (!isWin) return (await desktop.fs.readFile(f, 'utf8').catch(() => '')).trim() || null;
   const ps = "$s=Get-Content -LiteralPath '" + f.replace(/'/g, "''") + "' | ConvertTo-SecureString; $b=[Runtime.InteropServices.Marshal]::SecureStringToBSTR($s); [Runtime.InteropServices.Marshal]::PtrToStringAuto($b)";
   const r = await runCmd('powershell', ['-NoProfile', '-Command', ps]);
   return (r.out || '').replace(/\r?\n$/, '') || null;
@@ -2586,9 +2765,19 @@ async function answerPasswordPrompt(tab) {
   if (tab.alive && tab.pty) tab.pty.write(pw + '\r').catch(() => {});
   tab.term.focus();
 }
+// A launcher cannot ask the OS store itself: with an encrypted token the page writes it to <id>.once (mode 600) just before the start,
+// and the launcher reads and deletes that file at once.
+async function writeOnceToken(id) {
+  if (isWin || !(await desktop.fs.exists(await safeFile(id)).catch(() => false))) return;
+  const tok = await readToken(id); if (!tok) throw new Error('токен не расшифрован: хранилище системы недоступно');
+  const once = await opsPath('secrets/' + id + '.once');
+  await desktop.fs.writeFile(once, tok, 'utf8'); await runCmd('chmod', ['600', once]);
+  setTimeout(() => { desktop.fs.rm(once, { force: true }).catch(() => {}); }, 60000); // not started: do not leave it lying around
+}
 async function writeScripts(p) {
   await desktop.fs.mkdir('~/.ops-deck/run', { recursive: true });
   const secretPath = await secretFile(p.id);
+  await writeOnceToken(p.id);
   const script = await opsPath('run/' + p.id + (isWin ? '.ps1' : '.sh'));
   await desktop.fs.writeFile(script, PV.renderLauncher(p, { platform: isWin ? 'win32' : 'linux', secretPath }), 'utf8');
   return script;
@@ -2608,6 +2797,7 @@ async function testProvider(p) {
   const script = await opsPath('run/test-' + p.id + (isWin ? '.ps1' : '.sh'));
   await desktop.fs.mkdir('~/.ops-deck/run', { recursive: true });
   await desktop.fs.writeFile(script, PV.renderTest(p, { platform: isWin ? 'win32' : 'linux', secretPath: await secretFile(p.id) }), 'utf8');
+  await writeOnceToken(p.id);
   const r = isWin ? await runCmd('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script]) : await runCmd('sh', [script]);
   await desktop.fs.rm(script).catch(() => {});
   return PV.interpretTest(r.out + '\n' + r.err);
@@ -2942,11 +3132,12 @@ async function launchProject(p, resumeId, withPrompt, customPrompt, opts) {
   let wt = null;
   if (!resumeId && p.dir && cfg().worktreeAlways) { wt = await createWorktree(p.dir, customPrompt || p.name); if (wt === false) return; }
   const args = [...spec.prefix, ...S.claudeArgs(p, resumeId)];
+  const sid = resumeId ? null : newSessionId(p.provider || 'claude'); if (sid) args.push('--session-id', sid);
   if (customPrompt) args.push(customPrompt);
   else if (withPrompt && p.promptFile) args.push('Прочитай файл ' + p.promptFile + ' и выполни описанную в нём задачу.');
   const tab = runClaude(spec.command, args, (wt ? wt.path : p.dir) || undefined, provName(p.provider || 'claude') + ' · ' + p.name + (wt ? ' · ' + wt.branch.replace(/^claude\//, '') : ''), opts);
   if (wt && tab) tab.worktree = wt;
-  if (resumeId && tab) tab.sessionId = resumeId;
+  if (tab) { tab.sessionId = resumeId || sid || ''; tab.provider = p.provider || 'claude'; }
   renderSessions();
 }
 function resumeSession(s) {
@@ -2966,14 +3157,18 @@ async function addProjectFrom(dir) {
 }
 function projectMenu(v) {
   const p = v.user;
-  if (!p) return desktop.Menu.popup([{ label: 'Открыть папку в VS Code', click: () => openFolderInCode(v.dir) }, { label: 'Новый claude в этой папке', click: () => launchProject({ name: v.name, dir: v.dir, extraDirs: [], provider: 'claude' }) }, { label: 'Сделать проектом (с доп. папками и провайдером)…', click: () => addProjectFrom(v.dir) }]).catch(() => {});
+  if (!p) return desktop.Menu.popup([{ label: 'Открыть папку в VS Code', click: () => openFolderInCode(v.dir) }, { label: 'Новый claude в этой папке', click: () => launchProject({ name: v.name, dir: v.dir, extraDirs: [], provider: 'claude' }) }, { label: 'Сделать проектом (с доп. папками и провайдером)…', click: () => addProjectFrom(v.dir) }, ...(v.sessions.length ? [{ type: 'separator' }, { label: 'Перенести все сессии (' + v.sessions.length + ') в', submenu: moveMenuItems(v.sessions, v.key) }, { label: 'Удалить все сессии (' + v.sessions.length + ')…', icon: 'trash', click: () => deleteSessions(v.sessions, 'Удалить все сессии «' + v.name + '»?') }] : [])]).catch(() => {});
   desktop.Menu.popup([
     { label: 'Запустить', click: () => launchProject(p) },
     { label: 'Открыть в VS Code', click: () => openFolderInCode(p.dir, p) },
     ...(p.promptFile ? [{ label: 'Новый чат с задачей (' + p.promptFile.split('/').pop() + ')', click: () => launchProject(p, null, true) }] : []),
     { label: 'Провайдер проекта: ' + provName(p.provider || 'claude') + '…', click: async () => { const to = await pickProvider('Провайдер проекта «' + p.name + '»', p.provider || 'claude'); if (to) { p.provider = to; save(); renderSessions(); } } },
     { label: 'Интеграции проекта…', click: () => bindDialog(p, 'Интеграции для «' + p.name + '»') },
-    { label: 'Удалить проект (папки не трогаю)', click: async () => { if (await dialog({ title: 'Удалить проект «' + p.name + '»?', ok: 'Удалить', danger: true })) { delete state.projects[p.id]; save(); renderSessions(); } } },
+    { type: 'separator' },
+    ...(v.sessions.length ? [{ label: 'Перенести все сессии (' + v.sessions.length + ') в', submenu: moveMenuItems(v.sessions, v.key) }] : []),
+    ...(v.sessions.length ? [{ label: 'Удалить все сессии проекта (' + v.sessions.length + ')…', icon: 'trash', click: () => deleteSessions(v.sessions, 'Удалить все сессии проекта «' + p.name + '»?') }] : []),
+    { label: 'Убрать проект из списка (сессии и папки остаются)', click: async () => { if (await dialog({ title: 'Убрать проект «' + p.name + '» из списка?', text: 'Папки проекта и история сессий остаются на диске.', ok: 'Убрать', danger: true })) { delete state.projects[p.id]; save(); renderSessions(); } } },
+    ...(v.sessions.length ? [{ label: 'Удалить проект вместе с сессиями (' + v.sessions.length + ')…', icon: 'trash', click: async () => { const n = await deleteSessions(v.sessions, 'Удалить проект «' + p.name + '» и все его сессии?'); if (n !== undefined && !sessionsAll.some((x) => S.projectKey(x.cwd) === v.key)) { delete state.projects[p.id]; if (selProj === v.key) selProj = null; save(); renderSessions(); } } }] : []),
   ]).catch(() => {});
 }
 
@@ -3443,11 +3638,12 @@ function confirmCommand(req, tags, reason) {
     const row = el('div'); row.classList.add('od-foot');
     const no = el('button', 'btn', 'Отклонить'); const yes = el('button', 'btn primary', 'Выполнить');
     row.append(no, yes); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
-    const done = (v) => { wrap.remove(); resolve(v); };
+    let untrack = () => {};
+    const done = (v) => { untrack(); wrap.remove(); resolve(v); };
     no.onclick = () => done(false); yes.onclick = () => done(true);
     wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') done(false); });
     no.focus();
-    try { desktop.notification.show({ title: 'Ops Deck', body: 'Claude просит выполнить команду на ' + req.host }); } catch (e) { /* optional */ }
+    untrack = trackAsk('Claude просит выполнить команду на ' + req.host, () => done(false), () => no.focus());
   });
 }
 // ---- Claude → integrations (through the same request files as the host broker) ----
@@ -3457,7 +3653,8 @@ async function publishIntegrations() {
   try { await desktop.fs.mkdir(BROKER, { recursive: true }); await desktop.fs.writeFile(BROKER + '/integrations.json', JSON.stringify(list, null, 1), 'utf8'); } catch (e) { permHint(e); }
 }
 function approveIntegration({ title, lines, message, remember }) {
-  return modal((box, close) => {
+  let untrack = () => {};
+  const p = modal((box, close) => {
     box.appendChild(el('div', 'od-title', title));
     for (const l of lines) { const d = el('div', 'mono', l); d.style.cssText = 'background:var(--bg);border-radius:6px;padding:8px;word-break:break-all;font-size:12px;margin-top:6px'; box.appendChild(d); }
     let input = null;
@@ -3468,8 +3665,10 @@ function approveIntegration({ title, lines, message, remember }) {
     const no = el('button', 'btn', 'Отклонить'), yes = el('button', 'btn primary', 'Разрешить');
     no.onclick = () => close(null); yes.onclick = () => close({ message: input ? input.value.trim() : undefined, remember: sel ? sel.value : '' });
     row.append(no, yes); box.appendChild(row);
-    try { desktop.notification.show({ title: 'Ops Deck', body: 'Claude просит подтверждение: ' + title }); } catch (e) { /* optional */ }
+    untrack = trackAsk('Claude просит подтверждение: ' + title, () => close(null), () => no.focus());
   }, 620);
+  p.finally(() => untrack());
+  return p;
 }
 function integrationForRequest(req) {
   const kind = req.provider || 'gitlab';
@@ -4240,6 +4439,20 @@ async function localModelsDialog() {
 /* ---------- settings, first-run wizard, update check ---------- */
 const cfg = () => (state.ui.settings = state.ui.settings || { updateCheck: true });
 async function checkUpdates(manual) {
+  // Where the app can update itself, ask the updater (the same latest*.yml it would install from); otherwise the GitHub API.
+  if (desktop.update) {
+    const sup = await desktop.update.support().catch(() => ({ ok: false }));
+    if (sup.ok) {
+      try {
+        const r = await desktop.update.check();
+        state.ui.lastUpdateCheck = Date.now();
+        const res = r.available ? { state: 'newer', tag: 'v' + r.version, url: 'https://github.com/' + UPD.REPO + '/releases/tag/v' + r.version, text: 'Доступна версия v' + r.version + ' (у вас ' + APP_VERSION + ').' } : { state: 'current', text: 'Установлена актуальная версия ' + APP_VERSION + '.' };
+        state.ui.updateInfo = res.state === 'newer' ? res : null; save(); paintUpd();
+        if (manual || res.state === 'newer') note(res.text + (res.state === 'newer' ? ' Обновить: «Настройки → Обновления и первый запуск → Обновить».' : ''), 15000);
+        return res;
+      } catch (e) { /* no update data for this platform yet: the GitHub API below */ }
+    }
+  }
   let rel = null, err = '';
   try { const r = await fetch(UPD.releaseUrl(), { headers: { Accept: 'application/vnd.github+json' } }); if (r.status === 404) rel = null; else if (r.ok) rel = await r.json(); else err = 'HTTP ' + r.status; }
   catch (e) {
@@ -4249,9 +4462,43 @@ async function checkUpdates(manual) {
   state.ui.lastUpdateCheck = Date.now(); save();
   if (err) { if (manual) note('Проверка обновлений не удалась: ' + err); return { state: 'error', text: err }; }
   const res = UPD.evaluate(APP_VERSION, rel);
-  state.ui.updateInfo = res.state === 'newer' ? res : null; save();
-  if (manual || res.state === 'newer') note(res.text + (res.url ? ' ' + res.url : ''), 15000);
+  state.ui.updateInfo = res.state === 'newer' ? res : null; save(); paintUpd();
+  if (manual || res.state === 'newer') note(res.text + (res.state === 'newer' ? ' Обновить: «Настройки → Обновления и первый запуск → Обновить».' : ''), 15000);
   return res;
+}
+/* ---------- in-app update: download (only the changed blocks where the format allows), then restart into the new version ---------- */
+let updState = null; // { phase: 'download' | 'ready' | 'error', percent, version, message }
+const updPainters = new Set();
+const paintUpd = () => { for (const f of [...updPainters]) { try { f(); } catch (e) { updPainters.delete(f); } } };
+function onUpdateEvent(ev) {
+  if (ev.type === 'progress') updState = { phase: 'download', percent: ev.percent || 0 };
+  else if (ev.type === 'downloaded') updState = { phase: 'ready', version: ev.version };
+  else if (ev.type === 'error') updState = { phase: 'error', message: ev.message };
+  if (ev.type === 'progress') setTaskProgress((ev.percent || 0) / 100); else if (ev.type === 'error') { setTaskProgress(1, 'error'); setTimeout(() => setTaskProgress(-1), 5000); } else setTaskProgress(-1);
+  paintUpd();
+}
+const releasePage = () => (state.ui.updateInfo && state.ui.updateInfo.url) || 'https://github.com/Torivald/ops-deck/releases/latest';
+async function runUpdate() {
+  if (!desktop.update) return openUrl(releasePage());
+  const sup = await desktop.update.support().catch((e) => ({ ok: false, why: e.message }));
+  if (!sup.ok) { note(sup.why + ' Открываю страницу релиза.', 15000); return openUrl(releasePage()); }
+  if (updState && updState.phase === 'ready') return installUpdate();
+  if (updState && updState.phase === 'download') return;
+  updState = { phase: 'download', percent: 0 }; paintUpd();
+  try {
+    const r = await desktop.update.check();
+    if (!r.available) { updState = null; paintUpd(); return note('У вас последняя версия.', 6000); }
+    await desktop.update.download();
+    updState = { phase: 'ready', version: r.version }; paintUpd();
+    await installUpdate();
+  } catch (e) {
+    updState = { phase: 'error', message: e.message }; paintUpd();
+    note('Обновление не удалось: ' + e.message + '. Установщик можно скачать со страницы релиза.', 15000);
+  }
+}
+async function installUpdate() {
+  if (!(await closeGuard('update'))) { note('Обновление скачано и будет предложено снова: «Настройки → Обновления».', 8000); return; }
+  await desktop.update.install();
 }
 async function toolChecks() {
   const out = [];
@@ -4278,6 +4525,7 @@ async function settingsDialog(startSection) {
     ['Доступ и безопасность', 'shield', [['grants', 'Доступ Claude к хостам', 'доступ брокер хост права'], ['security', 'Защита данных', 'секреты пароли токены редактор логи маска'], ['perms', 'Разрешения приложения', 'разрешения полный доступ уведомления']]],
     ['Интеграции', 'plug', [['int', 'Подключения', 'jira gitlab github токен'], ['worklog', 'Сводка времени', 'ворклог время tempo']]],
     ['Уведомления', 'bell', [['notify', 'Уведомления', 'уведомления claude ждёт ответа завершил']]],
+    ...(desktop.shell ? [['Система', 'monitor', [['system', 'Трей, ссылки и запуск', 'трей значок горячая клавиша автозапуск при входе ссылки opsdeck протокол сон jump list секреты шифрование падения отчёт']]]] : []),
     ['Дополнительно', 'dots', [['general', 'Обновления и первый запуск', 'обновление версия мастер'], ['hosts', 'Импорт и ssh-конфиг', 'импорт ssh config inventory securecrt putty журнал'], ['vscode', 'VS Code', 'vscode remote'], ['components', 'Компоненты', 'git docker ansible установка'], ['about', 'О приложении', 'версия репозиторий']]],
   ];
   const flat = SECTIONS.flatMap(([, , l]) => l);
@@ -4342,11 +4590,25 @@ async function settingsDialog(startSection) {
       } else if (key === 'notify') {
         head('Уведомления', 'Только для сессий Claude. Хосты и обычные терминалы не уведомляют.');
         toggleRow(pane, 'Claude ждёт ответа или закончил', 'Системное уведомление, когда окно не в фокусе, и заметка в приложении, если открыта другая вкладка. В заголовке окна и на кнопке «Сессии» видно число сессий, которые ждут вас.', () => cfg().notify !== false, (v) => { cfg().notify = v; if (v) { try { Notification.requestPermission(); } catch (e) { /* ignore */ } } });
+      } else if (key === 'system') {
+        head('Трей, ссылки и запуск', 'Как Ops Deck встроен в систему: значок в трее, горячая клавиша, автозапуск, ссылки opsdeck://.');
+        embedded(() => systemSettings(pane));
       } else if (key === 'general') {
         head('Обновления и первый запуск');
-        toggleRow(pane, 'Проверять обновления раз в сутки', 'Запрос к GitHub (releases/latest). Ничего не отправляется, кроме самого запроса.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
+        toggleRow(pane, 'Проверять обновления раз в сутки', 'Запрос к GitHub за описанием последнего релиза (latest.yml). Ничего не отправляется, кроме самого запроса. «Обновить» ставит новую версию поверх текущей: на Windows и в AppImage скачиваются только изменившиеся части.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
         const um = el('div'); um.style.cssText = 'font-size:12px;color:var(--muted);min-height:16px'; um.textContent = state.ui.updateInfo ? state.ui.updateInfo.text + ' ' + state.ui.updateInfo.url : (state.ui.lastUpdateCheck ? 'Последняя проверка: ' + new Date(state.ui.lastUpdateCheck).toLocaleString() : 'Обновления ещё не проверялись.'); pane.appendChild(um);
-        btnRow([['Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); }]]);
+        const ub = btnRow([['Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); paintBtn(); }]]);
+        // «Обновить» installs over the current version (Windows installer and AppImage download only what changed), restarts and offers to restore the tabs.
+        const upd = el('button', 'btn primary'); ub.appendChild(upd); upd.onclick = () => runUpdate();
+        const paintBtn = () => {
+          if (upd.isConnected) upd.__seen = true; else if (upd.__seen) { updPainters.delete(paintBtn); return; }
+          const st = updState; const avail = state.ui.updateInfo;
+          upd.style.display = avail || st ? '' : 'none'; upd.disabled = !!(st && st.phase === 'download');
+          upd.textContent = st && st.phase === 'download' ? 'Скачиваю обновление… ' + (st.percent || 0) + '%' : st && st.phase === 'ready' ? 'Перезапустить и обновить' : 'Обновить' + (avail && avail.tag ? ' до ' + avail.tag : '');
+          if (st && st.phase === 'error') um.textContent = 'Обновление не удалось: ' + st.message;
+        };
+        updPainters.add(paintBtn); paintBtn();
+        action('Что нового', 'Изменения последних версий (из CHANGELOG).', 'Открыть', async () => { closeAll(); await whatsNewDialog(WN.parseChangelog(CHANGELOG_MD || '').slice(0, 5), 'Что нового в Ops Deck'); });
         action('Мастер первого запуска', 'Тема и масштаб, шрифты консоли, разделы, подключения, Claude.', 'Открыть', async () => { closeAll(); await wizard(); });
       } else if (key === 'perms') {
         head('Разрешения приложения', 'Что приложению разрешено на этом компьютере.');
@@ -4430,6 +4692,243 @@ async function settingsDialog(startSection) {
     win.append(nav, pane); wrap.appendChild(win); document.body.appendChild(wrap);
     show(cur);
   });
+}
+/* ---------- closing the window and the next start: warn about live sessions, offer to restore what was open ---------- */
+let repoFilesNow = null; // set by the Repos editor while it is on screen: () => [{ root, rel, dirty }]
+let pendingRepoFiles = null; // files to reopen when the Repos editor builds
+let closeAsking = false;
+const LIVE_KIND = { claude: 'Claude', ssh: 'SSH', tunnel: 'туннель', shell: 'терминал', scp: 'копирование и docker', install: 'установка' };
+function sessionSnapshot() {
+  const claude = [], ssh = [];
+  for (const t of tabs) {
+    if (!t.alive) continue;
+    if (t.kind === 'claude') claude.push({ title: t.title, name: tabName(t), dir: t.projDir || '', sessionId: t.sessionId || '', provider: t.provider || 'claude', docked: !!t.docked });
+    else if (t.kind === 'ssh' && t.sshAlias) ssh.push({ alias: t.sshAlias, title: t.title });
+  }
+  let files = []; try { files = repoFilesNow ? repoFilesNow() : []; } catch (e) { files = []; }
+  return { at: Date.now(), claude, ssh, files };
+}
+async function saveNow() {
+  clearTimeout(saveTimer);
+  try { await desktop.fs.mkdir('~/.ops-deck', { recursive: true }); await desktop.fs.writeFile(STATE_PATH, JSON.stringify(state, null, 1), 'utf8'); } catch (e) { /* closing anyway */ }
+}
+// Remembers what is open and asks when something would be lost. why: 'close' | 'update'. Returns true to go on.
+async function closeGuard(why) {
+  const snap = sessionSnapshot();
+  state.ui.lastSession = snap.claude.length || snap.ssh.length || snap.files.length ? snap : null;
+  await saveNow();
+  const live = tabs.filter((t) => t.alive && t.pty && t.kind !== 'web');
+  const dirty = snap.files.filter((f) => f.dirty);
+  if (!live.length && !dirty.length && why === 'close') return true;
+  const lines = [];
+  if (why === 'update') lines.push('Ops Deck закроется, установит новую версию поверх текущей (настройки и хосты сохранятся) и запустится снова.', '');
+  if (live.length) {
+    lines.push('Открыто вкладок с запущенными процессами: ' + live.length + '. Они будут остановлены: ответ, который Claude пишет сейчас, и команды в терминалах прервутся.');
+    for (const t of live.slice(0, 12)) lines.push('• ' + (LIVE_KIND[t.kind] || t.kind) + ': ' + tabName(t));
+    if (live.length > 12) lines.push('• … ещё ' + (live.length - 12));
+  }
+  if (dirty.length) { lines.push('', 'Несохранённые файлы, правки пропадут:'); for (const f of dirty.slice(0, 8)) lines.push('• ' + f.rel); }
+  if (state.ui.lastSession) lines.push('', 'При следующем запуске Ops Deck предложит восстановить вкладки Claude (с той же перепиской), SSH-хосты и открытые файлы.');
+  return confirmBox(why === 'update' ? 'Перезапустить Ops Deck для обновления?' : 'Закрыть Ops Deck?', lines, why === 'update' ? 'Перезапустить и обновить' : 'Закрыть');
+}
+async function onCloseRequest() {
+  if (closeAsking) return; closeAsking = true;
+  try { if (await closeGuard('close')) await desktop.app.confirmClose(); else desktop.app.cancelClose(); }
+  finally { closeAsking = false; }
+}
+// Next start: what was open last time, each item with a checkbox; restore the chosen ones or nothing.
+async function offerRestore() {
+  const snap = state.ui.lastSession; if (!snap) return;
+  state.ui.lastSession = null; save();
+  const groups = [
+    { key: 'claude', title: 'Вкладки Claude', items: snap.claude || [], label: (c) => (c.name || c.title) + (c.dir ? '  ·  ' + baseOf(c.dir) : ''), full: (c) => (c.name || c.title) + (c.dir ? '\n' + c.dir : '') },
+    { key: 'ssh', title: 'Хосты (SSH)', items: (snap.ssh || []).filter((s) => state.hosts[s.alias]), label: (s) => s.alias },
+    { key: 'files', title: 'Файлы в «Репозиториях»', items: (snap.files || []).filter((f) => (cfg().workspaces || []).includes(f.root)), label: (f) => f.rel + '  ·  ' + baseOf(f.root), full: (f) => f.root + '\n' + f.rel },
+  ].filter((g) => g.items.length);
+  if (!groups.length) return;
+  const picked = await modal((box, close) => {
+    box.appendChild(el('div', 'od-title', 'Восстановить прошлую работу?'));
+    box.appendChild(el('div', 'n', 'Открыто при закрытии ' + new Date(snap.at).toLocaleString() + '. Отметьте, что открыть снова.'));
+    const checks = [];
+    const list = el('div'); list.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-height:55vh;overflow-y:auto;overflow-x:hidden';
+    for (const g of groups) {
+      const head = el('label', 'chk'); head.style.cssText = 'display:flex;gap:8px;align-items:center;font-weight:600;margin-top:8px;cursor:pointer';
+      const all = el('input', 'box'); all.type = 'checkbox'; all.checked = true; head.append(all, el('span', '', g.title + ' (' + g.items.length + ')')); list.appendChild(head);
+      const mine = [];
+      for (const it of g.items) {
+        const row = el('label', 'chk'); row.style.cssText = 'display:flex;gap:8px;align-items:center;padding-left:24px;cursor:pointer;min-width:0';
+        const c = el('input', 'box'); c.type = 'checkbox'; c.checked = true; const tx = el('span', '', g.label(it)); tx.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0'; if (g.full) row.title = g.full(it); row.append(c, tx); list.appendChild(row);
+        const rec = { g: g.key, it, c }; checks.push(rec); mine.push(c);
+        c.onchange = () => { all.checked = mine.every((x) => x.checked); all.classList.toggle('part', !all.checked && mine.some((x) => x.checked)); };
+      }
+      all.onchange = () => { for (const x of mine) x.checked = all.checked; all.classList.remove('part'); };
+    }
+    box.appendChild(list);
+    const foot = el('div', 'od-foot');
+    const no = el('button', 'btn', 'Не восстанавливать'), yes = el('button', 'btn primary', 'Восстановить выбранное');
+    no.onclick = () => close(null); yes.onclick = () => close(checks.filter((r) => r.c.checked).map((r) => ({ g: r.g, it: r.it })));
+    foot.append(no, yes); box.appendChild(foot);
+  }, 640);
+  if (!picked || !picked.length) return;
+  const cl = picked.filter((p) => p.g === 'claude').map((p) => p.it);
+  if (cl.length) {
+    if (!sessionsAll.length) await scanSessions().catch(() => {});
+    for (const c of cl) {
+      const p = Object.values(state.projects || {}).find((x) => x.dir === c.dir) || { dir: c.dir, extraDirs: [], name: (c.dir || '~').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '~' };
+      const known = c.sessionId && sessionsAll.some((s) => s.id === c.sessionId);
+      await launchProject({ ...p, provider: c.provider || p.provider || 'claude' }, known ? c.sessionId : null, false, null, c.docked ? { dock: true } : undefined);
+    }
+  }
+  for (const p of picked.filter((x) => x.g === 'ssh')) await openSsh(p.it.alias);
+  const fl = picked.filter((p) => p.g === 'files').map((p) => p.it);
+  if (fl.length) { pendingRepoFiles = fl; cfg().lastRepo = fl[0].root; save(); setMode('repos'); }
+}
+/* ---------- «Что нового»: once after an update, the CHANGELOG sections of the versions the user has not run yet ---------- */
+function whatsNewDialog(sections, title) {
+  if (!sections.length) return Promise.resolve();
+  return modal((box, close) => {
+    box.appendChild(el('div', 'od-title', title || 'Что нового в Ops Deck ' + APP_VERSION));
+    const body = el('div'); body.style.cssText = 'max-height:62vh;overflow-y:auto;display:flex;flex-direction:column;gap:6px;padding-right:4px';
+    const rich = (tag, text) => { const n = el(tag); for (const p of WN.inline(text)) n.appendChild(p.code ? el('code', 'mono', p.text) : document.createTextNode(p.text)); return n; };
+    for (const sec of sections) {
+      const h = el('div', '', 'Версия ' + sec.version + (sec.date ? ' · ' + sec.date : '')); h.style.cssText = 'font-weight:600;font-size:15px;margin-top:6px'; body.appendChild(h);
+      let ul = null;
+      for (const b of WN.blocks(sec.body)) {
+        if (b.kind === 'li') { if (!ul) { ul = el('ul'); ul.style.cssText = 'margin:0;padding-left:20px;display:flex;flex-direction:column;gap:4px;line-height:1.45'; body.appendChild(ul); } ul.appendChild(rich('li', b.text)); continue; }
+        ul = null;
+        const n = rich(b.kind === 'h' ? 'div' : 'p', b.text); n.style.cssText = b.kind === 'h' ? 'color:var(--muted);font-weight:600;margin-top:4px' : 'margin:0'; body.appendChild(n);
+      }
+    }
+    box.appendChild(body);
+    const foot = el('div', 'od-foot'); const ok = el('button', 'btn primary', 'Понятно'); ok.onclick = () => close(true); foot.appendChild(ok); box.appendChild(foot);
+  }, 720);
+}
+// At start: remember the running version; after an update show what changed since the previous one.
+async function showWhatsNew() {
+  const seen = state.ui.lastSeenVersion || ''; const existing = !!state.ui.wizardDone;
+  if (seen !== APP_VERSION) { state.ui.lastSeenVersion = APP_VERSION; save(); }
+  const secs = WN.unseen(WN.parseChangelog(CHANGELOG_MD || ''), seen, APP_VERSION, existing);
+  if (secs.length) await whatsNewDialog(secs, seen && secs.length > 1 ? 'Что нового с версии ' + seen : null);
+}
+/* ---------- OS integration (desktop shell): tray, opsdeck:// links, taskbar badge and progress, jump list, notifications with buttons, keep-awake ---------- */
+const hasShell = () => !!(desktop && desktop.shell);
+let shellInfo = null; // desktop.shell.status(): prefs, hotkey, protocol, secrets, autostart, crashes
+// Pending Claude requests shown as dialogs: the tray, the taskbar dot and a notification with «Открыть / Отклонить» point to them.
+const asks = new Map(); let askSeq = 0;
+function trackAsk(title, deny, focus) {
+  const id = 'q' + (++askSeq); asks.set(id, { id, title, deny, focus });
+  if (hasShell()) desktop.shell.notify({ title: 'Ops Deck', body: title, request: id }).catch(() => {});
+  else { try { desktop.notification.show({ title: 'Ops Deck', body: title }); } catch (e) { /* optional */ } }
+  updateAttention();
+  return () => { if (asks.delete(id)) updateAttention(); };
+}
+const busyJobs = new Map(); let busySeq = 0;
+function trackBusy(why, promise) { const k = ++busySeq; busyJobs.set(k, why); updateAttention(); Promise.resolve(promise).finally(() => { busyJobs.delete(k); updateAttention(); }); }
+let lastAttn = ''; let lastBusy = null;
+function updateAttention() {
+  if (!hasShell()) return;
+  const claudeTabs = tabs.filter((t) => t.kind === 'claude' && t.alive);
+  let waiting = 0, working = 0; for (const t of claudeTabs) { const st = WT.sessionState(t).id; if (st === 'ask') waiting++; else if (st === 'busy') working++; }
+  const parts = []; if (asks.size) parts.push('Claude просит подтверждение: ' + asks.size); if (waiting) parts.push('Claude ждёт ответа: ' + waiting);
+  const a = { count: asks.size + waiting, text: parts.join(', ') }; const k = JSON.stringify(a);
+  if (k !== lastAttn) { lastAttn = k; desktop.shell.setAttention(a).catch(() => {}); }
+  const why = [working ? 'Claude работает (' + working + ')' : '', ...new Set(busyJobs.values())].filter(Boolean).join(', ');
+  if (why !== lastBusy) { lastBusy = why; desktop.shell.setBusy(why).catch(() => {}); }
+}
+function setTaskProgress(value, mode) { if (hasShell()) desktop.shell.setProgress({ value, mode }).catch(() => {}); }
+// Recent hosts for the jump list, the tray and the dock menu: the last opened first, then favourites.
+function rememberHost(alias) { state.ui.recentHosts = [alias, ...(state.ui.recentHosts || []).filter((a) => a !== alias)].slice(0, 10); save(); pushRecent(); }
+function pushRecent() {
+  if (!hasShell()) return;
+  const list = [...(state.ui.recentHosts || []), ...Object.keys(state.hosts).filter((a) => state.hosts[a].fav)].filter((a, i, all) => state.hosts[a] && all.indexOf(a) === i).slice(0, 8);
+  desktop.shell.setRecent({ hosts: list.map((a) => ({ alias: a, title: state.hosts[a].hostName || a })) }).catch(() => {});
+}
+function copyLink(action) {
+  if (!hasShell()) return note('Ссылки opsdeck:// работают только в приложении Ops Deck.');
+  desktop.shell.copyLink(action).then((l) => note('Ссылка скопирована: ' + l, 8000)).catch((e) => note('Ссылка: ' + e.message, 9000));
+}
+// Links from outside (Jira, wiki, chat), jump list, tray and notification buttons. Links only open things; anything that runs asks first.
+async function onShellAction(a) {
+  if (!a) return;
+  dbgLog('link', JSON.stringify(a));
+  try {
+    if (a.type === 'ssh') {
+      const alias = state.hosts[a.alias] ? a.alias : resolveHostLoose(a.alias);
+      if (!alias) return note('Ссылка на хост «' + a.alias + '»: его нет в «Хостах». По ссылкам открываются только известные хосты.', 12000);
+      setMode('hosts', true); return openSsh(alias);
+    }
+    if (a.type === 'terminal') return openShell();
+    if (a.type === 'new-claude') return openClaude('claude');
+    if (a.type === 'claude') {
+      if (!(await desktop.fs.exists(a.dir).catch(() => false))) return note('Ссылка на папку «' + a.dir + '»: такой папки на этом компьютере нет.', 12000);
+      const ok = await confirmBox('Запустить Claude по ссылке?', ['Папка: ' + a.dir, 'Claude получит доступ к файлам этой папки.'], 'Запустить');
+      if (!ok) return;
+      const p = Object.values(state.projects || {}).find((x) => x.dir === a.dir) || { name: baseOf(a.dir) || a.dir, dir: a.dir, extraDirs: [], provider: 'claude' };
+      setMode('claude', true); return launchProject(p, null);
+    }
+    if (a.type === 'session') {
+      let s = sessionsAll.find((x) => x.id === a.id);
+      if (!s) { await scanSessions().catch(() => {}); s = sessionsAll.find((x) => x.id === a.id); }
+      if (!s) return note('Сессии ' + a.id + ' на этом компьютере нет.', 10000);
+      return resumeSession(s);
+    }
+    if (a.type === 'request') {
+      const q = asks.get(a.id);
+      if (!q) return note('Этот запрос Claude уже закрыт.', 6000);
+      if (a.act === 'deny') { q.deny(); note('Отклонено: ' + q.title, 8000); return; }
+      if (q.focus) q.focus(); return;
+    }
+    if (a.type === 'attention') {
+      const q = [...asks.values()][0]; if (q) { if (q.focus) q.focus(); return; }
+      const t = tabs.find((x) => x.kind === 'claude' && x.alive && WT.sessionState(x).id === 'ask'); if (t) activate(t);
+    }
+  } catch (e) { note('Ссылка: ' + e.message, 9000); }
+}
+async function initShell() {
+  if (!hasShell()) return;
+  desktop.shell.onAction((a) => { onShellAction(a); });
+  desktop.shell.onPrefs((p) => { if (shellInfo) shellInfo.prefs = p; });
+  desktop.shell.onPower((k) => {
+    if (k === 'resume' && tabs.some((t) => t.kind === 'ssh' && t.alive)) note('Компьютер вышел из сна: SSH-сессии могли оборваться. Оборванную вкладку можно открыть заново.', 12000);
+  });
+  shellInfo = await desktop.shell.ready().catch(() => null);
+  pushRecent(); updateAttention();
+}
+async function setShellPrefs(p) { shellInfo = await desktop.shell.setPrefs(p); return shellInfo; }
+const prettyKey = (k) => String(k || '').replace(/CommandOrControl|CmdOrCtrl/g, isWin || !/mac/i.test(navigator.platform) ? 'Ctrl' : 'Cmd').replace(/\+/g, ' + ');
+// Settings → «Система»: tray, closing to the tray, autostart, the global hotkey, keep-awake, links, secrets, crash reports.
+async function systemSettings(pane) {
+  shellInfo = await desktop.shell.status().catch(() => shellInfo);
+  if (!shellInfo) { pane.appendChild(el('div', 'sub', 'Недоступно в этой версии.')); return; }
+  const P = () => shellInfo.prefs;
+  const box = el('div'); box.style.cssText = 'display:flex;flex-direction:column;gap:12px'; pane.appendChild(box);
+  toggleRow(box, 'Значок в трее', 'Меню значка: новый Claude, терминал, последние хосты, запросы Claude. Красная точка, когда Claude ждёт ответа.', () => P().tray, (v) => setShellPrefs({ tray: v }).then(() => { pane.__reopen && pane.__reopen(); }));
+  toggleRow(box, 'Закрывать в трей', 'Крестик прячет окно, терминалы и Claude продолжают работать. Выйти совсем: «Выйти из Ops Deck» в меню значка.', () => P().closeToTray, (v) => setShellPrefs({ closeToTray: v, tray: v ? true : P().tray }));
+  toggleRow(box, 'Запускать при входе в систему', 'Ops Deck стартует свёрнутым в трей.', () => P().autostart, (v) => setShellPrefs({ autostart: v, tray: v ? true : P().tray }));
+  toggleRow(box, 'Не давать компьютеру уснуть, пока работает Claude или Ansible', 'Экран может погаснуть, но система не уйдёт в сон посреди задачи.' + (shellInfo.keepAwakeNow ? ' Сейчас сон отложен.' : ''), () => P().keepAwake, (v) => setShellPrefs({ keepAwake: v }));
+  // global hotkey: press the combination in the field
+  const hk = el('div', 'set-item'); const ht = el('div', 't'); ht.appendChild(el('div', '', 'Вызвать окно из любой программы'));
+  const hh = el('div', 'h', shellInfo.hotkey && shellInfo.hotkey.ok === false ? 'Сочетание ' + prettyKey(shellInfo.hotkey.wanted) + ' занято другой программой, выберите другое.' : 'Нажмите сочетание в поле. Пусто: выключено. Повторное нажатие прячет окно.'); ht.appendChild(hh);
+  let key = P().hotkey || '';
+  const inp = el('input'); inp.value = prettyKey(key); inp.readOnly = true; inp.placeholder = 'выключено'; inp.style.width = '200px'; inp.className = 'mono';
+  inp.onkeydown = (e) => {
+    e.preventDefault(); e.stopPropagation();
+    if (e.key === 'Backspace' || e.key === 'Delete') { key = ''; inp.value = ''; return; }
+    if (['Control', 'Shift', 'Alt', 'Meta'].includes(e.key)) return;
+    const k = /^Key[A-Z]$/.test(e.code) ? e.code.slice(3) : /^Digit\d$/.test(e.code) ? e.code.slice(5) : /^F\d{1,2}$/.test(e.key) ? e.key : e.code === 'Space' ? 'Space' : null; if (!k) return;
+    const mods = []; if (e.ctrlKey) mods.push('CommandOrControl'); if (e.altKey) mods.push('Alt'); if (e.shiftKey) mods.push('Shift'); if (e.metaKey && !e.ctrlKey) mods.push('Super');
+    if (!mods.length && !/^F\d/.test(k)) return;
+    key = [...mods, k].join('+'); inp.value = prettyKey(key);
+  };
+  const hs = el('button', 'btn', 'Сохранить'); hs.onclick = async () => { await setShellPrefs({ hotkey: key }); const h = shellInfo.hotkey; note(!key ? 'Сочетание выключено.' : h.ok ? 'Сочетание ' + prettyKey(h.key) + ' работает.' : 'Сочетание ' + prettyKey(key) + ' занято другой программой.', 8000); pane.__reopen && pane.__reopen(); };
+  const hr = el('div'); hr.style.cssText = 'display:flex;gap:8px;align-items:center'; hr.append(inp, hs);
+  hk.append(ht, hr); box.appendChild(hk);
+  // links, secrets, crash reports: state and one action each
+  const info = (title, text, btn, f) => { const r = el('div', 'set-item'); const t = el('div', 't'); t.appendChild(el('div', '', title)); t.appendChild(el('div', 'h', text)); r.appendChild(t); if (btn) { const b = el('button', 'btn', btn); b.onclick = f; r.appendChild(b); } box.appendChild(r); };
+  info('Ссылки opsdeck://', (shellInfo.protocol ? 'Работают. ' : 'Не зарегистрированы в системе (появятся после установки этой версии установщиком). ') + 'Пример: opsdeck://ssh/web-01 открывает SSH к хосту из «Хостов», opsdeck://claude?dir=… предлагает запустить Claude в папке. Ссылку на хост или сессию копирует их контекстное меню. Ссылки ничего не выполняют без вашего подтверждения.', 'Скопировать пример', () => copyLink({ type: 'terminal' }));
+  const sec = shellInfo.secrets || {};
+  info('Хранение токенов и паролей', isWin ? 'Шифруются DPAPI Windows: расшифровать может только ваша учётная запись на этом компьютере.' : sec.ok ? 'Шифруются хранилищем системы (' + (sec.backend === 'keychain' ? 'Связка ключей macOS' : sec.backend) + '). Старые незашифрованные файлы переводятся при первом чтении.' : 'Хранилище системы недоступно (нет gnome-keyring или KWallet): токены лежат в файлах с правами 600.');
+  info('Отчёты о падениях', 'Если окно Ops Deck падает, отчёт сохраняется только на этом компьютере: ' + shellInfo.crashes + '. Никуда не отправляется; приложите его к сообщению об ошибке.', 'Открыть папку', () => desktop.shell.openCrashes().catch((e) => note(e.message)));
 }
 async function wizard() {
   const STEPS = ['Внешний вид', 'Консоль', 'Разделы', 'Подключения', 'Claude'];
@@ -4605,7 +5104,13 @@ async function main() {
   await seedProjects();
   render(); renderTabs(); setMode(['hosts', 'claude'].includes(state.ui.mode) ? state.ui.mode : (state.ui.baseMode || 'hosts'), true);
   if (!state.ui.wizardDone) setTimeout(wizard, 400);
-  else if (cfg().updateCheck && UPD.shouldCheck(state.ui.lastUpdateCheck, Date.now())) setTimeout(() => checkUpdates(false), 3000);
+  if (desktop.app && desktop.app.onCloseRequest) desktop.app.onCloseRequest(onCloseRequest);
+  setInterval(() => refreshTabTitles().catch(() => {}), 15000); setTimeout(() => refreshTabTitles().catch(() => {}), 4000);
+  if (state.ui.wizardDone) setTimeout(async () => { await showWhatsNew().catch((e) => note('Что нового: ' + e.message, 9000)); if (state.ui.lastSession) await offerRestore().catch((e) => note('Восстановление: ' + e.message, 9000)); }, 600);
+  else { state.ui.lastSeenVersion = APP_VERSION; save(); }
+  if (desktop.update && desktop.update.onEvent) desktop.update.onEvent(onUpdateEvent);
+  initShell().catch((e) => note('Интеграция с системой: ' + e.message, 9000));
+  if (cfg().updateCheck && UPD.shouldCheck(state.ui.lastUpdateCheck, Date.now())) setTimeout(() => checkUpdates(false), 3000);
   $('q').oninput = (e) => { filter.q = e.target.value; render(); };
   if (state.ui.brokerOn) { publishGrants(); setInterval(pollBroker, 800); }
   window.addEventListener('ops-broker-on', () => setInterval(pollBroker, 800), { once: true });

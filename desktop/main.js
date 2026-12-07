@@ -18,6 +18,9 @@ let pty = null; let ptyError = '';
 try { pty = require('node-pty'); } catch (e) { ptyError = String((e && e.message) || e); }
 
 let win = null;
+// Tray, hotkey, badge, jump list, opsdeck:// links, notifications with buttons, keep-awake, autostart, safeStorage, crash dumps.
+const SH = require('./shell');
+SH.early();
 const ptys = new Map(); let ptySeq = 0;
 
 /* ---------- debug build: everything the app does goes to ~/.ops-deck/debug/*.log (secrets masked) ---------- */
@@ -94,6 +97,58 @@ ipcMain.handle('dialog:pickDir', (e, o) => wrap(async () => {
 }));
 ipcMain.handle('debug:open', () => wrap(async () => { if (dbg) await require('electron').shell.openPath(dbg.dir); }));
 
+/* ---------- closing: the page confirms or cancels ---------- */
+let closeOk = false, closeTimer = null, quitting = false;
+app.on('before-quit', () => { quitting = true; });
+ipcMain.on('app:close-ack', () => clearTimeout(closeTimer));
+ipcMain.on('app:close-cancel', () => { clearTimeout(closeTimer); quitting = false; });
+ipcMain.handle('app:close-confirmed', () => wrap(async () => {
+  closeOk = true; clearTimeout(closeTimer);
+  setImmediate(() => { if (quitting || process.platform !== 'darwin') app.quit(); else if (win) win.close(); });
+}));
+
+/* ---------- in-app update (electron-updater) ----------
+   Windows installer and AppImage download only the changed blocks (blockmap) and install over the current version, settings stay.
+   deb downloads the new package and installs it with pkexec. Portable, unsigned macOS and the debug build cannot replace themselves. */
+let updater = null;
+function updateSupport() {
+  if (!app.isPackaged) return { ok: false, why: 'Запуск из исходников: обновлять нечего.' };
+  if (process.env.PORTABLE_EXECUTABLE_DIR) return { ok: false, why: 'Переносная версия (Portable) не обновляет себя: скачайте новый файл со страницы релиза.' };
+  if (process.platform === 'darwin') return { ok: false, why: 'На macOS приложение без подписи Apple не может обновить себя: скачайте новый .dmg со страницы релиза.' };
+  if (require('fs').existsSync(path.join(__dirname, 'debug.flag'))) return { ok: false, why: 'Отладочная сборка обновляется установщиком Ops Deck Debug.' };
+  if (process.platform === 'linux' && !process.env.APPIMAGE) {
+    let kind = ''; try { kind = require('fs').readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim(); } catch (e) { /* not a package */ }
+    if (kind !== 'deb') return { ok: false, why: 'Эта установка не из AppImage и не из .deb: обновите её тем же способом, каким ставили.' };
+  }
+  if (!process.env.OPSDECK_UPDATE_URL && !require('fs').existsSync(path.join(process.resourcesPath, 'app-update.yml'))) return { ok: false, why: 'В этой сборке нет данных для обновления: поставьте новую версию со страницы релиза один раз, дальше кнопка будет работать.' };
+  return { ok: true };
+}
+function getUpdater() {
+  if (updater) return updater;
+  const { autoUpdater } = require('electron-updater');
+  // Testing and mirrors: OPSDECK_UPDATE_URL points to a folder with latest*.yml and the installers (generic provider).
+  if (process.env.OPSDECK_UPDATE_URL) autoUpdater.setFeedURL({ provider: 'generic', url: process.env.OPSDECK_UPDATE_URL });
+  autoUpdater.autoDownload = false; autoUpdater.autoInstallOnAppQuit = false; autoUpdater.allowPrerelease = false;
+  autoUpdater.logger = { info: (m) => dlog('update', String(m)), warn: (m) => dlog('update', String(m)), error: (m) => dlog('update', String(m)), debug: () => {} };
+  const send = (ev) => { try { if (win) win.webContents.send('update:event', ev); } catch (e) { /* window gone */ } };
+  autoUpdater.on('download-progress', (p) => send({ type: 'progress', percent: Math.round(p.percent || 0), transferred: p.transferred, total: p.total }));
+  autoUpdater.on('update-downloaded', (i) => send({ type: 'downloaded', version: i && i.version }));
+  autoUpdater.on('error', (e) => send({ type: 'error', message: String((e && e.message) || e).split(/\r?\n/)[0] }));
+  updater = autoUpdater; return updater;
+}
+ipcMain.handle('update:support', () => wrap(async () => updateSupport()));
+ipcMain.handle('update:check', () => wrap(async () => {
+  const s = updateSupport(); if (!s.ok) throw new Error(s.why);
+  const r = await getUpdater().checkForUpdates();
+  const v = r && r.updateInfo && r.updateInfo.version;
+  return { version: v || '', available: !!(r && (r.isUpdateAvailable !== undefined ? r.isUpdateAvailable : v && v !== app.getVersion())) };
+}));
+ipcMain.handle('update:download', () => wrap(async () => { await getUpdater().downloadUpdate(); return true; }));
+ipcMain.handle('update:install', () => wrap(async () => {
+  closeOk = true; clearTimeout(closeTimer);
+  setImmediate(() => getUpdater().quitAndInstall(true, true)); // silent install over the current version, then start it again
+}));
+
 /* ---------- context menus: {click: key} comes back as an event ---------- */
 ipcMain.handle('menu:popup', (e, items) => wrap(async () => {
   const build = (arr) => (arr || []).map((it) => {
@@ -160,7 +215,7 @@ function createWindow() {
     win.webContents.on('did-fail-load', (_ev, code, desc) => dlog('crash', 'страница не загрузилась: ' + code + ' ' + desc));
     win.on('closed', () => { dlog('stop', 'окно закрыто'); });
   }
-  win.once('ready-to-show', () => win.show());
+  win.once('ready-to-show', () => { if (!SH.startHidden()) win.show(); }); // --hidden (autostart): only the tray icon
   // No menu bar on Windows and Linux: the same actions stay on the keyboard.
   if (process.platform !== 'darwin') {
     win.setMenuBarVisibility(false);
@@ -178,6 +233,19 @@ function createWindow() {
   let lastDisplay = ''; let dispTimer = null;
   const checkDisplay = () => { clearTimeout(dispTimer); dispTimer = setTimeout(() => { if (!win) return; const d = displayInfo(); const k = d.id + ':' + d.width + ':' + d.factor; if (k !== lastDisplay) { lastDisplay = k; if (!win.webContents.isDestroyed()) win.webContents.send('display:changed', d); } }, 250); };
   win.on('moved', checkDisplay); win.on('resized', checkDisplay); screen.on('display-metrics-changed', checkDisplay);
+  // Closing asks the page first: it warns about live sessions and remembers what was open (offered back on the next start).
+  // A page that does not answer in 2.5 s (hung, crashed) does not keep the window open.
+  closeOk = !!(process.env.OPSDECK_SMOKE || process.env.OPSDECK_SHOT);
+  // after a page crash the processes of its tabs are closed: a reloaded page cannot reach them any more
+  const tw = SH.attachWindow(win, { onReload: () => { for (const p of ptys.values()) { try { p.kill(); } catch (e) { /* already gone */ } } ptys.clear(); } });
+  win.on('close', (e) => {
+    if (closeOk) return;
+    // «Закрывать в трей»: the window hides, terminals and Claude keep running; «Выйти» in the tray quits for real.
+    if (!quitting && tw.closeToTray()) { e.preventDefault(); tw.hideToTray(); return; }
+    e.preventDefault();
+    try { win.webContents.send('app:close-request'); } catch (x) { closeOk = true; return; }
+    clearTimeout(closeTimer); closeTimer = setTimeout(() => { closeOk = true; if (win) win.close(); }, 2500);
+  });
   win.on('closed', () => { win = null; for (const p of ptys.values()) { try { p.kill(); } catch (e) { /* already gone */ } } ptys.clear(); });
 
   // Web tabs (Jira, GitLab, GitHub): a <webview> with its own persistent partition, no Node, no preload, only http(s).
@@ -226,9 +294,10 @@ function setAppMenu() {
 if (process.env.OPSDECK_SMOKE || process.env.OPSDECK_SHOT) app.disableHardwareAcceleration(); // must run before app.ready
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
-  app.on('second-instance', () => { if (win) { if (win.isMinimized()) win.restore(); win.focus(); } });
+  // A second start brings this window up; its arguments may carry an opsdeck:// link or a jump-list action.
+  app.on('second-instance', (_e, argv) => { if (win) { if (win.isMinimized()) win.restore(); if (!win.isVisible()) win.show(); win.focus(); } SH.fromArgv(argv); });
   app.setAppUserModelId('io.github.torivald.opsdeck');
-  app.whenReady().then(() => { setAppMenu(); createWindow(); app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); }); });
+  app.whenReady().then(() => { setAppMenu(); createWindow(); SH.init({ getWin: () => win, dlog, wrap }); app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); else SH.showWindow(); }); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 }
 

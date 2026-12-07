@@ -95,4 +95,24 @@ function projectKey(cwd) {
   return String(cwd || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase() || '~';
 }
 
-module.exports = { parseSessionHead, groupByProject, searchSessions, addProject, claudeArgs, lastAiTitle, parseSession, projectKey };
+// Claude Code keeps a folder's sessions in ~/.claude/projects/<slug>, slug = the path with every non-alphanumeric character as '-'.
+function claudeSlug(dir) { return String(dir || '').replace(/[\\/]+$/, '').replace(/[^a-zA-Z0-9]/g, '-'); }
+// Moving a session to another project: every record's cwd (the old folder or a subfolder of it) points to the new folder,
+// so Ops Deck groups it there and claude --resume runs in the new folder. Lines that are not JSON stay as they are.
+function moveTranscript(text, from, to) {
+  const key = projectKey(from); const target = String(to).replace(/[\\/]+$/, ''); const sep = /\\/.test(target) ? '\\' : '/';
+  let changed = 0;
+  const out = String(text).split('\n').map((line) => {
+    if (!line.trim()) return line;
+    let o; try { o = JSON.parse(line); } catch (e) { return line; }
+    if (!o || typeof o.cwd !== 'string') return line;
+    const k = projectKey(o.cwd);
+    if (k !== key && !k.startsWith(key + '/')) return line;
+    const rest = k.length > key.length ? o.cwd.replace(/\\/g, '/').replace(/\/+$/, '').slice(key.length).split('/').filter(Boolean) : [];
+    o.cwd = [target, ...rest].join(sep);
+    changed++; return JSON.stringify(o);
+  });
+  return { text: out.join('\n'), changed };
+}
+
+module.exports = { parseSessionHead, groupByProject, searchSessions, addProject, claudeArgs, lastAiTitle, parseSession, projectKey, claudeSlug, moveTranscript };

@@ -56,6 +56,11 @@ function envFor(p) {
 const psq = (s) => "'" + String(s).replace(/'/g, "''") + "'";
 const shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 
+// sh: the token from <id>.once (written by the app from the encrypted store, deleted at once), else from the plain <id>.token.
+function readTokenSh(v, secretPath) {
+  const once = String(secretPath).replace(/.token$/, '') + '.once';
+  return `if [ -f ${shq(once)} ]; then ${v}="$(cat ${shq(once)})"; rm -f ${shq(once)}; else ${v}="$(cat ${shq(secretPath)} 2>/dev/null)"; fi`;
+}
 // Script that sets the environment, reads the token and runs claude with the given arguments.
 function renderLauncher(p, { platform, secretPath, claudeCmd = 'claude' }) {
   const env = envFor(p);
@@ -72,7 +77,7 @@ function renderLauncher(p, { platform, secretPath, claudeCmd = 'claude' }) {
     L.push('exit $LASTEXITCODE');
     return L.join('\r\n') + '\r\n';
   }
-  const L = ['#!/bin/sh', `${p.authVar}="$(cat ${shq(secretPath)})"; export ${p.authVar}`, `unset ${other}`];
+  const L = ['#!/bin/sh', readTokenSh(p.authVar, secretPath) + `; export ${p.authVar}`, `unset ${other}`];
   for (const [k, v] of Object.entries(env)) L.push(`${k}=${shq(v)}; export ${k}`);
   L.push(`exec ${shq(claudeCmd)} "$@"`);
   return L.join('\n') + '\n';
@@ -116,7 +121,7 @@ function renderTest(p, { platform, secretPath }) {
   }
   return [
     '#!/bin/sh',
-    `TOK="$(cat ${shq(secretPath)})"`,
+    readTokenSh('TOK', secretPath),
     `curl -sS -m 30 -w '\\nHTTP %{http_code}\\n' -K - ${shq(url)} <<EOF`,
     `header = "${hdr}: ${pre}$TOK"`,
     'header = "anthropic-version: 2023-06-01"',

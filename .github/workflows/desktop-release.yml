@@ -60,6 +60,8 @@ jobs:
             desktop/release/*.exe
             desktop/release/*.dmg
             desktop/release/*.zip
+            desktop/release/latest*.yml
+            desktop/release/*.blockmap
           if-no-files-found: error
       - name: Attach installers to the release
         if: startsWith(github.ref, 'refs/tags/')
@@ -71,3 +73,5 @@ jobs:
             desktop/release/*.exe
             desktop/release/*.dmg
             desktop/release/*.zip
+            desktop/release/latest*.yml
+            desktop/release/*.blockmap

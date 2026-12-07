@@ -1,7 +1,7 @@
 {
   "name": "ops-deck-desktop",
   "productName": "Ops Deck",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "description": "Ops Deck: терминалы, SSH-хосты и сессии Claude в одном окне",
   "main": "main.js",
   "author": "Torivald",
@@ -21,6 +21,7 @@
     "dist": "electron-builder"
   },
   "dependencies": {
+    "electron-updater": "^6.8.11",
     "node-pty": "^1.1.0"
   },
   "devDependencies": {
@@ -52,12 +53,20 @@
       "preload.js",
       "api.js",
       "debuglog.js",
+      "shell.js",
       "debug.flag",
       "app/**",
       "build/icon.png"
     ],
     "npmRebuild": false,
-    "publish": null,
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "Torivald",
+        "repo": "ops-deck",
+        "releaseType": "release"
+      }
+    ],
     "win": {
       "icon": "build/icon.png",
       "target": [
@@ -120,7 +129,15 @@
         }
       ],
       "artifactName": "OpsDeck-${version}-mac-${arch}.${ext}"
-    }
+    },
+    "protocols": [
+      {
+        "name": "Ops Deck",
+        "schemes": [
+          "opsdeck"
+        ]
+      }
+    ]
   },
   "allowScripts": {
     "electron@35.7.5": true,

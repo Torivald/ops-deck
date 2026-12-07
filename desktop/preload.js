@@ -49,7 +49,7 @@ function menuPopup(items) {
 
 /* ---------- the desktop object ---------- */
 const fsProxy = {};
-for (const op of ['readFile', 'writeFile', 'appendFile', 'readdir', 'stat', 'lstat', 'exists', 'mkdir', 'rm'])
+for (const op of ['readFile', 'writeFile', 'appendFile', 'readdir', 'stat', 'lstat', 'exists', 'mkdir', 'rm', 'rename'])
   fsProxy[op] = (p, ...rest) => call('fsCall', op, [p, ...rest]);
 
 const desktop = {
@@ -78,8 +78,40 @@ const desktop = {
     onDisplay: (cb) => { ipcRenderer.on('display:changed', (_e, d) => { try { cb(d); } catch (x) { console.error(x); } }); },
     onZoomKey: (cb) => { ipcRenderer.on('ui:zoom', (_e, k) => { try { cb(k); } catch (x) { console.error(x); } }); },
   },
-  app: { dock: { setIcon: (dataUrl) => call('app:setIcon', dataUrl) } },
+  app: {
+    dock: { setIcon: (dataUrl) => call('app:setIcon', dataUrl) },
+    // The window asks before closing: cb() decides, then confirmClose() or cancelClose().
+    onCloseRequest: (cb) => { ipcRenderer.on('app:close-request', () => { ipcRenderer.send('app:close-ack'); Promise.resolve().then(cb).catch((x) => { console.error(x); call('app:close-confirmed'); }); }); },
+    confirmClose: () => call('app:close-confirmed'),
+    cancelClose: () => ipcRenderer.send('app:close-cancel'),
+  },
+  update: {
+    support: () => call('update:support'),
+    check: () => call('update:check'),
+    download: () => call('update:download'),
+    install: () => call('update:install'),
+    onEvent: (cb) => { ipcRenderer.on('update:event', (_e, ev) => { try { cb(ev); } catch (x) { console.error(x); } }); },
+  },
   notification: { show: (n) => call('notify', n) },
+  // OS integration (desktop/shell.js): tray, hotkey, badge, progress, jump list, links, notifications with buttons, keep-awake, secrets.
+  shell: {
+    ready: () => call('shell:ready'),
+    status: () => call('shell:status'),
+    setPrefs: (p) => call('shell:setPrefs', p),
+    setAttention: (a) => call('shell:attention', a),
+    setProgress: (p) => call('shell:progress', p),
+    setRecent: (r) => call('shell:recent', r),
+    notify: (n) => call('shell:notify', n),
+    setBusy: (why) => call('shell:busy', why || ''),
+    openCrashes: () => call('shell:openCrashes'),
+    trash: (p) => call('shell:trash', p),
+    encrypt: (s) => call('shell:encrypt', s),
+    decrypt: (b) => call('shell:decrypt', b),
+    copyLink: (a) => call('shell:copyLink', a),
+    onAction: (cb) => { ipcRenderer.on('shell:action', (_e, a) => { try { cb(a); } catch (x) { console.error(x); } }); },
+    onPrefs: (cb) => { ipcRenderer.on('shell:prefs', (_e, p) => { try { cb(p); } catch (x) { console.error(x); } }); },
+    onPower: (cb) => { ipcRenderer.on('shell:power', (_e, k) => { try { cb(k); } catch (x) { console.error(x); } }); },
+  },
   // The shell has direct access (it is the app itself); report everything as granted.
   permissions: {
     state: async () => ({ permissions: { 'full-access': 'granted', notifications: 'granted' } }),
