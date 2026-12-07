@@ -11,6 +11,8 @@ if (process.env.OPSDECK_TEST_HOME) {
   process.env.USERPROFILE = th; process.env.HOME = th;
 }
 const { fsApi, osApi, childProcess, expand } = require('./api');
+// wsl.exe writes UTF-16 to pipes by default, which arrives as garbage in a UTF-8 reader (Components, wizard, ansible via WSL).
+if (process.platform === 'win32' && !process.env.WSL_UTF8) process.env.WSL_UTF8 = '1';
 
 let pty = null; let ptyError = '';
 try { pty = require('node-pty'); } catch (e) { ptyError = String((e && e.message) || e); }
@@ -85,6 +87,11 @@ ipcMain.handle('pty:kill', (_e, id) => wrap(() => { dlog('term ' + id, 'закр
 /* ---------- debug: the page reports its own actions; the user opens the log folder from the menu ---------- */
 ipcMain.on('debug:state', (e) => { e.returnValue = dbg ? { on: true, file: dbg.file, dir: dbg.dir } : { on: false }; });
 ipcMain.on('debug:log', (_e, kind, msg, extra) => dlog(String(kind || 'ui').slice(0, 10), String(msg || '').slice(0, 4000), extra ? DL.clip(String(extra), 8000) : undefined));
+// Native folder picker: <input webkitdirectory> shows the system dialog titled «Upload» (GTK) and reads every file of the folder.
+ipcMain.handle('dialog:pickDir', (e, o) => wrap(async () => {
+  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender) || win, { title: String((o && o.title) || 'Выберите папку'), buttonLabel: 'Выбрать', defaultPath: (o && o.defaultPath) || undefined, properties: ['openDirectory', 'createDirectory'] });
+  return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+}));
 ipcMain.handle('debug:open', () => wrap(async () => { if (dbg) await require('electron').shell.openPath(dbg.dir); }));
 
 /* ---------- context menus: {click: key} comes back as an event ---------- */

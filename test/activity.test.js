@@ -108,3 +108,10 @@ test('secret paths on hosts are never read or hashed', () => {
   for (const s of ['/etc/shadow', '/etc/gshadow-', '/root/.ssh/id_rsa', '/home/u/.ssh/id_ed25519', '/etc/ssl/private/a.pem', '/srv/app/.env', '/srv/app/.env.prod', '/etc/app/vault.yml', '/etc/x/api_token', '/root/.pgpass', '/etc/app/credentials.json', '/etc/nginx/.htpasswd']) { assert.ok(H.isSecretPath(s), s); assert.strictEqual(H.fileHashCmd([s]), '', s); assert.strictEqual(H.fileCatCmd(s), '', s); }
   for (const s of ['/etc/hosts', '/etc/nginx/nginx.conf', '/root/.ssh/authorized_keys', '/etc/ssh/sshd_config', '/etc/passwd']) assert.ok(!H.isSecretPath(s), s);
 });
+
+test('preflight: no inventory read means the host list is unknown, not «all of inventory»', () => {
+  const r = A.preflight({ mode: 'run' }, [], {}, null, 'x', 1e6, { inventoryRead: false });
+  assert.ok(r.lines.some((l) => /Хостов: неизвестно/.test(l)), r.lines.join('\n'));
+  assert.ok(!r.lines.some((l) => /все из inventory/.test(l)));
+  assert.ok(A.preflight({ mode: 'run' }, [], {}, null, 'x', 1e6).lines.some((l) => /Хостов: все из inventory/.test(l)));
+});

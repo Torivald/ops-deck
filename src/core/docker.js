@@ -216,7 +216,30 @@ function claudePolicy(kind, granted) {
   return { allow: false, ask: true, rememberable: true, reason: 'mutating' };
 }
 
+// Images, volumes, networks and events as a table: chosen columns with Russian headers instead of every raw field joined.
+const LIST_COLS = {
+  images: [['Репозиторий', 'Repository'], ['Тег', 'Tag'], ['ID', 'ID'], ['Размер', 'Size'], ['Создан', 'CreatedSince'], ['Контейнеров', 'Containers']],
+  volumes: [['Имя', 'Name'], ['Драйвер', 'Driver'], ['Область', 'Scope'], ['Размер', 'Size'], ['Путь', 'Mountpoint']],
+  networks: [['Имя', 'Name'], ['Драйвер', 'Driver'], ['Область', 'Scope'], ['ID', 'ID'], ['Внутренняя', 'Internal'], ['IPv6', 'IPv6']],
+};
+const pad2 = (n) => String(n).padStart(2, '0');
+function listTable(what, rows) {
+  rows = rows || [];
+  if (what === 'events') {
+    const head = ['Время', 'Тип', 'Действие', 'Объект'];
+    return { head, rows: rows.map((e) => {
+      const t = e.time ? new Date(e.time * 1000) : null; const a = e.Actor || {}; const at = a.Attributes || {};
+      return [t ? pad2(t.getHours()) + ':' + pad2(t.getMinutes()) + ':' + pad2(t.getSeconds()) : '', e.Type || '', String(e.Action || e.status || '').slice(0, 80), at.name || at.image || String(a.ID || e.id || '').slice(0, 12)];
+    }) };
+  }
+  const cols = LIST_COLS[what]; if (!cols) return { head: [], rows: [] };
+  // a column every row leaves empty or N/A (Size of volumes on most engines) is dropped
+  const val = (r, k) => { const v = r[k]; return v === undefined || v === null || v === 'N/A' || v === '<none>' && k !== 'Tag' && k !== 'Repository' ? '' : k === 'Internal' || k === 'IPv6' ? (v === 'true' || v === true ? 'да' : 'нет') : String(v); };
+  const used = cols.filter(([, k]) => rows.some((r) => val(r, k) !== ''));
+  return { head: used.map(([h]) => h), rows: rows.map((r) => used.map(([, k]) => val(r, k))) };
+}
+
 module.exports = {
   READ, FREE, CONFIRM, q, validId, jsonLines, parseLabels, parsePs, groupByProject, filterContainers,
-  toBytes, parseStats, pushStats, fmtBytes, parseLogLine, filterLogs, cmd, shellLine, sshLine, policy, claudePolicy
+  toBytes, parseStats, pushStats, fmtBytes, parseLogLine, filterLogs, cmd, shellLine, sshLine, policy, claudePolicy, listTable
 };

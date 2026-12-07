@@ -63,3 +63,17 @@ test('sessions sharing one gateway address are not merged with each other or wit
   M.importRecords(T, s, [{ alias: 'gw.vm', hostName: 'gw.vm', ip: '192.168.10.69', origin: 'ansible', paths: [['fo']] }]);
   assert.strictEqual(Object.keys(s.hosts).length, 5);
 });
+
+test('ssh-config: one address with different ports is several machines, same address and port is one', () => {
+  const s = T.emptyState();
+  M.importRecords(T, s, M.markSharedByPort([
+    { alias: 'web-01', hostName: '10.0.0.1', port: 2201, user: 'root', origin: 'ssh-config' },
+    { alias: 'web-02', hostName: '10.0.0.1', port: 2202, user: 'root', origin: 'ssh-config' },
+    { alias: 'db-prod-01', hostName: '10.0.0.1', port: 2203, user: 'root', origin: 'ssh-config' },
+    { alias: 'pg', hostName: 'pg.example.com', origin: 'ssh-config' },
+    { alias: 'pg-main', hostName: 'pg.example.com', port: 22, origin: 'ssh-config' },
+  ]));
+  assert.deepStrictEqual(Object.keys(s.hosts).sort(), ['db-prod-01', 'pg', 'web-01', 'web-02']);
+  assert.deepStrictEqual(['web-01', 'web-02', 'db-prod-01'].map((a) => s.hosts[a].port), [2201, 2202, 2203]);
+  assert.deepStrictEqual(s.hosts.pg.aliasNames, ['pg-main']);
+});

@@ -69,3 +69,16 @@ test('claude policy', () => {
   assert.strictEqual(d.claudePolicy('restart', true).rememberable, true);
   assert.strictEqual(d.claudePolicy('rm', true).ask, true);
 });
+
+test('listTable: images, volumes, networks and events as columns, not raw joined fields', () => {
+  const img = d.listTable('images', [{ Containers: '1', CreatedSince: '17 minutes ago', Digest: '<none>', ID: '69e4fb58e92f', Repository: 'nginx', SharedSize: 'N/A', Size: '48MB', Tag: 'alpine', UniqueSize: 'N/A' }]);
+  assert.deepStrictEqual(img.head, ['Репозиторий', 'Тег', 'ID', 'Размер', 'Создан', 'Контейнеров']);
+  assert.deepStrictEqual(img.rows[0], ['nginx', 'alpine', '69e4fb58e92f', '48MB', '17 minutes ago', '1']);
+  const vol = d.listTable('volumes', [{ Driver: 'local', Name: 'data', Scope: 'local', Size: 'N/A', Mountpoint: '/var/lib/docker/volumes/data/_data', Labels: 'a=b' }]);
+  assert.deepStrictEqual(vol.head, ['Имя', 'Драйвер', 'Область', 'Путь'], 'Size N/A everywhere is dropped');
+  const net = d.listTable('networks', [{ Driver: 'bridge', ID: 'd9294b457b80', IPv6: 'false', Internal: 'false', Name: 'bridge', Scope: 'local', Labels: '' }]);
+  assert.deepStrictEqual(net.rows[0], ['bridge', 'bridge', 'local', 'd9294b457b80', 'нет', 'нет']);
+  const ev = d.listTable('events', [{ Type: 'container', Action: 'restart', Actor: { ID: 'eb85ce2c3ea4aaaa', Attributes: { name: 'web-1' } }, time: 1765094400 }]);
+  assert.deepStrictEqual(ev.head, ['Время', 'Тип', 'Действие', 'Объект']);
+  assert.deepStrictEqual(ev.rows[0].slice(1), ['container', 'restart', 'web-1']);
+});

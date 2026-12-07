@@ -380,7 +380,7 @@ async function importSsh() {
       const o = e.options;
       recs.push({ alias, hostName: o.hostname, user: o.user, port: o.port ? +o.port : undefined, proxyJump: o.proxyjump, keyFile: o.identityfile, origin: 'ssh-config', folder: 'Из ssh-config' });
     }
-    const r = M.importRecords(T, state, recs);
+    const r = M.importRecords(T, state, M.markSharedByPort(recs));
     save(); render();
     note(`ssh-config: хостов ${recs.length} (новых ${r.added}, объединено с уже известными ${r.merged}); масок ${masks} остаются в конфиге и применяются сами.` + (r.review ? ' К проверке: ' + r.review + ' (Хосты ▾ → «Проверить совпадения»).' : ''), 12000);
   } catch (e) { note('Импорт не удался: ' + e.message); }
@@ -788,7 +788,13 @@ async function dockerDialog(startTarget) {
     async function dockerList(what) {
       stop(); sel = null; tabsRow.textContent = ''; detail.textContent = ''; const pre = el('pre'); pre.style.cssText = 'overflow:auto;background:var(--term);border-radius:8px;padding:8px;margin:0;font-size:12px;max-height:40vh'; pre.textContent = 'Загружаю…'; detail.appendChild(pre);
       const r = await dockerRun(target, DK.cmd(what, { since: '30m' })); const rows = DK.jsonLines(r.out);
-      pre.textContent = rows.length ? rows.map((x) => Object.values(x).filter((v) => typeof v !== 'object').join('   ')).join('\n') : (r.err || 'Пусто.');
+      if (!rows.length) pre.textContent = r.err || 'Пусто.';
+      else {
+        const t = DK.listTable(what, rows); const tb = el('table'); tb.style.cssText = 'font-size:12px;border-collapse:collapse;width:100%';
+        const hr = el('tr'); for (const h of t.head) { const th = el('th', '', h); th.style.cssText = 'text-align:left;padding:3px 10px 3px 0;color:var(--muted);font-weight:500;position:sticky;top:0;background:var(--term)'; hr.appendChild(th); } tb.appendChild(hr);
+        for (const row of t.rows) { const tr = el('tr'); for (const c of row) { const td = el('td', 'mono', c); td.style.cssText = 'padding:2px 10px 2px 0;white-space:nowrap;max-width:420px;overflow:hidden;text-overflow:ellipsis'; td.title = c; tr.appendChild(td); } tb.appendChild(tr); }
+        pre.textContent = ''; pre.style.whiteSpace = 'normal'; pre.appendChild(tb);
+      }
       if (what !== 'events') { const b = el('button', 'btn', 'Очистить неиспользуемое (prune)…'); b.onclick = async () => { if (!(await dockerGuard(target, 'prune', 'docker ' + (what === 'images' ? 'image' : what === 'volumes' ? 'volume' : 'system') + ' prune -f'))) return; const rr = await dockerRun(target, DK.cmd('prune', { what })); note(firstLine(rr.out || rr.err) || 'Готово', 8000); dockerList(what); }; detail.appendChild(b); }
     }
     load();
@@ -1106,10 +1112,10 @@ async function ansibleDialog(pre) {
     async function go() {
       if (!pb) return; const prm = params();
       let argv; try { argv = AN.buildArgv(Object.assign({}, prm, { askVault: false, askBecome: false })); } catch (e) { return note(e.message, 8000); }
-      const hs = hostsForPolicy(); const pol = AN.runPolicy(prm, hs, lastCheck, Date.now()); const unk = hs.filter((h) => !h.known).length; const lines = ['Команда: ' + AN.shellLine(argv), ...(unk ? ['⚠ Хостов не из вашего списка SSH: ' + unk + ' (prod определяю по именам и группам: ' + (acfg().prodMarkers || AN.DEFAULT_PROD).join(', ') + ')'] : []), 'Хосты: ' + (prm.localOnly && !prm.limit ? 'этот компьютер (localhost)' : (hs.map((h) => h.name).slice(0, 12).join(', ') || 'все из inventory') + (hs.length > 12 ? ' …(' + hs.length + ')' : ''))];
+      const hs = hostsForPolicy(); const pol = AN.runPolicy(prm, hs, lastCheck, Date.now()); const unk = hs.filter((h) => !h.known).length; const lines = ['Команда: ' + AN.shellLine(argv), ...(unk ? ['⚠ Хостов не из вашего списка SSH: ' + unk + ' (prod определяю по именам и группам: ' + (acfg().prodMarkers || AN.DEFAULT_PROD).join(', ') + ')'] : []), 'Хосты: ' + (prm.localOnly && !prm.limit ? 'этот компьютер (localhost)' : (hs.map((h) => h.name).slice(0, 12).join(', ') || (invData ? 'все из inventory' : 'неизвестно (inventory не прочитан, список определит ansible)')) + (hs.length > 12 ? ' …(' + hs.length + ')' : ''))];
       if (prm.mode === 'run') {
         if (prm.localOnly && !hs.length) { if (!(await confirmBox('Запустить локальный плейбук?', [...lines, 'Изменения применятся на этом компьютере (или в контейнере запуска).'], 'Запустить'))) return; }
-        else { if (pol.needs.includes('nolimit') && !(await confirmBox('Запуск без --limit', [...lines, 'Это затронет ВСЕ хосты inventory.'], 'Да, на всех'))) return; if (pol.needs.includes('check-or-type-prod')) { const w = await dialog({ title: 'Prod без проверки', text: lines.join('\n') + '\nНа prod сначала нужен успешный check с теми же параметрами. Чтобы запустить без него, введите prod.', value: '', ok: 'Запустить', danger: true }); if (!w || w.trim() !== 'prod') return; journal('USER-ANSIBLE run-prod-without-check ' + AN.shellLine(argv).slice(0, 300)); } else { const pf = ACT.preflight(prm, hs, pol, lastCheck, AN.shellLine(argv), Date.now()); if (!(await confirmBox(pf.level === 'danger' ? '⚠ PROD: запуск без проверки' : pf.prod.length ? 'Запуск затронет prod (' + pf.prod.length + ')' : 'Запустить плейбук?', pf.lines, 'Запустить'))) return; } }
+        else { if (pol.needs.includes('nolimit') && !(await confirmBox('Запуск без --limit', [...lines, 'Это затронет ВСЕ хосты inventory.'], 'Да, на всех'))) return; if (pol.needs.includes('check-or-type-prod')) { const w = await dialog({ title: 'Prod без проверки', text: lines.join('\n') + '\nНа prod сначала нужен успешный check с теми же параметрами. Чтобы запустить без него, введите prod.', value: '', ok: 'Запустить', danger: true }); if (!w || w.trim() !== 'prod') return; journal('USER-ANSIBLE run-prod-without-check ' + AN.shellLine(argv).slice(0, 300)); } else { const pf = ACT.preflight(prm, hs, pol, lastCheck, AN.shellLine(argv), Date.now(), { inventoryRead: !!invData }); if (!(await confirmBox(pf.level === 'danger' ? '⚠ PROD: запуск без проверки' : pf.prod.length ? 'Запуск затронет prod (' + pf.prod.length + ')' : 'Запустить плейбук?', pf.lines, 'Запустить'))) return; } }
         journal('USER-ANSIBLE run ' + AN.shellLine(argv).slice(0, 300));
       }
       const o = right.querySelector('#an-out'); o.textContent = 'Запускаю…'; let sec; const runner = await ansibleRunner(repo.path);
@@ -1920,7 +1926,16 @@ async function broadcastDialog(preset) {
   if (!sshTabs.length) return note('Нет открытых SSH-вкладок.');
   const text = await dialog({ title: 'Отправить во все SSH-вкладки (' + sshTabs.length + ')', text: 'Текст уйдёт во все открытые SSH-вкладки: ' + sshTabs.map((t) => t.title.replace(/^ssh · /, '')).join(', ') + '.', value: preset || '', ok: 'Дальше' });
   if (!text) return;
-  const enter = await confirmBox('Нажать Enter после текста?', ['Без Enter команда только напечатается, и её можно проверить в каждой вкладке.', '', text], 'Да, выполнить');
+  // Three answers, not yes/no: «Отмена» (or Esc) stops the broadcast, it does not mean «without Enter».
+  const how = await modal((box, close) => {
+    box.appendChild(el('div', 'od-title', 'Нажать Enter после текста?'));
+    for (const l of ['Без Enter команда только напечатается, и её можно проверить в каждой вкладке.', '', text]) box.appendChild(el('div', 'mono od-code', l));
+    const row = el('div', 'od-foot');
+    const no = el('button', 'btn', 'Отмена'), type = el('button', 'btn', 'Без Enter'), run = el('button', 'btn primary', 'С Enter, выполнить');
+    no.onclick = () => close(null); type.onclick = () => close('type'); run.onclick = () => close('run'); row.append(no, type, run); box.appendChild(row);
+  }, 560);
+  if (how !== 'type' && how !== 'run') return;
+  const enter = how === 'run';
   if (!(await confirmBox('Отправить в ' + sshTabs.length + ' вкладок?', [...sshTabs.map((t) => '• ' + t.title), '', text, '', enter ? 'С нажатием Enter.' : 'Без Enter.'], 'Отправить'))) return;
   for (const t of sshTabs) sendToTab(t, text, enter);
   note('Отправлено в ' + sshTabs.length + ' вкладок.');
@@ -3179,7 +3194,8 @@ async function readExisting() {
 }
 const SKIP_COPY = /(^|[\\/])(\.git|node_modules|\.idea|\.vscode)([\\/]|$)/;
 // Folder picker: a browser folder input. If the page gets no real path from it, the picked tree is copied into ~/.ops-deck/inventories.
-function pickDirectory() {
+async function pickDirectory(title) {
+  if (desktop && desktop.pickDirectory) { const p = await desktop.pickDirectory({ title: title || 'Выберите папку' }).catch((e) => { note('Окно выбора папки не открылось: ' + e.message, 8000); return null; }); return p ? { path: p, snapshot: false } : null; }
   return new Promise((resolve) => {
     const i = document.createElement('input'); i.type = 'file'; i.webkitdirectory = true; i.multiple = true;
     i.onchange = async () => {
@@ -3223,8 +3239,8 @@ async function discoverInventories(dir) {
 }
 function inventoryDialog(initial) {
   return new Promise((resolve) => {
-    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;justify-content:center;padding-top:140px;z-index:80';
-    const box = el('div'); box.style.cssText = 'width:520px;max-width:92%;height:fit-content;background:var(--box);border:1px solid var(--line3);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;justify-content:center;padding:140px 0 24px;z-index:80';
+    const box = el('div'); box.style.cssText = 'width:520px;max-width:92%;height:fit-content;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--box);border:1px solid var(--line3);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
     box.appendChild(el('div', 'od-title', 'Обновить хосты из ansible'));
     box.appendChild(el('div', '', 'Выберите папку с репозиториями inventory, приложение само найдёт в ней все inventory, прочитает хосты и разложит по папкам (имя папки = имя inventory).')).style.color = 'var(--muted)';
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px';
@@ -3307,8 +3323,8 @@ async function writeManagedConfig(hosts) {
 }
 function sshRulesDialog() {
   return new Promise((resolve) => {
-    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;justify-content:center;padding-top:70px;z-index:80';
-    const box = el('div'); box.style.cssText = 'width:760px;max-width:94%;height:fit-content;background:var(--box);border:1px solid var(--line3);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;justify-content:center;padding:70px 0 24px;z-index:80';
+    const box = el('div'); box.style.cssText = 'width:760px;max-width:94%;height:fit-content;max-height:100%;overflow:auto;box-sizing:border-box;background:var(--box);border:1px solid var(--line3);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
     box.appendChild(el('div', 'od-title', 'SSH-правила по маскам'));
     box.appendChild(el('div', '', 'Одна маска на строку: маска | Опция=значение | … | knock=команда. В команде {host} заменится на адрес хоста. Пример: *.lab.test | User=ops | ProxyJump=pam | knock=knock {host} 7000 8000 9000. Knock добавляется только если в вашем конфиге его для этой маски ещё нет.')).style.cssText = 'color:var(--muted);line-height:1.5';
     const ta = el('textarea'); ta.value = state.ui.sshRulesText || ''; ta.rows = 10; ta.spellcheck = false; ta.setAttribute('aria-label', 'SSH-правила');
@@ -3416,11 +3432,13 @@ async function respond(id, obj) { await desktop.fs.writeFile(BROKER + '/response
 function confirmCommand(req, tags, reason) {
   return new Promise((resolve) => {
     const prod = tags.includes('prod');
-    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;justify-content:center;padding-top:120px;z-index:120';
-    const box = el('div'); box.style.cssText = 'width:640px;max-width:94%;height:fit-content;background:var(--box);border:1px solid ' + (prod ? 'var(--err)' : 'var(--line3)') + ';border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
+    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;justify-content:center;align-items:flex-start;padding:min(9vh,90px) 0 24px;z-index:120';
+    // Long commands (heredocs, scripts): the box never grows past the window, the command scrolls inside, the buttons stay visible.
+    const box = el('div'); box.style.cssText = 'width:760px;max-width:94%;max-height:100%;box-sizing:border-box;background:var(--box);border:1px solid ' + (prod ? 'var(--err)' : 'var(--line3)') + ';border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px;min-height:0';
     box.appendChild(el('div', 'od-title', 'Claude просит выполнить команду'));
     const h = el('div'); h.append(el('span', 'mono', req.host)); if (prod) h.appendChild(el('span', 'tag prod', ' prod')); box.appendChild(h);
-    const pre = el('pre', 'mono', req.command); pre.style.cssText = 'background:var(--term);border:1px solid var(--line);border-radius:8px;padding:10px;margin:0;white-space:pre-wrap;user-select:text;font-size:13px'; box.appendChild(pre);
+    const pre = el('pre', 'mono', req.command); pre.style.cssText = 'background:var(--term);border:1px solid var(--line);border-radius:8px;padding:10px;margin:0;white-space:pre-wrap;user-select:text;font-size:13px;flex:0 1 auto;min-height:3em;overflow:auto;overscroll-behavior:contain'; box.appendChild(pre);
+    const nLines = String(req.command).split('\n').length; if (nLines > 12) box.appendChild(el('div', '', 'Команда: ' + nLines + ' строк, прокрутите поле, чтобы прочитать её целиком.')).style.cssText = 'color:var(--muted);font-size:12px';
     box.appendChild(el('div', '', reason)).style.cssText = 'color:var(--muted);font-size:12px';
     const row = el('div'); row.classList.add('od-foot');
     const no = el('button', 'btn', 'Отклонить'); const yes = el('button', 'btn primary', 'Выполнить');
@@ -3557,7 +3575,7 @@ async function handleAnsibleRequest(req) {
   const hs = AN.hostsForPolicy(invData, params.limit, (n) => (n && (state.hosts[n] || Object.values(state.hosts).find((h) => h.hostName === n))) || null, acfg().prodMarkers);
   const pol = AN.runPolicy(params, hs, claudeChecks.last, Date.now());
   if (act === 'run' && pol.needs.includes('check-or-type-prod')) return deny('на prod сначала нужен успешный check с теми же параметрами (action check)');
-  const lines = ['Репозиторий: ' + repo.name, 'Команда: ' + AN.shellLine(argv), 'Хосты: ' + (hs.map((h) => h.name).slice(0, 12).join(', ') || 'все из inventory') + (pol.prod.length ? '  · PROD: ' + pol.prod.join(', ') : '')];
+  const lines = ['Репозиторий: ' + repo.name, 'Команда: ' + AN.shellLine(argv), 'Хосты: ' + (hs.map((h) => h.name).slice(0, 12).join(', ') || (invData ? 'все из inventory' : 'неизвестно (inventory не найден, список определит ansible)')) + (pol.prod.length ? '  · PROD: ' + pol.prod.join(', ') : '')];
   if (act === 'run' && pol.needs.includes('nolimit')) lines.push('БЕЗ --limit: затронет все хосты inventory.');
   const cls = act === 'check' ? 'ansible_check' : pol.prod.length || pol.needs.includes('nolimit') ? null : 'ansible_run';
   const ok = await askClaudeOp(req, cls, repo.name, pb.rel + '|' + params.limit, act === 'check' ? 'Claude просит проверку Ansible (check)' : 'Claude просит РЕАЛЬНЫЙ запуск Ansible', lines, 'этого плейбука и этих хостов');
@@ -3641,7 +3659,7 @@ function grantDialog(prefillPattern) {
       const dur = el('select'); for (const [v, l] of [['3600000', '1 час'], ['28800000', '8 часов'], ['86400000', 'сутки'], ['0', 'пока не отзову']]) { const o = el('option', '', l); o.value = v; dur.appendChild(o); }
       for (const i of [host, mode, dur]) i.style.cssText = 'background:var(--raise);border:1px solid var(--line2);border-radius:6px;color:var(--text);padding:7px 8px';
       const add = el('button', 'btn primary', 'Выдать');
-      add.onclick = async () => { const p = host.value.trim(); if (!p) return; grants().push({ pattern: p, mode: mode.value, expires: +dur.value ? Date.now() + +dur.value : 0, confirmEach: false }); save(); await publishGrants(); journal(`GRANT ${p} ${mode.value}`); render1(); };
+      add.onclick = async () => { const p = host.value.trim(); if (!p) return; state.ui.grants = grants().filter((y) => y.pattern !== p); /* a new grant for the same host replaces the old one (ro -> rw and back), never two at once */ grants().push({ pattern: p, mode: mode.value, expires: +dur.value ? Date.now() + +dur.value : 0, confirmEach: false }); save(); await publishGrants(); journal(`GRANT ${p} ${mode.value}`); render1(); };
       form.append(host, mode, dur, add); box.appendChild(form);
       const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between;margin-top:6px';
       const inst = el('button', 'btn', state.ui.brokerOn ? 'Переустановить подключение к Claude' : 'Подключить Claude к брокеру'); inst.onclick = installBroker;

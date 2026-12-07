@@ -56,12 +56,13 @@ function journalReport(entries) {
 
 // ---- 2. check screen before a real run --------------------------------------------------------
 // params: ansible params, hosts: [{name,tags,known}], pol: AN.runPolicy result, lastCheck: {ok, at, params}
-function preflight(p, hosts, pol, lastCheck, argvLine, now) {
+// opts.inventoryRead === false: no inventory was read, so an empty host list means «unknown», not «all of inventory».
+function preflight(p, hosts, pol, lastCheck, argvLine, now, opts) {
   const t = now || Date.now(); const hs = hosts || []; const prod = hs.filter((h) => (h.tags || []).includes('prod'));
   const L = []; let level = 'ok';
   L.push('Команда: ' + argvLine);
   L.push('Режим: ' + ({ run: 'реальный запуск', diff: 'запуск с --diff', check: 'check', checkdiff: 'check с --diff' }[p.mode] || p.mode));
-  L.push('Хостов: ' + (hs.length || 'все из inventory') + (prod.length ? ', из них prod: ' + prod.length + ' (' + prod.slice(0, 8).map((h) => h.name).join(', ') + (prod.length > 8 ? ' …' : '') + ')' : ''));
+  L.push('Хостов: ' + (hs.length || (opts && opts.inventoryRead === false ? 'неизвестно (inventory не прочитан, список определит ansible)' : 'все из inventory')) + (prod.length ? ', из них prod: ' + prod.length + ' (' + prod.slice(0, 8).map((h) => h.name).join(', ') + (prod.length > 8 ? ' …' : '') + ')' : ''));
   if (hs.length) L.push('Список: ' + hs.slice(0, 12).map((h) => h.name).join(', ') + (hs.length > 12 ? ' …' : ''));
   L.push('Область: ' + (p.limit ? '--limit ' + p.limit : 'БЕЗ --limit (все хосты inventory)'));
   if (!p.limit) level = 'warn';

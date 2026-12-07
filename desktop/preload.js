@@ -70,6 +70,7 @@ const desktop = {
   // Debug build only (on: false otherwise): the page writes its own actions to the same log.
   debug: (() => { const st = ipcRenderer.sendSync('debug:state') || { on: false }; return { on: !!st.on, file: st.file || '', log: (kind, msg, extra) => { if (st.on) ipcRenderer.send('debug:log', kind, msg, extra); }, openFolder: () => call('debug:open') }; })(),
   Menu: { popup: menuPopup },
+  pickDirectory: (o) => call('dialog:pickDir', o || {}),
   window: {
     setOptions: (o) => call('win:setOptions', o),
     setZoom: (f) => call('win:zoom', f),

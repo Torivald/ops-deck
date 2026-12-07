@@ -15,7 +15,15 @@ function markShared(records) {
   for (const r of records) if (r.hostName && count.get(r.hostName.toLowerCase()) > 1) r.shared = true;
   return records;
 }
-const UNPAIRED = 'SecureCRT (без пары)';
+// ~/.ssh/config: several aliases for one machine are normal (same address, same port) and are merged; one address with
+// different ports is a NAT/port-forwarding gateway (web-01 -> 10.0.0.1:2201, web-02 -> 10.0.0.1:2202): different machines.
+function markSharedByPort(records) {
+  const ports = new Map();
+  for (const r of records) if (r.hostName) { const k = r.hostName.toLowerCase(); if (!ports.has(k)) ports.set(k, new Set()); ports.get(k).add(String(r.port || 22)); }
+  for (const r of records) if (r.hostName && ports.get(r.hostName.toLowerCase()).size > 1) r.shared = true;
+  return records;
+}
+const UNPAIRED ='SecureCRT (без пары)';
 
 const cleanVal = (v) => (v === undefined || v === null || v === '' ? undefined : v);
 
@@ -122,4 +130,4 @@ function mergeHosts(T, s, keep, drop) {
   return true;
 }
 
-module.exports = { markShared, RANK, UNPAIRED, importRecords, addRecord, mergeHosts };
+module.exports = { markShared, markSharedByPort, RANK, UNPAIRED, importRecords, addRecord, mergeHosts };
