@@ -1,7 +1,7 @@
 {
   "name": "ops-deck-desktop",
   "productName": "Ops Deck",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "description": "Ops Deck: терминалы, SSH-хосты и сессии Claude в одном окне",
   "main": "main.js",
   "author": "Torivald",

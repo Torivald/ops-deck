@@ -76,8 +76,9 @@ docker run --rm -v "<output dir>:/out" almalinux:8 bash -c ^
    the page).
 2. **build** (windows): NSIS installer and portable exe. macOS builds are paused.
 3. **build-linux** (AlmaLinux 8 container): .deb, .rpm and the AppImage.
-4. **test-linux** (16 distribution containers: Debian 10-13, Ubuntu 22.04-25.10, Alma 8-10, Rocky 9,
-   Fedora 42-43, openSUSE Leap 15.6 and Tumbleweed, Arch): `scripts/linux-package-test.sh` installs the
+4. **test-linux**: on a tag, Ubuntu 22.04 and 24.04, Debian 12 and 13, Alma 9, Fedora 43. A manual run of the
+   workflow checks all 16 (Debian 10-13, Ubuntu 22.04-25.10, Alma 8-10, Rocky 9, Fedora 42-43, openSUSE Leap
+   15.6 and Tumbleweed, Arch); do it after changes to packaging. `scripts/linux-package-test.sh` installs the
    package for that distribution with apt, dnf or zypper (the AppImage on Arch), runs the smoke test and
    removes the package. **release-linux** attaches the Linux files only after all of them pass.
    Everything is attached to the GitHub release.

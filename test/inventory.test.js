@@ -53,6 +53,16 @@ test('parseYamlInventory: nested children', () => {
   assert.deepEqual(j.web.hosts, ['a.vm']); assert.equal(j._meta.hostvars['a.vm'].ansible_host, '1.1.1.1');
 });
 
+test('a playbook next to the inventory gives no hosts', () => {
+  assert.deepEqual(I.fromAnsibleJson(I.parseYamlInventory([{ hosts: 'zabbix', tasks: [] }])), []);
+});
+test('findLines: whole names, ranges, comments ignored, secrets masked', () => {
+  const text = '[zabbix]\nZabbix\nzabbix-db ansible_ssh_host=db.x ansible_ssh_pass=s3cret\n# zabbix old\nweb[01:02].x\n    app.x:\n';
+  assert.deepEqual(I.findLines(text, ['zabbix']).map((m) => m.line), [1, 2]);
+  assert.equal(I.findLines(text, ['zabbix-db'])[0].text, 'zabbix-db ansible_ssh_host=db.x ansible_ssh_pass=***');
+  assert.deepEqual(I.findLines(text, ['web02.x', 'app.x']).map((m) => m.line), [5, 6]);
+});
+
 test('group vars, inheritance, templates and ProxyJump', () => {
   const ini = '[web]\nw1\nw2 ansible_host=10.0.0.2\n[web:vars]\nansible_user=deploy\n[all:vars]\nansible_ssh_common_args=-o ProxyJump=jump1\n[dc:children]\nweb\n';
   let j = I.parseIniInventory(ini);
@@ -86,4 +96,19 @@ test('real-world inventory: dns_ip, ansible_ssh_host, nested groups, keepalived 
   const T = require('../src/core/tree'); const s = T.emptyState();
   hosts.forEach((h) => { T.addHost(s, { alias: h.alias }); I.placeInventory(T, s, 'ai', h); });
   assert.deepStrictEqual(T.hostsIn(s, T.folderNamed(s, 'ai').id).length, 4);
+});
+
+test('ssh Host lines are case sensitive when asked to read them like ssh', () => {
+  const { matchesHostLine } = require('../src/core/sshconfig');
+  assert.equal(matchesHostLine('Zabbix', ['zabbix']), true);
+  assert.equal(matchesHostLine('Zabbix', ['zabbix'], true), false);
+  assert.equal(matchesHostLine('Zabbix', ['Zab*'], true), true);
+});
+
+test('sshMissesHostName: ssh -G shows only the name itself', () => {
+  const { sshMissesHostName } = require('../src/core/sshconfig');
+  assert.equal(sshMissesHostName('Zabbix', '192.0.2.10', 'user a\r\nhostname zabbix\r\nport 22\r\n'), true);
+  assert.equal(sshMissesHostName('Zabbix', '192.0.2.10', 'hostname 192.0.2.10\n'), false);
+  assert.equal(sshMissesHostName('Zabbix', 'zabbix', 'hostname zabbix\n'), false);
+  assert.equal(sshMissesHostName('Zabbix', '192.0.2.10', ''), false);
 });

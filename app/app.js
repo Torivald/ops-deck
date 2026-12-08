@@ -325,6 +325,7 @@ function hostMenu(r) {
     { label: 'Открыть в VS Code (Remote-SSH)…', click: () => openHostInCode(r.alias) },
     { label: 'Дать Claude доступ…', click: () => grantDialog(r.alias) },
     { label: 'Диагностика хоста…', click: () => diagnoseHost(r.alias) },
+    { label: 'Откуда этот хост…', click: () => whereDialog(r.alias) },
     { label: 'Заметки и чек-лист…', click: () => hostNotesDialog(r.alias) },
     { label: 'Журналы сессий…', click: () => sessionLogsDialog({ host: r.alias }) },
     { label: 'Сравнить с другим хостом…', click: () => compareHostsDialog(r.alias) },
@@ -2213,10 +2214,13 @@ async function sshEntries() {
 }
 // What ~/.ssh/config says about this alias: covered by a specific entry or mask (not just «Host *»), and the first User/HostName/Port found (ssh takes the first value).
 async function sshInfo(alias) {
-  const entries = (await sshEntries().catch(() => [])).filter((e) => e.patterns.some((x) => SSH.matchesHostLine(alias, [x])) );
-  const specific = entries.filter((e) => e.patterns.some((x) => x !== '*' && SSH.matchesHostLine(alias, [x])));
+  const entries = (await sshEntries().catch(() => [])).filter((e) => e.patterns.some((x) => SSH.matchesHostLine(alias, [x], true)));
+  const specific = entries.filter((e) => e.patterns.some((x) => x !== '*' && SSH.matchesHostLine(alias, [x], true)));
   const pick = (k) => { for (const e of entries) if (e.options[k]) return e.options[k]; return undefined; };
-  return { covered: specific.length > 0, user: pick('user'), hostName: pick('hostname'), port: pick('port'), proxyJump: pick('proxyjump'), keyFile: pick('identityfile') };
+  // ssh has the last word: an address it does not see must be passed by us, with the rest of the record
+  const hostName = pick('hostname');
+  if (hostName && SSH.sshMissesHostName(alias, hostName, (await runCmd('ssh', ['-G', ...(await sshF()), '--', alias])).out)) return { covered: false };
+  return { covered: specific.length > 0, user: pick('user'), hostName, port: pick('port'), proxyJump: pick('proxyjump'), keyFile: pick('identityfile') };
 }
 async function sshCovers(alias) { return (await sshInfo(alias)).covered; }
 // Background ssh, scp and rsync (Docker, Files, copying, Claude requests) reach the host exactly like the terminal tab:
@@ -2284,7 +2288,8 @@ async function resolveFix(tab) {
   if (!v || !v.trim()) return;
   if (h) { h.hostName = v.trim(); save(); }
   closeTab(tab);
-  if (h) openSsh(alias); else note('Хоста «' + alias + '» нет в списке: адрес не сохранён.');
+  // the address typed here goes to ssh as is, even when a config entry names another one
+  if (h) openSsh(alias, { addr: v.trim() }); else note('Хоста «' + alias + '» нет в списке: адрес не сохранён.');
 }
 async function openClaude(providerId, opts, inWorktree) {
   const label = provName(providerId);
@@ -3653,6 +3658,40 @@ async function updateFromAnsible() {
   if (r.review) note('Есть похожие записи, Хосты ▾ → «Проверить совпадения».', 8000);
 }
 
+
+// Where a host record comes from: file and line in the inventories and ssh config, plus the SecureCRT session.
+// The files are read now, so it also works for hosts imported long ago.
+async function findHostSources(alias) {
+  const h = state.hosts[alias] || {};
+  const names = [alias, ...(h.aliasNames || [])];
+  const found = [];
+  const sources = [];
+  if (state.ui.inventoryDir) sources.push(...await discoverInventories(state.ui.inventoryDir).catch(() => []));
+  for (const line of String(state.ui.inventories || '').split('\n')) { const i = line.indexOf('='); if (i > 0) sources.push({ name: line.slice(0, i).trim(), path: line.slice(i + 1).trim() }); }
+  for (const { name, path } of sources) {
+    const sep = path.includes('\\') && !path.includes('/') ? '\\' : '/';
+    const list = await desktop.fs.readdir(path).catch(() => null);
+    const files = list ? list.filter((f) => f.isFile && /^(hosts|inventory)|\.(ini|ya?ml|inv)$/i.test(f.name)).map((f) => path.replace(/[\\/]+$/, '') + sep + f.name) : [path];
+    for (const file of files) for (const m of INV.findLines(await desktop.fs.readFile(file, 'utf8').catch(() => ''), names)) found.push({ where: 'inventory ' + name + ': ' + file + ':' + m.line, text: m.text });
+  }
+  const low = names.map((n) => n.toLowerCase());
+  for (const e of await sshEntries().catch(() => [])) if (e.patterns.some((p) => low.includes(p.toLowerCase()))) found.push({ where: 'ssh-config ' + e.file + ':' + e.line, text: e.text.trim() });
+  for (const s of state.ui.crtSessions || []) if (low.includes(s.name.toLowerCase()) || low.includes(s.name.trim().replace(/\s+/g, '-').toLowerCase())) found.push({ where: 'SecureCRT, папка ' + (state.ui.crtDir || '?'), text: s.name + ' → ' + s.hostName });
+  return found;
+}
+async function whereDialog(alias) {
+  const h = state.hosts[alias] || {};
+  const found = await findHostSources(alias);
+  return modal((box, close) => {
+    box.appendChild(el('div', 'od-title', 'Откуда хост «' + alias + '»'));
+    box.appendChild(el('div', '', (h.hostName ? 'Адрес: ' + h.hostName : 'Адрес не задан: если его нет и в ssh-config, ssh получит имя «' + alias + '» как есть. Добавьте ansible_ssh_host в строку inventory и обновите хосты.') + ((h.aliasNames || []).length ? ' Другие имена: ' + h.aliasNames.join(', ') + '.' : ''))).style.cssText = 'font-size:12px';
+    const pre = el('pre', 'mono', found.length ? found.map((f) => f.where + '\n    ' + f.text).join('\n') : 'Не нашёл ни в inventory, ни в ssh-config, ни среди сессий SecureCRT. Возможно, хост добавлен из другой папки inventory или из PuTTY / MobaXterm.');
+    pre.style.cssText = 'background:var(--term);border:1px solid var(--line);border-radius:8px;padding:10px;margin:0;white-space:pre-wrap;word-break:break-all;user-select:text;font-size:12px;max-height:360px;overflow:auto';
+    box.appendChild(pre);
+    const row = el('div'); row.classList.add('od-foot');
+    const c = el('button', 'btn', 'Закрыть'); c.onclick = () => close(); row.appendChild(c); box.appendChild(row);
+  }, 760);
+}
 
 async function writeManagedConfig(hosts) {
   const ex = await readExisting();

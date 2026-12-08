@@ -4,19 +4,20 @@
 // (exact name or wildcard such as *.lab.test) is NOT added again.
 
 /** OpenSSH-style glob: * and ? only. Case-insensitive. */
-function globToRegExp(pattern) {
-  const esc = pattern.toLowerCase().replace(/[.+^${}()|[\]\\]/g, '\\$&');
+function globToRegExp(pattern, exactCase) {
+  const esc = (exactCase ? pattern : pattern.toLowerCase()).replace(/[.+^${}()|[\]\\]/g, '\\$&');
   return new RegExp('^' + esc.replace(/\*/g, '.*').replace(/\?/g, '.') + '$');
 }
 
-/** Does `host` match one Host line (list of patterns, `!x` = negation)? */
-function matchesHostLine(host, patterns) {
-  const h = host.toLowerCase();
+/** Does `host` match one Host line (list of patterns, `!x` = negation)?
+ *  `exactCase`: the way ssh itself reads a Host line (`Host zabbix` says nothing about `Zabbix`). */
+function matchesHostLine(host, patterns, exactCase) {
+  const h = exactCase ? host : host.toLowerCase();
   let positive = false;
   for (const p of patterns) {
     if (p.startsWith('!')) {
-      if (globToRegExp(p.slice(1)).test(h)) return false;
-    } else if (p !== '*' && globToRegExp(p).test(h)) {
+      if (globToRegExp(p.slice(1), exactCase).test(h)) return false;
+    } else if (p !== '*' && globToRegExp(p, exactCase).test(h)) {
       positive = true; // a bare `*` is a catch-all of defaults and does not count as coverage
     }
   }
@@ -276,7 +277,14 @@ function wrapperConfig({ managed = '~/.ops-deck/ssh/managed', win = false } = {}
     '',
   ].join('\n');
 }
+/** `ssh -G` output: does ssh itself know no address for the alias although a file Ops Deck read names one?
+ *  (a config.d file nothing includes, an Include that sits inside another Host block) */
+function sshMissesHostName(alias, hostName, dump) {
+  const m = /^hostname (\S+)\s*$/m.exec(String(dump || ''));
+  const a = String(alias).toLowerCase();
+  return !!m && !!hostName && String(hostName).toLowerCase() !== a && m[1].toLowerCase() === a;
+}
 /** Is this file one Ops Deck generated (safe to move or delete)? */
 function isManagedText(text) { return /^# Managed by Ops Deck\./.test(String(text || '')); }
 
-module.exports = { wrapperConfig, isManagedText, userCovers, matchHostPatterns, targetOpts, sshCommand, suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };
+module.exports = { sshMissesHostName, wrapperConfig, isManagedText, userCovers, matchHostPatterns, targetOpts, sshCommand, suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };

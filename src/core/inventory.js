@@ -123,6 +123,20 @@ function classifyFolder(entries) {
 const baseName = (p) => String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
 const stripExt = (n) => n.replace(/\.[^.]+$/, '');
 
+// Lines of an inventory file that mention one of the names: [{line, text}]. Whole names only ("db" is not found in "db-01"),
+// case ignored, ranges like web[01:03] count. Passwords and tokens in the shown text are masked.
+function findLines(text, names) {
+  const want = names.filter(Boolean).map((n) => String(n).toLowerCase());
+  const out = [];
+  String(text).split(/\r?\n/).forEach((raw, i) => {
+    const code = raw.replace(/(^|\s)[#;].*$/, '').toLowerCase();
+    const words = code.split(/[^\w.\-[\]:]+/).flatMap((w) => (/\[\w+:\w+\]/.test(w) ? expandRange(w) : w.split(':'))).map((w) => w.replace(/^\[|\]$/g, ''));
+    if (!want.some((n) => words.includes(n))) return;
+    out.push({ line: i + 1, text: raw.trim().replace(/((?:pass|password|token|secret)\w*\s*[=:]\s*)("[^"]*"|'[^']*'|\S+)/gi, '$1***') });
+  });
+  return out;
+}
+
 // ---- static inventory parsing (fallback when ansible-inventory is unavailable) ----
 function kvVars(parts) {
   const v = {};
@@ -162,7 +176,8 @@ function parseYamlInventory(doc) {
     for (const [h, vars] of Object.entries(node.hosts || {})) { for (const x of expandRange(h)) { g.hosts.push(x); json._meta.hostvars[x] = { ...(json._meta.hostvars[x] || {}), ...(vars || {}) }; } }
     for (const [cn, cdef] of Object.entries(node.children || {})) { g.children.push(cn); walk(cn, cdef); }
   };
-  for (const [top, def] of Object.entries(doc || {})) {
+  // an inventory is a mapping; a list is a playbook lying next to it (its `hosts: web` is not a host list)
+  for (const [top, def] of Object.entries(Array.isArray(doc) ? {} : doc || {})) {
     if (def && typeof def === 'object' && ('hosts' in def || 'children' in def)) walk(top, def);
   }
   return json;
@@ -204,4 +219,4 @@ function applyGroupVars(json, extraGroup = {}, extraHost = {}) {
   return { ...json, _meta: { ...meta, hostvars } };
 }
 
-module.exports = { placeInventory, applyGroupVars, sshProxy, fromAnsibleJson, applyRules, merge, placeIntoTree, classifyFolder, baseName, stripExt, parseIniInventory, parseYamlInventory, mergeInventoryJson };
+module.exports = { findLines, placeInventory,applyGroupVars, sshProxy, fromAnsibleJson, applyRules, merge, placeIntoTree, classifyFolder, baseName, stripExt, parseIniInventory, parseYamlInventory, mergeInventoryJson };
