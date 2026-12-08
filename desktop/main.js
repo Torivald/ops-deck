@@ -110,7 +110,9 @@ ipcMain.handle('app:close-confirmed', () => wrap(async () => {
 
 /* ---------- in-app update (electron-updater) ----------
    Windows installer and AppImage download only the changed blocks (blockmap) and install over the current version, settings stay.
-   Linux ships only as an AppImage since 1.2.1 (a .deb install is sent to the release page). Portable, unsigned macOS and the debug build cannot replace themselves. */
+   Linux: AppImage the same way; .deb and .rpm download the whole package and install it with pkexec (the system asks for the password).
+   Portable, unsigned macOS and the debug build cannot replace themselves. */
+const hasCmd = (c) => { try { require('child_process').execFileSync('sh', ['-c', 'command -v ' + c], { stdio: 'ignore' }); return true; } catch (e) { return false; } };
 let updater = null;
 function updateSupport() {
   if (!app.isPackaged) return { ok: false, why: 'Запуск из исходников: обновлять нечего.' };
@@ -119,9 +121,10 @@ function updateSupport() {
   if (require('fs').existsSync(path.join(__dirname, 'debug.flag'))) return { ok: false, why: 'Отладочная сборка обновляется установщиком Ops Deck Debug.' };
   if (process.platform === 'linux' && !process.env.APPIMAGE) {
     let kind = ''; try { kind = require('fs').readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim(); } catch (e) { /* not a package */ }
-    // Since 1.2.1 Linux ships only as an AppImage: a .deb install has no newer .deb to take.
-    if (kind === 'deb') return { ok: false, why: 'Linux-версия теперь выходит одним AppImage, .deb больше не выпускается. Удалите пакет (sudo apt remove ops-deck-desktop; настройки и хосты в ~/.ops-deck останутся), скачайте AppImage со страницы релиза и запустите его: дальше обновления ставятся кнопкой «Обновить».' };
-    return { ok: false, why: 'Эта установка не из AppImage: скачайте AppImage со страницы релиза.' };
+    if (kind === 'deb' || kind === 'rpm') {
+      // electron-updater asks for the password through a graphical sudo; plain sudo would wait for a terminal that is not there.
+      if (!['pkexec', 'kdesudo', 'gksudo', 'beesu'].some(hasCmd)) return { ok: false, why: 'Для установки пакета нужен pkexec (polkit), его нет в системе. Скачайте новый .' + kind + ' со страницы релиза и поставьте: ' + (kind === 'deb' ? 'sudo apt install ./OpsDeck-Debian-Ubuntu-…deb' : 'sudo dnf install ./OpsDeck-Fedora-RHEL-openSUSE-…rpm (openSUSE: sudo zypper install …)') + '.' };
+    } else return { ok: false, why: 'Эта установка не из пакета и не из AppImage: скачайте .deb, .rpm или AppImage со страницы релиза.' };
   }
   if (!process.env.OPSDECK_UPDATE_URL && !require('fs').existsSync(path.join(process.resourcesPath, 'app-update.yml'))) return { ok: false, why: 'В этой сборке нет данных для обновления: поставьте новую версию со страницы релиза один раз, дальше кнопка будет работать.' };
   return { ok: true };
@@ -136,6 +139,7 @@ function getUpdater() {
   const send = (ev) => { try { if (win) win.webContents.send('update:event', ev); } catch (e) { /* window gone */ } };
   autoUpdater.on('download-progress', (p) => send({ type: 'progress', percent: Math.round(p.percent || 0), transferred: p.transferred, total: p.total }));
   autoUpdater.on('update-downloaded', (i) => send({ type: 'downloaded', version: i && i.version }));
+  autoUpdater.on('error', (e) => { closeOk = false; }); // a refused password leaves the app running: closing asks again
   autoUpdater.on('error', (e) => send({ type: 'error', message: String((e && e.message) || e).split(/\r?\n/)[0] }));
   updater = autoUpdater; return updater;
 }

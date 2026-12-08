@@ -68,7 +68,7 @@ jobs:
             desktop/release/latest*.yml
             desktop/release/*.blockmap
 
-  # Linux: one AppImage for every distribution (Debian 10+, Ubuntu 22.04+, RHEL/Alma/Rocky 8+, Fedora, openSUSE, Arch).
+  # Linux: .deb (Debian 10+, Ubuntu 22.04+), .rpm (Fedora, RHEL/Alma/Rocky 8+, openSUSE) and an AppImage for the rest (Arch, ...).
   # Built on AlmaLinux 8 (glibc 2.28): node-pty has no linux prebuild and is compiled here, and a module compiled on a newer
   # system needs that system's glibc, so terminals would not start on older distributions. The script checks it.
   build-linux:
@@ -78,18 +78,55 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
-      - run: bash scripts/build-linux-appimage.sh
+      - run: bash scripts/build-linux.sh
       - uses: actions/upload-artifact@v4
         with:
           name: installers-Linux
           path: |
+            desktop/release/*.deb
+            desktop/release/*.rpm
             desktop/release/*.AppImage
             desktop/release/latest*.yml
           if-no-files-found: error
+
+  # Every package installed the way a user would on a clean distribution, started (files, commands, a real terminal)
+  # and removed again. The Linux files reach the release only when all of these pass.
+  test-linux:
+    needs: build-linux
+    runs-on: ubuntu-latest
+    container: ${{ matrix.image }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [debian:10, debian:11, debian:12, debian:13, ubuntu:22.04, ubuntu:24.04, ubuntu:25.10,
+                almalinux:8, almalinux:9, almalinux:10, rockylinux/rockylinux:9, fedora:42, fedora:43,
+                opensuse/leap:15.6, opensuse/tumbleweed, archlinux:latest]
+    steps:
+      # the openSUSE Leap image has no tar, which checkout needs
+      - if: startsWith(matrix.image, 'opensuse/')
+        run: zypper --non-interactive --quiet install tar gzip
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: installers-Linux
+          path: dist
+      - run: bash scripts/linux-package-test.sh dist
+
+  release-linux:
+    needs: test-linux
+    if: startsWith(github.ref, 'refs/tags/')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: installers-Linux
+          path: dist
       - name: Attach installers to the release
-        if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            desktop/release/*.AppImage
-            desktop/release/latest*.yml
+            dist/*.deb
+            dist/*.rpm
+            dist/*.AppImage
+            dist/latest*.yml

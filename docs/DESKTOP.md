@@ -39,20 +39,28 @@ npm run prepare-app    # build the page + vendor the scripts
 npm test               # api.js unit tests
 npm start              # run the shell
 npx electron-builder --win nsis portable   # Windows: OpsDeck-Setup-x.y.z.exe + portable exe
-npx electron-builder --linux AppImage     # Linux: one AppImage (see below for the build system)
+npx electron-builder --linux deb rpm AppImage   # Linux: .deb, .rpm, AppImage (see below for the build system)
 ```
 
 `npmRebuild` is off in the build config on purpose: node-pty ships N-API
 prebuilds that work in both Node and Electron, so packaging needs no
 compiler toolchain.
 
-Linux ships as one AppImage for every distribution (Debian 10+, Ubuntu 22.04+,
-RHEL/Alma/Rocky 8+, Fedora, openSUSE, Arch). node-pty has no Linux prebuild and
+Linux ships as three files with the same contents:
+
+| File | For |
+|---|---|
+| `OpsDeck-Debian-Ubuntu-x.y.z.deb` | Debian 10+, Ubuntu 22.04+ (`sudo apt install ./OpsDeck-Debian-Ubuntu-x.y.z.deb`) |
+| `OpsDeck-Fedora-RHEL-openSUSE-x.y.z.rpm` | Fedora, RHEL/Alma/Rocky 8+, openSUSE (`sudo dnf install ./…rpm`, `sudo zypper install ./…rpm`) |
+| `OpsDeck-Linux-x.y.z.AppImage` | any other distribution (Arch, …), no installation |
+
+The packages update from the app with the administrator password (pkexec),
+the AppImage downloads only the changed blocks. node-pty has no Linux prebuild and
 is compiled during the build, and the compiled module needs the glibc of the
-system it was built on. So the AppImage is always built on AlmaLinux 8
-(glibc 2.28) by `scripts/build-linux-appimage.sh`, which fails if the module
+system it was built on. So Linux is always built on AlmaLinux 8
+(glibc 2.28) by `scripts/build-linux.sh`, which fails if the module
 needs anything newer. No Linux box needed: `scripts/docker-build-linux.sh`
-runs it in a container and copies the AppImage to /out:
+runs it in a container and copies the packages to /out:
 
 ```
 docker run --rm -v "<output dir>:/out" almalinux:8 bash -c ^
@@ -67,7 +75,11 @@ docker run --rm -v "<output dir>:/out" almalinux:8 bash -c ^
    (`OPSDECK_SMOKE=1` exercises fs, childProcess and a real pty from inside
    the page).
 2. **build** (windows): NSIS installer and portable exe. macOS builds are paused.
-3. **build-linux** (AlmaLinux 8 container): the AppImage.
+3. **build-linux** (AlmaLinux 8 container): .deb, .rpm and the AppImage.
+4. **test-linux** (16 distribution containers: Debian 10-13, Ubuntu 22.04-25.10, Alma 8-10, Rocky 9,
+   Fedora 42-43, openSUSE Leap 15.6 and Tumbleweed, Arch): `scripts/linux-package-test.sh` installs the
+   package for that distribution with apt, dnf or zypper (the AppImage on Arch), runs the smoke test and
+   removes the package. **release-linux** attaches the Linux files only after all of them pass.
    Everything is attached to the GitHub release.
 
 To release: push the changes, then

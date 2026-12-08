@@ -4750,7 +4750,7 @@ async function settingsDialog(startSection) {
         embedded(() => systemSettings(pane));
       } else if (key === 'general') {
         head('Обновления и первый запуск');
-        toggleRow(pane, 'Проверять обновления раз в сутки', 'Запрос к GitHub за описанием последнего релиза (latest.yml). Ничего не отправляется, кроме самого запроса. «Обновить» ставит новую версию поверх текущей: на Windows и в AppImage скачиваются только изменившиеся части.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
+        toggleRow(pane, 'Проверять обновления раз в сутки', 'Запрос к GitHub за описанием последнего релиза (latest.yml). Ничего не отправляется, кроме самого запроса. «Обновить» ставит новую версию поверх текущей: на Windows и в AppImage скачиваются только изменившиеся части, пакеты .deb и .rpm скачиваются целиком и ставятся с паролем администратора.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
         const um = el('div'); um.style.cssText = 'font-size:12px;color:var(--muted);min-height:16px'; um.textContent = state.ui.updateInfo ? state.ui.updateInfo.text + ' ' + state.ui.updateInfo.url : (state.ui.lastUpdateCheck ? 'Последняя проверка: ' + new Date(state.ui.lastUpdateCheck).toLocaleString() : 'Обновления ещё не проверялись.'); pane.appendChild(um);
         const ub = btnRow([['Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); paintBtn(); }]]);
         // «Обновить» installs over the current version (Windows installer and AppImage download only what changed), restarts and offers to restore the tabs.
