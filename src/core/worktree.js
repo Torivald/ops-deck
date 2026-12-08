@@ -91,4 +91,17 @@ function overview(tabs, now) {
   }).sort((a, b) => a.state.rank - b.state.rank || (b.since - a.since));
 }
 
-module.exports = { slug, suggestBranch, isSafeBranch, worktreePath, addArgs, removeArgs, branchDeleteArgs, parseWorktreeList, ownWorktrees, isOurs, removalRisk, sessionState, overview, ATTENTION };
+// `git status --porcelain=v1 -z`: [{path, from?, kind, unstaged}]. A rename is followed by its old name as a separate field.
+function parseStatus(out) {
+  const f = String(out || '').split('\0'); const list = [];
+  for (let i = 0; i < f.length; i++) {
+    if (f[i].length < 4) continue;
+    const x = f[i][0], y = f[i][1];
+    const e = { path: f[i].slice(3), kind: x === '?' ? 'новый' : /U/.test(x + y) ? 'конфликт' : x === 'D' || y === 'D' ? 'удалён' : x === 'R' ? 'переименован' : x === 'A' ? 'добавлен' : 'изменён', unstaged: y !== ' ' };
+    if (x === 'R' || x === 'C') { const from = f[++i]; if (x === 'R') e.from = from; }
+    list.push(e);
+  }
+  return list;
+}
+
+module.exports = { parseStatus, slug, suggestBranch, isSafeBranch, worktreePath, addArgs, removeArgs, branchDeleteArgs, parseWorktreeList, ownWorktrees, isOurs, removalRisk, sessionState, overview, ATTENTION };

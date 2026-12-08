@@ -112,3 +112,9 @@ test('sshMissesHostName: ssh -G shows only the name itself', () => {
   assert.equal(sshMissesHostName('Zabbix', 'zabbix', 'hostname zabbix\n'), false);
   assert.equal(sshMissesHostName('Zabbix', '192.0.2.10', ''), false);
 });
+
+test('parseStatus: git status --porcelain -z, renames and untracked', () => {
+  const { parseStatus } = require('../src/core/worktree');
+  const out = [' M a.yml', 'R  new name.yml', 'old.yml', '?? x/y.txt', 'D  gone', ''].join(String.fromCharCode(0));
+  assert.deepEqual(parseStatus(out).map((e) => [e.path, e.from, e.unstaged]), [['a.yml', undefined, true], ['new name.yml', 'old.yml', false], ['x/y.txt', undefined, true], ['gone', undefined, false]]);
+});

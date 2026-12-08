@@ -1301,6 +1301,7 @@ async function workspaceDialog(root) {
   if (root && !c.workspaces.includes(root)) { c.workspaces.push(root); c.lastRepo = root; save(); }
   const files = new Map(); let cur = null; let editor = null; let blameRows = []; let extMarkers = {}; let pane = null; const panes = [];
   const rootNow = () => (cur && cur.root) || root || c.workspaces[0] || '';
+  let picked = root || ''; const repoRows = new Map(); // the repository the git buttons act on: the last clicked one or the open file's
   const git = (args, r) => runCmd('git', ['-C', r || rootNow(), ...args]);
   // Everything the editor knows about one repository (roles, variables, tags, file list, .editorconfig) is read once, when its first file is opened.
   const infos = new Map();
@@ -1336,7 +1337,7 @@ async function workspaceDialog(root) {
     mkb('Проверить весь репозиторий', 'Те же проверки по всем yaml/json/ini/j2 файлам открытого репозитория: сводка по правилам и примеры строк (значения секретов не показываются)', async () => { if (!cur) return note('Откройте любой файл репозитория.', 5000); note('Проверяю файлы…', 4000); const out = []; const rr = cur.root; for (const rel of ((await repoInfo(rr)).files || []).filter((f) => ED.SCANNABLE.test(f))) { let t; try { const full = joinP(rr, ...rel.split('/')); const st = await desktop.fs.stat(full); if ((st.size || 0) > 1.5e6) continue; t = await desktop.fs.readFile(full, 'utf8'); } catch (e) { continue; } if (t.includes('\0')) continue; out.push({ rel, issues: ED.scanFile(rel, t, (x, o) => window.jsyaml.load(x, o), { strict: !!cfg().strictAnsible }) }); } const rep = ED.scanReport(out); try { await navigator.clipboard.writeText(rep); } catch (e) { /* ignore */ } await textModal('Проверка репозитория (отчёт скопирован в буфер)', rep); });
     const bar3 = el('div'); bar3.classList.add('bar'); bar3.style.display = 'none'; bar2.after(bar3); const igInfo = el('span', 'n', 'Читаю ветку…'); const gi = { branch: '', key: '', remote: null, gl: null, jira: null };
     const mk3 = (t, tip, f) => { const b = el('button', 'btn', t); b.title = tip; b.onclick = f; tools[t] = b; return b; };
-    const refreshGi = async () => { const r = rootNow(); if (!r) return; Object.assign(gi, { branch: '', key: '', remote: null, gl: null }); try { gi.branch = (await git(['rev-parse', '--abbrev-ref', 'HEAD'], r)).out.trim(); gi.remote = ED.parseRemote((await git(['remote', 'get-url', 'origin'], r)).out.trim()); gi.key = ED.keyFromText(gi.branch); gi.gl = gi.remote ? ED.integrationFor(IG.list(state, 'gitlab'), gi.remote.host) : null; gi.jira = IG.list(state, 'jira').filter((i) => !i.revoked)[0] || null; } catch (e) { /* no git */ } igInfo.textContent = nameOf(r) + ': ' + (gi.branch ? 'ветка ' + gi.branch : 'не git-репозиторий') + (gi.key ? ' · задача ' + gi.key : '') + (gi.remote ? ' · ' + gi.remote.project + (gi.gl ? ' (' + gi.gl.name + ')' : ' (GitLab не подключён)') : ''); };
+    const refreshGi = async () => { const r = picked || rootNow(); if (!picked) { igInfo.textContent = 'Выберите репозиторий в списке слева'; return; } Object.assign(gi, { branch: '', key: '', remote: null, gl: null }); try { gi.branch = (await git(['rev-parse', '--abbrev-ref', 'HEAD'], r)).out.trim(); gi.remote = ED.parseRemote((await git(['remote', 'get-url', 'origin'], r)).out.trim()); gi.key = ED.keyFromText(gi.branch); gi.gl = gi.remote ? ED.integrationFor(IG.list(state, 'gitlab'), gi.remote.host) : null; gi.jira = IG.list(state, 'jira').filter((i) => !i.revoked)[0] || null; } catch (e) { /* no git */ } igInfo.textContent = nameOf(r) + ': ' + (gi.branch ? 'ветка ' + gi.branch : 'не git-репозиторий') + (gi.key ? ' · задача ' + gi.key : '') + (gi.remote ? ' · ' + gi.remote.project + (gi.gl ? ' (' + gi.gl.name + ')' : ' (GitLab не подключён)') : ''); };
     mk3('Задача Jira', 'Задача из имени ветки: статус, исполнитель, ссылка', async () => { if (!gi.key) return note('В имени ветки нет ключа задачи (например PROJ-123).', 7000); if (!gi.jira) return note('Jira не подключена: Интеграции.', 7000); const r = await jiraCall(gi.jira.id, { method: 'GET', path: '/issue/' + encodeURIComponent(gi.key) + '?fields=summary,status,assignee,priority' }); if (!r.ok) return note('Jira: ' + (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || ''), 8000); const f = (r.json && r.json.fields) || {}; const link = String(gi.jira.url).replace(/\/+$/, '') + '/browse/' + gi.key; await modal((b2, c2) => { b2.appendChild(el('b', '', gi.key + ' · ' + (f.summary || ''))); for (const [k, v] of [['Статус', f.status && f.status.name], ['Исполнитель', f.assignee && f.assignee.displayName], ['Приоритет', f.priority && f.priority.name]]) b2.appendChild(el('div', 'n', k + ': ' + (v || 'нет'))); const row = el('div'); row.classList.add('od-foot'); const op = el('button', 'btn', 'Открыть в Jira'); op.onclick = () => openWebTab(link, gi.key, gi.jira.id); const x = el('button', 'btn', 'Закрыть'); x.onclick = () => c2(null); row.append(op, x); b2.appendChild(row); }, 560); });
     mk3('MR и пайплайны', 'Панель GitLab на проекте и ветке этого репозитория', async () => { if (!gi.remote) return note('У репозитория нет origin.', 6000); if (!gi.gl) return note('Для ' + gi.remote.host + ' нет интеграции GitLab: Интеграции.', 7000); minimize(); await gitlabDialog(gi.gl.id, { project: gi.remote.project, ref: gi.branch, tab: 'mrs' }); });
     mk3('Создать MR', 'Merge request из текущей ветки (спросит подтверждение)', async () => { if (!gi.remote || !gi.gl || !gi.branch || /^(HEAD|main|master)$/.test(gi.branch)) return note('Нужны origin с подключённым GitLab и рабочая ветка (не main/master).', 7000); const title = await dialog({ title: 'Merge request', text: gi.remote.project + ': ' + gi.branch + ' → ветка по умолчанию', value: (gi.key ? gi.key + ' ' : '') + gi.branch.replace(/^[^/]+\//, '').replace(/[-_]/g, ' '), ok: 'Создать' }); if (!title) return; const a = { project: gi.remote.project, source: gi.branch, title: title.trim() }; if (!(await confirmBox('Создать merge request?', [a.project, a.source + ' → ветка по умолчанию', a.title], 'Создать'))) return; const r = await glUser(gi.gl.id, 'gl_create_mr', a); if (!r.ok) return note('GitLab: ' + r.error, 9000); const u = r.json && r.json.web_url; note('Merge request создан' + (u ? ': ' + u : ''), 10000); if (u) openWebTab(u, 'MR', gi.gl.id); });
@@ -1353,8 +1354,95 @@ async function workspaceDialog(root) {
       const termB = tools['Терминал здесь']; if (termB) termB.innerHTML = IC.svg('terminal', 15) + '<span>Терминал</span>';
       const clB = tools['В Claude']; if (clB) clB.innerHTML = IC.svg('sparkle', 15) + '<span>В Claude</span>';
       igInfo.style.cssText = 'margin-left:auto;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap;min-width:0;flex:1;text-align:right';
-      bar.style.flexWrap = 'nowrap'; bar.append(viewB, gitB, chkB, ...[termB, clB].filter(Boolean), badge, eolTag, igInfo);
+      bar.style.flexWrap = 'nowrap'; bar.append(viewB, gitB, chkB, ...[termB, clB].filter(Boolean), badge, eolTag);
     } let mt = null; monaco.editor.onDidChangeMarkers((uris) => { if (!cur || !uris.some((u) => u.toString() === cur.model.uri.toString())) return; clearTimeout(mt); mt = setTimeout(() => { if (cur) lens(cur); }, 200); });
+    // ---- branch, commit, pull, push of the selected repository
+    const markPicked = () => { for (const [p, row] of repoRows) row.style.background = p === picked ? 'var(--raise)' : ''; };
+    const pick = (p) => { picked = p; markPicked(); refreshGi(); };
+    const gitRun = (top, args) => runCmd('git', ['-C', top, ...args], { timeout: 120000 });
+    const gitFail = (what, r) => textModal(what + ': не получилось', (r.err + '\n' + r.out).trim() || 'git завершился с ошибкой без сообщения');
+    const repoNow = async () => {
+      if (!picked) { note('Выберите репозиторий в списке слева.', 6000); return null; }
+      const t = await gitRun(picked, ['rev-parse', '--show-toplevel']); if (t.code) { note('Это не git-репозиторий: ' + picked, 7000); return null; }
+      const top = t.out.trim(); const b = await gitRun(top, ['symbolic-ref', '--short', '-q', 'HEAD']);
+      return { top, dir: picked, branch: b.out.trim() };
+    };
+    const openIn = (g) => [...files.values()].filter((f) => f.root === g.dir || f.root === g.top);
+    // after pull the disk differs from what the editor holds: reload, or a later Ctrl+S would undo the pulled changes
+    const afterGit = async (g, reload) => {
+      infos.delete(g.dir); delete eolCache[g.dir];
+      for (const f of openIn(g)) {
+        if (reload && !f.dirty) { const t = await desktop.fs.readFile(f.full, 'utf8').catch(() => null); if (t !== null) { f.model.setValue(t); f.orig = f.model.getValue(); f.dirty = false; } }
+        gitInfo(f).then(showBlame);
+      }
+      if (reload && expanded.has(g.dir)) await loadRepoTree(g.dir);
+      drawTabs(); refreshGi();
+    };
+    const newBranch = async () => {
+      const g = await repoNow(); if (!g) return;
+      const n = await dialog({ title: 'Новая ветка в ' + nameOf(g.top), text: g.top + '\nОт ' + (g.branch ? 'ветки ' + g.branch : 'текущего коммита') + '. Незакоммиченные изменения перейдут в новую ветку.', value: '', ok: 'Создать' });
+      if (!n || !n.trim()) return;
+      if (!WT.isSafeBranch(n.trim())) return note('Имя ветки: латиница, цифры, «-», «_», «.», «/», без пробелов.', 8000);
+      const r = await gitRun(g.top, ['switch', '-c', n.trim()]); if (r.code) return gitFail('Создать ветку', r);
+      note('Создана ветка ' + n.trim(), 5000); await afterGit(g);
+    };
+    const commit = async () => {
+      const g = await repoNow(); if (!g) return;
+      const st = await gitRun(g.top, ['status', '--porcelain=v1', '-z', '--untracked-files=all']); if (st.code) return gitFail('Коммит', st);
+      const list = WT.parseStatus(st.out); if (!list.length) return note('Нечего коммитить: изменений нет.', 6000);
+      for (const e of list) { e.on = true; if (ED.isSecretFile(e.path)) { const t = await desktop.fs.readFile(joinP(g.top, ...e.path.split('/')), 'utf8').catch(() => ''); if (t && !/^\$ANSIBLE_VAULT;/.test(t)) { e.on = false; e.secret = true; } } }
+      const unsaved = openIn(g).filter((f) => f.dirty).map((f) => f.rel);
+      const done = await modal((b2, c2) => {
+        b2.appendChild(el('div', 'od-title', 'Коммит в ' + nameOf(g.top) + (g.branch ? ' · ' + g.branch : '')));
+        b2.appendChild(el('div', 'n', g.top));
+        if (unsaved.length) b2.appendChild(el('div', '', 'Не сохранены и в коммит не попадут: ' + unsaved.join(', '))).style.color = 'var(--warn)';
+        b2.appendChild(el('div', '', 'Какие файлы добавить в коммит'));
+        const box2 = el('div'); box2.style.cssText = 'max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px';
+        for (const e of list) { const row = el('label'); row.style.cssText = 'display:flex;gap:8px;align-items:center;padding:2px 6px;cursor:pointer'; const ch = el('input'); ch.type = 'checkbox'; ch.checked = e.on; ch.onchange = () => { e.on = ch.checked; }; const t = el('span', 'mono', e.kind + '  ' + e.path + (e.secret ? '  (секрет, не зашифрован)' : '')); t.style.cssText = 'font-size:12px;word-break:break-all'; row.append(ch, t); box2.appendChild(row); }
+        const msg = el('textarea'); msg.rows = 3; msg.placeholder = 'Название коммита'; msg.setAttribute('aria-label', 'Название коммита');
+        const row = el('div'); row.classList.add('od-foot'); const no = el('button', 'btn', 'Отмена'); no.onclick = () => c2(null); const yes = el('button', 'btn primary', 'Закоммитить');
+        yes.onclick = () => { if (!msg.value.trim()) return note('Введите название коммита.', 5000); if (!list.some((e) => e.on)) return note('Не отмечено ни одного файла.', 5000); c2(msg.value.trim()); };
+        row.append(no, yes); b2.append(box2, msg, row); msg.focus();
+      }, 640);
+      if (!done) return;
+      const sel = list.filter((e) => e.on); const all = sel.length === list.length;
+      const add = sel.filter((e) => e.unstaged);
+      if (add.length) { const r = await gitRun(g.top, ['--literal-pathspecs', 'add', '-A', ...(all ? [] : ['--', ...add.map((e) => e.path)])]); if (r.code) return gitFail('git add', r); }
+      const r = await gitRun(g.top, ['--literal-pathspecs', 'commit', '-m', done, ...(all ? [] : ['--', ...sel.flatMap((e) => (e.from ? [e.from, e.path] : [e.path]))])]);
+      if (r.code) return gitFail('Коммит', r);
+      note('Закоммичено файлов: ' + sel.length + '. ' + firstLine(r.out), 7000); await afterGit(g);
+    };
+    const pull = async () => {
+      const g = await repoNow(); if (!g) return;
+      const unsaved = openIn(g).filter((f) => f.dirty); if (unsaved.length) return note('Сначала сохраните файлы: ' + unsaved.map((f) => f.rel).join(', '), 8000);
+      note('git pull: ' + nameOf(g.top) + '…', 4000);
+      const r = await gitRun(g.top, ['pull', '--ff-only']);
+      if (r.code) return gitFail('Pull', /fast-forward|diverg/i.test(r.err) ? { out: r.out, err: 'Ваша ветка и ветка на сервере разошлись: нужен merge или rebase, сделайте это в терминале.\n\n' + r.err } : r);
+      note(firstLine(r.out) || 'Обновлено.', 7000); await afterGit(g, true);
+    };
+    const push = async () => {
+      const g = await repoNow(); if (!g) return;
+      if (!g.branch) return note('HEAD не на ветке: сначала создайте ветку.', 7000);
+      const up = await gitRun(g.top, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']);
+      const to = up.code ? '' : up.out.trim();
+      let remote = '';
+      if (!to) { const rm = (await gitRun(g.top, ['remote'])).out.split(/\r?\n/).filter(Boolean); remote = rm.includes('origin') ? 'origin' : rm[0]; if (!remote) return note('У репозитория нет remote: отправлять некуда.', 7000); }
+      const log = await gitRun(g.top, ['log', '--format=%h %s', '-n', '10', ...(to ? ['@{u}..HEAD'] : ['HEAD', '--not', '--remotes'])]);
+      const commits = log.out.split(/\r?\n/).filter(Boolean);
+      if (to && !commits.length) return note('Отправлять нечего: всё уже на сервере.', 6000);
+      if (!(await confirmBox('Отправить на сервер (push)?', [g.top, g.branch + ' → ' + (to || remote + '/' + g.branch + ' (новая ветка)'), ...(/^(main|master)$/.test(g.branch) ? ['Это основная ветка.'] : []), ...commits], 'Отправить'))) return;
+      note('git push…', 4000);
+      const r = await gitRun(g.top, to ? ['push'] : ['push', '-u', remote, g.branch]);
+      if (r.code) return gitFail('Push', r);
+      note('Отправлено: ' + g.branch, 6000); await afterGit(g);
+    };
+    {
+      const row = el('div'); row.classList.add('bar'); row.style.flexWrap = 'nowrap'; let busy = false;
+      for (const [t, tip, f] of [['+ Ветка', 'Создать ветку и переключиться на неё', newBranch], ['Коммит', 'Выбрать изменённые файлы и закоммитить', commit], ['Pull', 'Получить изменения с сервера (только fast-forward)', pull], ['Push', 'Отправить коммиты на сервер (спросит подтверждение)', push]]) {
+        const b = el('button', 'btn', t); b.title = tip; b.onclick = async () => { if (busy) return; busy = true; try { await f(); } catch (e) { note(t + ': ' + e.message, 9000); } finally { busy = false; } }; row.appendChild(b);
+      }
+      row.appendChild(igInfo); bar.after(row);
+    }
     const edOpts = () => ({ theme: monacoTheme(), automaticLayout: true, minimap: { enabled: true }, fontSize: DZ.clampSize(D().edit.size), fontFamily: DZ.monoCss(D().edit.family), fontLigatures: false, tabSize: 2, insertSpaces: true, detectIndentation: false, renderWhitespace: 'boundary', bracketPairColorization: { enabled: true }, guides: { indentation: true }, wordWrap: 'off', quickSuggestions: { other: true, strings: true, comments: false }, suggestOnTriggerCharacters: true, scrollBeyondLastLine: false, model: null });
     // Panes: one editor, or two side by side (files from different repositories visible at once). The tab strip is shared; a click shows the file in the active pane.
     function makePane() {
@@ -1366,7 +1454,7 @@ async function workspaceDialog(root) {
     }
     async function context(f) { const inf = await repoInfo(f.root); if (cur !== f) return; wsInfo = Object.assign({}, inf, { cur: f.rel }); refreshGi(); }
     function focusPane(p) {
-      pane = p; editor = p.editor; cur = p.cur; window.__odEditor = editor; for (const q of panes) q.host.style.borderColor = panes.length > 1 && q === p ? 'var(--accent)' : '';
+      pane = p; editor = p.editor; cur = p.cur; if (cur) { picked = cur.root; markPicked(); } window.__odEditor = editor; for (const q of panes) q.host.style.borderColor = panes.length > 1 && q === p ? 'var(--accent)' : '';
       if (cur) { const sec = ED.isSecretFile(cur.rel, cur.model.getValue()); badge.style.display = sec ? '' : 'none'; badge.textContent = sec ? 'Секретный файл: Claude его не видит' : ''; drawProblems(cur); showBlame(); context(cur); if (leftMode === 'outline') paintOutline(); }
       drawTabs();
     }
@@ -1431,7 +1519,7 @@ async function workspaceDialog(root) {
       c.workspaces = c.workspaces.filter((x) => x !== p); delete c.repoGroups[p]; expanded.delete(p); save(); paintRepos();
     }
     function paintRepos() {
-      tree.textContent = ''; subs.clear(); const q = rf.value.trim().toLowerCase();
+      tree.textContent = ''; subs.clear(); repoRows.clear(); const q = rf.value.trim().toLowerCase();
       const repos = c.workspaces.filter((p) => !q || p.toLowerCase().includes(q) || groupOf(p).toLowerCase().includes(q)); hdt.textContent = 'Репозитории: ' + c.workspaces.length + (q ? ' (показано ' + repos.length + ')' : '');
       if (!c.workspaces.length) { const e = el('div', 'n', 'Репозиториев пока нет. «+ Папка» добавляет один, «Из папки…» находит все репозитории внутри папки, «Клонировать» берёт из git. Папки из проводника можно перетащить сюда.'); e.style.cssText = 'padding:8px;line-height:1.5'; tree.appendChild(e); return; }
       const names = groupNames(); const sections = names.map((g) => [g, repos.filter((p) => groupOf(p) === g)]); sections.push(['', repos.filter((p) => !groupOf(p))]);
@@ -1445,9 +1533,9 @@ async function workspaceDialog(root) {
         dropOn(sec, g); if (shut) continue;
         for (const p of list) {
           const wrap = el('div'); sec.appendChild(wrap); const row = el('div'); row.draggable = true; row.addEventListener('dragstart', (ev) => { ev.dataTransfer.setData('text/plain', 'opsdeck-repo:' + p); ev.dataTransfer.effectAllowed = 'move'; });
-          row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:6px;cursor:pointer;margin-left:' + (hasHead ? 10 : 0) + 'px'; const open = expanded.has(p); const nm = el('span', '', (open ? '▾ ' : '▸ ') + nameOf(p)); nm.style.cssText = 'flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'; row.title = p; const more = el('span', '', '⋯'); more.title = 'Действия с репозиторием'; more.style.cssText = 'padding:0 6px'; more.onclick = (ev) => { ev.stopPropagation(); repoMenu(p); }; row.append(nm, more); wrap.appendChild(row);
+          row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:6px;cursor:pointer;margin-left:' + (hasHead ? 10 : 0) + 'px'; const open = expanded.has(p); const nm = el('span', '', (open ? '▾ ' : '▸ ') + nameOf(p)); nm.style.cssText = 'flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'; row.title = p; const more = el('span', '', '⋯'); more.title = 'Действия с репозиторием'; more.style.cssText = 'padding:0 6px'; more.onclick = (ev) => { ev.stopPropagation(); repoMenu(p); }; row.append(nm, more); wrap.appendChild(row); repoRows.set(p, row); if (p === picked) row.style.background = 'var(--raise)';
           const sub = el('div'); sub.style.display = open ? 'block' : 'none'; wrap.appendChild(sub); subs.set(p, sub); let loaded = false; const ensure = async () => { if (!loaded) { loaded = true; await loadRepoTree(p); } };
-          row.onclick = async () => { const o = sub.style.display === 'none'; sub.style.display = o ? 'block' : 'none'; nm.firstChild.textContent = (o ? '▾ ' : '▸ ') + nameOf(p); if (o) { expanded.add(p); await ensure(); } else expanded.delete(p); }; if (open) ensure();
+          row.onclick = async () => { pick(p); const o = sub.style.display === 'none'; sub.style.display = o ? 'block' : 'none'; nm.firstChild.textContent = (o ? '▾ ' : '▸ ') + nameOf(p); if (o) { expanded.add(p); await ensure(); } else expanded.delete(p); }; if (open) ensure();
         }
       }
     }
@@ -1477,7 +1565,7 @@ async function workspaceDialog(root) {
       res.textContent = ''; if (!rows.length) res.appendChild(el('div', 'n', lastErr && targets.length === 1 ? 'git grep: ' + lastErr : 'Ничего не найдено.')); if (total >= 300) res.appendChild(el('div', 'n', 'Показаны первые 300 совпадений.'));
       for (const { rp, h } of rows) { const d = el('div'); d.style.cssText = 'cursor:pointer;padding:2px 4px;border-bottom:1px solid var(--raise)'; d.appendChild(el('b', '', (targets.length > 1 ? nameOf(rp) + ' / ' : '') + h.file + ':' + h.line)); d.appendChild(el('div', 'n', h.text)); d.onclick = () => openFile(rp, h.file, h.line); res.appendChild(d); } };
     x.onclick = async () => { if ([...files.values()].some((f) => f.dirty) && !(await confirmBox('Есть несохранённые файлы', ['Закрыть всё без сохранения?'], 'Закрыть'))) return; for (const f of files.values()) f.model.dispose(); for (const p of panes) p.editor.dispose(); close(null); };
-    paintRepos(); drawTabs();
+    paintRepos(); drawTabs(); refreshGi();
     // What is open here, for the snapshot taken when the app closes (only while this editor is on screen).
     repoFilesNow = () => (box.isConnected ? [...files.values()].map((f) => ({ root: f.root, rel: f.rel, dirty: !!f.dirty })) : []);
     if (pendingRepoFiles) { const list = pendingRepoFiles; pendingRepoFiles = null; (async () => { for (const f of list) { try { await openFile(f.root, f.rel); } catch (e) { /* file gone */ } } })(); }
@@ -3487,9 +3575,9 @@ async function runCmd(cmd, args, opts) {
   let r;
   try {
     r = cp?.execFile ? await cp.execFile(cmd, args, Object.assign({ maxBuffer: 64e6 }, opts || {})) : await cp.exec([cmd, ...args].map(qa).join(' '), Object.assign({ maxBuffer: 64e6 }, opts || {}));
-  } catch (e) { return { out: String(e.stdout || ''), err: String(e.stderr || e.message || e) }; }
-  if (typeof r === 'string') return { out: r, err: '' };
-  return { out: String(r?.stdout ?? ''), err: String(r?.stderr ?? '') + (r?.error ? ' ' + (r.error.message || r.error) : '') };
+  } catch (e) { return { out: String(e.stdout || ''), err: String(e.stderr || e.message || e), code: 1 }; }
+  if (typeof r === 'string') return { out: r, err: '', code: 0 };
+  return { out: String(r?.stdout ?? ''), err: String(r?.stderr ?? '') + (r?.error ? ' ' + (r.error.message || r.error) : ''), code: r?.code ?? (r?.error ? 1 : 0) };
 }
 // Opens an http(s) link in the system browser (only http/https, never anything else).
 async function openUrl(u) {
