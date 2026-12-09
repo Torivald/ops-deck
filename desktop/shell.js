@@ -270,6 +270,9 @@ function init(o) {
   ipcMain.handle('shell:notify', (_e, n) => wrap(async () => notify(n)));
   ipcMain.handle('shell:busy', (_e, why) => wrap(async () => setBusy(why)));
   ipcMain.handle('shell:openCrashes', () => wrap(async () => { fs.mkdirSync(crashDir(), { recursive: true }); await shell.openPath(crashDir()); }));
+  ipcMain.handle('shell:reveal', (_e, p) => wrap(async () => { shell.showItemInFolder(String(p)); return true; }));
+  // Opens a file in the program Windows or the system associates with it; programs and scripts are never started from here.
+  ipcMain.handle('shell:open', (_e, p) => wrap(async () => { const f = String(p); if (/\.(exe|bat|cmd|com|msi|ps1|vbs|js|jse|wsf|lnk|scr|sh|appimage|app|jar|reg|hta)$/i.test(f)) throw new Error('программы и скрипты отсюда не запускаются'); const e = await shell.openPath(f); if (e) throw new Error(e); return true; }));
   ipcMain.handle('shell:trash', (_e, p) => wrap(async () => shell.trashItem(String(p))));
   ipcMain.handle('shell:encrypt', (_e, s) => wrap(async () => { if (!secretsInfo().ok) throw new Error('шифрование ОС недоступно'); return safeStorage.encryptString(String(s)).toString('base64'); }));
   ipcMain.handle('shell:decrypt', (_e, b) => wrap(async () => { if (!secretsInfo().ok) throw new Error('шифрование ОС недоступно'); return safeStorage.decryptString(Buffer.from(String(b), 'base64')); }));
