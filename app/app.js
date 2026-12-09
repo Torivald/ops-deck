@@ -1301,7 +1301,7 @@ async function workspaceDialog(root) {
   if (root && !c.workspaces.includes(root)) { c.workspaces.push(root); c.lastRepo = root; save(); }
   const files = new Map(); let cur = null; let editor = null; let blameRows = []; let extMarkers = {}; let pane = null; const panes = [];
   const rootNow = () => (cur && cur.root) || root || c.workspaces[0] || '';
-  let rhCrumb = null; let rhName = null; let rhBranch = null; let rhStat = null; let picked = root || ''; const repoRows = new Map(); // the repository the git buttons act on: the last clicked one or the open file's
+  let rhCrumb = null; let rhName = null; let rhBranch = null; let rhStat = null; let picked = root || (c.lastRepo && c.workspaces.includes(c.lastRepo) ? c.lastRepo : ''); const repoRows = new Map(); window.__pickedRepo = () => picked; // the repository the git buttons act on: the last clicked one or the open file's
   const git = (args, r) => runCmd('git', ['-C', r || rootNow(), ...args]);
   // Everything the editor knows about one repository (roles, variables, tags, file list, .editorconfig) is read once, when its first file is opened.
   const infos = new Map();
@@ -1363,7 +1363,7 @@ async function workspaceDialog(root) {
     } let mt = null; monaco.editor.onDidChangeMarkers((uris) => { if (!cur || !uris.some((u) => u.toString() === cur.model.uri.toString())) return; clearTimeout(mt); mt = setTimeout(() => { if (cur) lens(cur); }, 200); });
     // ---- branch, commit, pull, push of the selected repository
     const markPicked = () => { for (const [p, row] of repoRows) { const on = p === picked; row.style.background = on ? 'var(--sel)' : ''; row.style.boxShadow = on ? 'inset 2px 0 0 var(--accent)' : ''; } updateHeader(); };
-    const pick = (p) => { const ch = picked !== p; picked = p; markPicked(); refreshGi(); if (ch) onPicked(); };
+    const pick = (p) => { const ch = picked !== p; picked = p; if (ch && p) { c.lastRepo = p; save(); } markPicked(); refreshGi(); if (ch) onPicked(); };
     const gitRun = (top, args) => runCmd('git', ['-C', top, ...args], { timeout: 120000 });
     const gitFail = (what, r) => textModal(what + ': не получилось', (r.err + '\n' + r.out).trim() || 'git завершился с ошибкой без сообщения');
     const repoNow = async () => {
@@ -1914,7 +1914,20 @@ async function workspaceDialog(root) {
     const clBtn = el('button', 'btn small primary', 'Клонировать'); const addBtn = el('button', 'btn small', 'Репозитории ▾'); meta.append(metaT, clBtn, addBtn); rbar.style.display = 'none';
     clBtn.onclick = () => { const b = [...rbar.children].find((x) => x.textContent === 'Клонировать'); if (b) b.click(); };
     addBtn.onclick = () => desktop.Menu.popup([...rbar.children].filter((b) => b.textContent !== 'Клонировать').map((b) => ({ label: b.textContent.replace(/^\+ /, ''), click: () => b.click() }))).catch(() => {});
-    tree.style.cssText += ';flex:0 1 auto;max-height:36%;min-height:110px'; left.textContent = ''; left.append(rf, meta, tree, lptabs, lpbody);
+    tree.style.cssText += ';flex:0 1 auto;max-height:36%;min-height:110px'; left.textContent = '';
+    // drag handles: between the list and the work area (width) and between the repository list and its tabs (height); sizes are remembered
+    const mkSplit = (vertical, onMove, onReset) => { const h = el('div'); h.tabIndex = 0; h.setAttribute('role', 'separator'); h.setAttribute('aria-orientation', vertical ? 'vertical' : 'horizontal'); h.title = 'Потяните, чтобы изменить размер. Двойной клик: по умолчанию'; h.style.cssText = 'flex:none;display:flex;align-items:center;justify-content:center;touch-action:none;' + (vertical ? 'width:10px;cursor:col-resize' : 'height:10px;cursor:row-resize'); const g = el('div'); g.style.cssText = 'border-radius:2px;background:var(--line2);transition:background .12s;' + (vertical ? 'width:3px;height:44px' : 'height:3px;width:44px'); h.appendChild(g);
+      h.onmouseenter = () => { g.style.background = 'var(--accent)'; }; h.onmouseleave = () => { if (!h.__drag) g.style.background = 'var(--line2)'; };
+      h.onpointerdown = (e) => { h.__drag = true; g.style.background = 'var(--accent)'; try { h.setPointerCapture(e.pointerId); } catch (x) { /* no active pointer */ } e.preventDefault(); document.body.style.userSelect = 'none'; };
+      h.onpointermove = (e) => { if (h.__drag) onMove(e.clientX, e.clientY, false); };
+      h.onpointerup = (e) => { if (!h.__drag) return; h.__drag = false; g.style.background = 'var(--line2)'; document.body.style.userSelect = ''; try { h.releasePointerCapture(e.pointerId); } catch (x) { /* released */ } onMove(e.clientX, e.clientY, true); };
+      h.ondblclick = onReset; h.onkeydown = (e) => { const d = { ArrowLeft: -24, ArrowUp: -24, ArrowRight: 24, ArrowDown: 24 }[e.key]; if (d) { e.preventDefault(); onMove(null, null, true, d); } };
+      return h; };
+    const applyW = (w) => { body.style.gridTemplateColumns = (w ? w + 'px' : 'clamp(300px,24vw,460px)') + ' 10px minmax(0,1fr)'; };
+    const vsp = mkSplit(true, (x, y, fin, d) => { const r = body.getBoundingClientRect(); const cw = left.getBoundingClientRect().width; let w = d ? cw + d : x - r.left; w = Math.max(240, Math.min(w, r.width - 420)); c.splitW = Math.round(w); applyW(c.splitW); if (fin) save(); }, () => { c.splitW = 0; applyW(0); save(); });
+    const applyH = (h) => { if (h) { tree.style.flex = '0 0 ' + h + 'px'; tree.style.maxHeight = 'none'; } else { tree.style.flex = '0 1 auto'; tree.style.maxHeight = '36%'; } };
+    const hsp = mkSplit(false, (x, y, fin, d) => { const lr = left.getBoundingClientRect(); const tr = tree.getBoundingClientRect(); let h = d ? tr.height + d : y - tr.top; h = Math.max(70, Math.min(h, lr.height - 230)); c.splitH = Math.round(h); applyH(c.splitH); if (fin) save(); }, () => { c.splitH = 0; applyH(0); save(); });
+    left.append(rf, meta, tree, hsp, lptabs, lpbody); body.style.gap = '0'; body.insertBefore(vsp, right); applyW(+c.splitW || 0); applyH(+c.splitH || 0); right.style.paddingLeft = '2px'; left.style.paddingRight = '2px';
 
     // ---- «Изменения»: message, commit, what is in the index and what is not
     const chg = { staged: [], unstaged: [], conflicts: [] };
@@ -2146,12 +2159,19 @@ async function workspaceDialog(root) {
       const st = await desktop.fs.stat(full).catch(() => null); if (!st) return note('Файл недоступен: ' + rel, 7000); if ((st.size || 0) > 1.5e6) return showOther(rt, rel, full, st.size || 0, 'большой для правки (больше 1,5 МБ)');
       if (IMG.test(rel) && !/\.svg$/i.test(rel)) return showOther(rt, rel, full, st.size || 0, 'картинка');
       let text; try { text = await desktop.fs.readFile(full, 'utf8'); } catch (e) { return note('Не читается: ' + e.message, 7000); } if (text.includes('\0')) return showOther(rt, rel, full, st.size || 0, 'бинарный файл');
-      const model = monaco.editor.createModel(text, ED.languageFor(rel), monaco.Uri.file('/' + slug(rt) + '/' + rel)); const f = { root: rt, rel, full, model, dirty: false, orig: text, reveal: line || 0, lensDeco: [], gutterDeco: [], blameRows: [] }; files.set(full, f);
-      model.onDidChangeContent(() => { const d = model.getValue() !== f.orig; if (d !== f.dirty) { f.dirty = d; drawTabs(); } clearTimeout(f.t); f.t = setTimeout(() => diagnose(f), 350); });
-      const inf = await repoInfo(rt); const ec = inf.ecText ? ED.parseEditorConfig(inf.ecText, rel) : {}; f.ec = ec; const mo = {}; if (ec.indentStyle) mo.insertSpaces = ec.indentStyle === 'space'; if (typeof ec.indentSize === 'number') mo.tabSize = ec.indentSize; if (Object.keys(mo).length) model.updateOptions(mo);
-      // Line endings to write: as git stores the file (LF even when core.autocrlf shows CRLF on disk), else as the repository, else as the file.
-      { const ls = await git(['ls-files', '--eol', '--', rel], rt).catch(() => ({ out: '' })); const pe = ED.pickEol({ ec: ec.eol, fileIndex: ls.out, repo: await repoEol(rt), text }); f.eol = pe.eol; f.eolWhy = pe.why; model.setEOL(pe.eol === '\r\n' ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF); f.orig = model.getValue(); f.dirty = false; }
-      show(f); diagnose(f); gitInfo(f).then(showBlame);
+      let model = null; let f = null;
+      try {
+        const uri = monaco.Uri.file('/' + slug(rt) + '/' + rel); const stale = monaco.editor.getModel(uri); if (stale) stale.dispose(); // a model left over from an earlier open would make createModel fail
+        model = monaco.editor.createModel(text, ED.languageFor(rel), uri); f = { root: rt, rel, full, model, dirty: false, orig: text, reveal: line || 0, lensDeco: [], gutterDeco: [], blameRows: [] }; files.set(full, f);
+        model.onDidChangeContent(() => { const d = model.getValue() !== f.orig; if (d !== f.dirty) { f.dirty = d; drawTabs(); } clearTimeout(f.t); f.t = setTimeout(() => diagnose(f), 350); });
+        const inf = await repoInfo(rt); const ec = inf.ecText ? ED.parseEditorConfig(inf.ecText, rel) : {}; f.ec = ec; const mo = {}; if (ec.indentStyle) mo.insertSpaces = ec.indentStyle === 'space'; if (typeof ec.indentSize === 'number') mo.tabSize = ec.indentSize; if (Object.keys(mo).length) model.updateOptions(mo);
+        // Line endings to write: as git stores the file (LF even when core.autocrlf shows CRLF on disk), else as the repository, else as the file.
+        { const ls = await git(['ls-files', '--eol', '--', rel], rt).catch(() => ({ out: '' })); const pe = ED.pickEol({ ec: ec.eol, fileIndex: ls.out, repo: await repoEol(rt), text }); f.eol = pe.eol; f.eolWhy = pe.why; model.setEOL(pe.eol === '\r\n' ? monaco.editor.EndOfLineSequence.CRLF : monaco.editor.EndOfLineSequence.LF); f.orig = model.getValue(); f.dirty = false; }
+        show(f); diagnose(f); gitInfo(f).then(showBlame);
+        } catch (e) {
+        if (f) files.delete(full); if (model) { try { model.dispose(); } catch (x) { /* already gone */ } } drawTabs();
+        note('Не удалось открыть ' + rel + ': ' + (e && e.message ? e.message : e), 15000); dbgLog('openFile', rel + ': ' + (e && e.stack ? e.stack : e));
+      }
     }
     async function save() {
       if (!cur) return; const f = cur; { const rule = { trim: cfg().trimOnSave !== false }; if (f.eol) rule.eol = f.eol; for (const k of ['trim', 'eol', 'finalNewline']) if (f.ec && f.ec[k] !== undefined) rule[k] = f.ec[k]; const cv = f.model.getValue(); const t = ED.applyEditorConfig(cv, rule); if (t !== cv) f.model.setValue(t); } diagnose(f);
@@ -2996,7 +3016,19 @@ function toggleDock() {
     await launchProject(p, null, false, null, { dock: true });
     syncDock();
   };
+  const base = (p) => String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
+  const inDir = (d) => ({ name: base(d), dir: d, extraDirs: [], provider: 'claude' });
+  const curRepo = window.__pickedRepo ? window.__pickedRepo() : '';
+  const allRepos = cfg().workspaces || [];
+  const groups = cfg().repoGroups || {};
+  const byGroup = {}; for (const r of allRepos) (byGroup[groups[r] || ''] = byGroup[groups[r] || ''] || []).push(r);
+  const repoItems = (list) => list.map((r) => ({ label: base(r), click: () => start(inDir(r)) }));
+  const names = Object.keys(byGroup).filter(Boolean).sort();
   desktop.Menu.popup([
+    ...(curRepo ? [{ label: 'Claude рядом · в репозитории ' + base(curRepo), click: () => start(inDir(curRepo)) }] : []),
+    ...(allRepos.length ? [{ label: 'Claude рядом · в другом репозитории', submenu: names.length ? [...names.map((g) => ({ label: g, submenu: repoItems(byGroup[g]) })), ...repoItems(byGroup[''] || [])] : repoItems(allRepos) }] : []),
+    { label: 'Claude рядом · в выбранной папке…', click: async () => { const r = await pickDirectory('Папка, в которой запустить Claude'); if (r && r.path) start(inDir(r.path)); } },
+    { type: 'separator' },
     ...projs.map((p) => ({ label: 'Claude рядом · проект ' + p.name, click: () => start(p) })),
     { label: 'Claude рядом · в домашней папке', click: () => start({ name: 'дом', dir: '', extraDirs: [], provider: 'claude' }) },
   ]).catch(() => {});
@@ -6095,16 +6127,6 @@ async function permissionsPanel(action) {
   row.append(cp, close, mg, again); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
 }
 
-async function seedProjects() {
-  state.projects = state.projects || {};
-  if (Object.values(state.projects).some((p) => p.repo === 'https://github.com/Torivald/ops-deck')) return;
-  const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
-  const dir = home ? (home + '/Documents/ops-deck').replace(/\//g, isWin ? '\\' : '/') : '';
-  if (!dir) return;
-  S.addProject(state, { name: 'Ops Deck (разработка)', dir, provider: 'claude', repo: 'https://github.com/Torivald/ops-deck', promptFile: 'docs/handoff/0001-fixes-and-next.md', notes: 'Исправление ошибок приложения' });
-  save();
-}
-
 /* ---------- wiring ---------- */
 function icon() {
   const c = document.createElement('canvas'); c.width = c.height = 256; const g = c.getContext('2d');
@@ -6187,7 +6209,6 @@ async function main() {
   desktop.window.setOptions({ width: 1280, height: 800, minWidth: 900, minHeight: 560 }).catch(() => {});
   await load(); installDebugHooks(); await initDesign(); pruneLogs(); setInterval(pruneLogs, 3600e3); restoreSnippets().then(loadSources).catch(() => {});
   providers();
-  await seedProjects();
   render(); renderTabs(); setMode(['hosts', 'claude'].includes(state.ui.mode) ? state.ui.mode : (state.ui.baseMode || 'hosts'), true);
   if (!state.ui.wizardDone) setTimeout(wizard, 400);
   if (desktop.app && desktop.app.onCloseRequest) desktop.app.onCloseRequest(onCloseRequest);
