@@ -118,3 +118,9 @@ test('parseStatus: git status --porcelain -z, renames and untracked', () => {
   const out = [' M a.yml', 'R  new name.yml', 'old.yml', '?? x/y.txt', 'D  gone', ''].join(String.fromCharCode(0));
   assert.deepEqual(parseStatus(out).map((e) => [e.path, e.from, e.unstaged]), [['a.yml', undefined, true], ['new name.yml', 'old.yml', false], ['x/y.txt', undefined, true], ['gone', undefined, false]]);
 });
+
+test('isWinInvalidPath: names a Windows checkout cannot create', () => {
+  const { isWinInvalidPath } = require('../src/core/worktree');
+  for (const p of ['d/UNI_PG: System.json', 'a?.yml', 'dir./x', 'trail ', 'x/nul.txt', 'COM1']) assert.equal(isWinInvalidPath(p), true, p);
+  for (const p of ['d/UNI_PG - System.json', '.gitignore', 'console.log', 'inventories/uni/hosts']) assert.equal(isWinInvalidPath(p), false, p);
+});

@@ -37,3 +37,32 @@ test('session state and overview ordering', () => {
   const o = W.overview([{ id: 'a', alive: false, kind: 'ssh', title: 'a' }, { id: 'b', alive: true, got: true, lastOut: now - 9000, tail: 'Allow once? (y/n)', kind: 'claude', title: 'b' }, { id: 'c', alive: true, got: true, lastOut: now - 100, kind: 'claude', title: 'c' }], now);
   assert.deepStrictEqual(o.map((x) => x.id), ['b', 'c', 'a']);
 });
+
+test('parseBranches: local first, server branches only without a local one, origin/HEAD skipped', () => {
+  const out = ['refs/heads/feature/a\t \t', 'refs/heads/master\t*\t', 'refs/remotes/origin/HEAD\t \trefs/remotes/origin/master', 'refs/remotes/origin/feature/a\t \t', 'refs/remotes/origin/master\t \t', 'refs/remotes/origin/new\t \t', ''];
+  assert.deepEqual(W.parseBranches(out.join(String.fromCharCode(10))).map((b) => [b.name, !!b.remote, !!b.current]), [['feature/a', false, false], ['master', false, true], ['origin/new', true, false]]);
+});
+test('status summary for repository badges', () => {
+  const z = (...a) => a.join('\0') + '\0';
+  const s = W.statusSummary(z('## main...origin/main [ahead 2, behind 4]', ' M app.js', 'A  t.js', '?? new.txt', 'R  b.js', 'a.js', 'UU c.yml', '!! x.log'));
+  assert.deepStrictEqual(s, { branch: 'main', upstream: 'origin/main', ahead: 2, behind: 4, gone: false, changed: 4, staged: 2, untracked: 1, conflicts: 1 });
+  const c = W.statusSummary(z('## feat...origin/feat [gone]'));
+  assert.ok(c.gone && c.branch === 'feat' && !c.changed);
+  assert.strictEqual(W.statusSummary(z('## HEAD (no branch)')).branch, '');
+  assert.strictEqual(W.statusSummary(z('## No commits yet on main')).branch, 'main');
+  assert.strictEqual(W.statusSummary('').changed, 0);
+});
+test('parseStatus skips the -b header', () => {
+  const l = W.parseStatus('## main...origin/main [ahead 1]\0 M app.js\0');
+  assert.deepStrictEqual(l.map((e) => e.path), ['app.js']);
+});
+test('clone: safe address, name from address, "--" before the address', () => {
+  for (const u of ['git@gitlab.company.ru:cmss/cmss-playbooks.git', 'https://github.com/a/b.git', 'ssh://git@h:22/a/b', 'C:\\repos\\x', '/srv/git/x.git']) assert.ok(W.isSafeCloneUrl(u), u);
+  for (const u of ['', '--upload-pack=calc', '-oProxyCommand=x', 'a b', 'https://h/a\nb', 'justaword']) assert.ok(!W.isSafeCloneUrl(u), u);
+  assert.strictEqual(W.repoNameFromUrl('git@gitlab.company.ru:cmss/cmss-playbooks.git'), 'cmss-playbooks');
+  assert.strictEqual(W.repoNameFromUrl('https://github.com/a/b/'), 'b');
+  assert.strictEqual(W.repoNameFromUrl('C:\\repos\\x.git'), 'x');
+  assert.strictEqual(W.repoNameFromUrl('https://h/a/..'), '');
+  const a = W.cloneArgs(' git@h:a/b.git ', 'D:/w/b'); assert.deepStrictEqual(a.slice(-3), ['--', 'git@h:a/b.git', 'D:/w/b']);
+  assert.strictEqual(W.joinRepoPath('D:\\Work\\CMSS\\', 'x'), 'D:\\Work\\CMSS/x');
+});

@@ -232,4 +232,18 @@ function integrationFor(items, host) {
   const list = (items || []).filter((i) => !i.revoked); const h = String(host || '').toLowerCase();
   return list.find((i) => { try { return new URL(i.url).host.toLowerCase() === h; } catch (e) { return false; } }) || (list.length === 1 ? list[0] : null);
 }
-module.exports = { gitEol, detectEol, pickEol, eolName, parseRemote, keyFromText, integrationFor,  scanFile, scanReport, SCANNABLE,  outline, findSecrets, isSecretFile, parseHunksFull, hunkAt, revertHunk, parseLog, schemaKind, yamlKeys, schemaDiagnostics, schemaKeys, ansibleStrict, parseEditorConfig, pathSuggestions, applyEditorConfig, claudeAsk,  yamlDiagnostics, parseYamllint, parseAnsibleLint, parseDiffHunks, parseGrep, languageFor, ANSIBLE_KEYWORDS, ANSIBLE_MODULES, JINJA_FILTERS, TASK_SNIPPETS };
+// Tabs of the repositories that have open files, in opening order. Folders with the same name get their parent added.
+function repoTabs(files) {
+  const m = new Map();
+  for (const f of files) { const t = m.get(f.root) || { root: f.root, count: 0, dirty: false }; t.count++; if (f.dirty) t.dirty = true; m.set(f.root, t); }
+  const parts = (p) => String(p).split(/[\\/]+/).filter(Boolean);
+  const list = [...m.values()];
+  for (const t of list) {
+    const own = parts(t.root); const others = list.filter((o) => o !== t).map((o) => parts(o.root));
+    let n = 1; while (n < own.length && others.some((p) => p.slice(-n).join('/') === own.slice(-n).join('/'))) n++;
+    t.label = own.slice(-n).join('/');
+  }
+  return list;
+}
+
+module.exports = { repoTabs, gitEol, detectEol, pickEol, eolName, parseRemote, keyFromText, integrationFor,  scanFile, scanReport, SCANNABLE,  outline, findSecrets, isSecretFile, parseHunksFull, hunkAt, revertHunk, parseLog, schemaKind, yamlKeys, schemaDiagnostics, schemaKeys, ansibleStrict, parseEditorConfig, pathSuggestions, applyEditorConfig, claudeAsk,  yamlDiagnostics, parseYamllint, parseAnsibleLint, parseDiffHunks, parseGrep, languageFor, ANSIBLE_KEYWORDS, ANSIBLE_MODULES, JINJA_FILTERS, TASK_SNIPPETS };

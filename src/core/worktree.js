@@ -95,13 +95,69 @@ function overview(tabs, now) {
 function parseStatus(out) {
   const f = String(out || '').split('\0'); const list = [];
   for (let i = 0; i < f.length; i++) {
-    if (f[i].length < 4) continue;
+    if (f[i].length < 4 || f[i].startsWith('## ')) continue; // "## branch…" is the header of `status -b`
     const x = f[i][0], y = f[i][1];
-    const e = { path: f[i].slice(3), kind: x === '?' ? 'новый' : /U/.test(x + y) ? 'конфликт' : x === 'D' || y === 'D' ? 'удалён' : x === 'R' ? 'переименован' : x === 'A' ? 'добавлен' : 'изменён', unstaged: y !== ' ' };
+    const e = { path: f[i].slice(3), xy: x + y, kind: x === '?' ? 'новый' : /U/.test(x + y) ? 'конфликт' : x === 'D' || y === 'D' ? 'удалён' : x === 'R' ? 'переименован' : x === 'A' ? 'добавлен' : 'изменён', unstaged: y !== ' ' };
     if (x === 'R' || x === 'C') { const from = f[++i]; if (x === 'R') e.from = from; }
     list.push(e);
   }
   return list;
 }
 
-module.exports = { parseStatus, slug, suggestBranch, isSafeBranch, worktreePath, addArgs, removeArgs, branchDeleteArgs, parseWorktreeList, ownWorktrees, isOurs, removalRisk, sessionState, overview, ATTENTION };
+// `git status --porcelain -b -z` -> what the repository list shows as badges: changed files, conflicts, commits ahead/behind the server.
+const CONFLICT_XY = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+function statusSummary(out) {
+  const f = String(out || '').split('\0');
+  const s = { branch: '', upstream: '', ahead: 0, behind: 0, gone: false, changed: 0, staged: 0, untracked: 0, conflicts: 0 };
+  for (let i = 0; i < f.length; i++) {
+    const x = f[i]; if (!x) continue;
+    if (x.startsWith('## ')) {
+      const m = /^## (?:No commits yet on |Initial commit on )?(.+?)(?:\.\.\.(\S+))?(?: \[(.+)\])?$/.exec(x); if (!m) continue;
+      s.branch = /^HEAD \(no branch\)$/.test(m[1]) ? '' : m[1]; s.upstream = m[2] || '';
+      const a = /ahead (\d+)/.exec(m[3] || ''); const b = /behind (\d+)/.exec(m[3] || '');
+      s.ahead = a ? +a[1] : 0; s.behind = b ? +b[1] : 0; s.gone = /gone/.test(m[3] || '');
+      continue;
+    }
+    if (x.length < 4) continue;
+    const xy = x.slice(0, 2);
+    if (xy === '!!') continue;
+    if (xy[0] === 'R' || xy[0] === 'C') i++; // the old name follows as its own field
+    if (xy === '??') { s.untracked++; s.changed++; continue; }
+    if (CONFLICT_XY.has(xy)) { s.conflicts++; continue; }
+    s.changed++; if (xy[0] !== ' ') s.staged++;
+  }
+  return s;
+}
+
+// Names Windows cannot create (a repository made on Linux may hold them): reserved characters, a trailing dot or space, device names.
+function isWinInvalidPath(p) {
+  return String(p).split('/').some((s) => /[<>:"|?*\\\x00-\x1f]|[. ]$/.test(s) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9]|conin\$|conout\$) *(\.|$)/i.test(s));
+}
+
+// `git for-each-ref --format=BRANCH_FORMAT refs/heads refs/remotes` -> local branches, then server branches with no local one.
+const BRANCH_FORMAT = '%(refname)%09%(HEAD)%09%(symref)';
+function parseBranches(out) {
+  const local = []; const remote = [];
+  for (const line of String(out || '').split(/\r?\n/)) {
+    const [ref, head, symref] = line.split('\t');
+    if (!ref || symref) continue; // origin/HEAD only points at another branch
+    if (ref.startsWith('refs/heads/')) local.push({ name: ref.slice(11), current: head === '*' });
+    else if (ref.startsWith('refs/remotes/')) remote.push({ name: ref.slice(13), remote: true });
+  }
+  const have = new Set(local.map((b) => b.name));
+  return [...local, ...remote.filter((b) => !have.has(b.name.slice(b.name.indexOf('/') + 1)))];
+}
+
+
+// ---- cloning: name from the address, safe address, argument list ----
+// A leading "-" would be read by git as an option (--upload-pack=… runs a command), so such addresses are refused and "--" precedes them.
+function isSafeCloneUrl(u) { const s = String(u || '').trim(); return !!s && !/^-/.test(s) && !/[\s\x00-\x1f]/.test(s) && s.length < 1000 && /^(?:[a-z][a-z0-9+.-]*:\/\/|[^\s:@\/]+@[^\s:]+:|[\/~.]|[A-Za-z]:[\\\/])/i.test(s); }
+function repoNameFromUrl(u) {
+  const s = String(u || '').trim().replace(/[\\/]+$/, '').replace(/\.git$/i, '');
+  const n = s.split(/[\\/:]/).pop() || '';
+  return /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(n) && !n.includes('..') ? n : '';
+}
+const cloneArgs = (url, dest) => ['clone', '-c', 'core.autocrlf=input', '--', String(url).trim(), dest];
+const joinRepoPath = (root, name) => String(root || '').replace(/[\\/]+$/, '') + '/' + name;
+
+module.exports = { isSafeCloneUrl, repoNameFromUrl, cloneArgs, joinRepoPath, BRANCH_FORMAT, parseBranches, isWinInvalidPath, parseStatus, statusSummary, slug, suggestBranch, isSafeBranch, worktreePath, addArgs, removeArgs, branchDeleteArgs, parseWorktreeList, ownWorktrees, isOurs, removalRisk, sessionState, overview, ATTENTION };

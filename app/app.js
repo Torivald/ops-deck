@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, whatsnew: WN, changelog: CHANGELOG_MD, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK, ansible: AN, sftp: FB, validate: VAL, editor: ED, worktree: WT, activity: ACT, hostdiag: HD , design: DZ, icons: IC } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, whatsnew: WN, changelog: CHANGELOG_MD, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK, ansible: AN, sftp: FB, validate: VAL, editor: ED, worktree: WT, conflicts: CF, gitops: GO, gitgraph: GG, activity: ACT, hostdiag: HD , design: DZ, icons: IC } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // el(tag, cls, text): text may start with '::name ' to put a line icon before the label ('::play Запуск').
@@ -1295,7 +1295,7 @@ const afterCls = (() => { const m = new Map(); let n = 0; let sheet = null; retu
 function relAge(ms) { if (!ms) return ''; const d = Math.floor((Date.now() - ms) / 864e5); return d <= 0 ? 'сегодня' : d < 30 ? d + ' дн. назад' : d < 365 ? Math.floor(d / 30) + ' мес. назад' : Math.floor(d / 365) + ' г. назад'; }
 async function workspaceDialog(root) {
   const monaco = await loadMonaco(); if (!monaco) return note('Редактор репозиториев работает в приложении (Electron). Здесь доступно простое окно правки.', 9000);
-  const c = cfg(); c.workspaces = c.workspaces || []; c.repoGroups = c.repoGroups || {}; c.repoGroupList = c.repoGroupList || [];
+  const c = cfg(); c.workspaces = c.workspaces || []; c.repoGroups = c.repoGroups || {}; c.repoGroupList = c.repoGroupList || []; c.cloneRoots = c.cloneRoots || {}; c.cloneRecent = c.cloneRecent || [];
   const nameOf = (p) => String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
   const slug = (p) => String(p).replace(/[^\w.-]+/g, '_');
   if (root && !c.workspaces.includes(root)) { c.workspaces.push(root); c.lastRepo = root; save(); }
@@ -1320,7 +1320,7 @@ async function workspaceDialog(root) {
     const rf = el('input'); rf.placeholder = 'Фильтр репозиториев'; const rbar = el('div'); rbar.classList.add('bar'); const sq = el('input'); sq.placeholder = 'Поиск по тексту (Enter)'; const scope = el('select'); for (const [v, l] of [['repo', 'в репозитории'], ['group', 'в группе'], ['all', 'во всех']]) { const o = el('option', '', l); o.value = v; scope.appendChild(o); } const sbar = el('div'); sbar.style.cssText = 'display:flex;gap:4px'; sq.style.flex = '1'; sbar.append(sq, scope); const tree = el('div'); tree.style.cssText = 'overflow:auto;flex:1;font-size:13px;border:1px solid var(--line2);border-radius:8px;padding:4px'; const res = el('div'); res.style.cssText = 'display:none;overflow:auto;flex:1;font-size:12px'; const nf = el('button', 'btn', 'Новый файл'); const lt = el('div'); lt.style.cssText = 'display:flex;gap:4px'; const bF = el('button', 'tab pin on', 'Файлы'); const bO = el('button', 'tab pin', 'Структура'); lt.append(bF, bO); const outl = el('div'); outl.style.cssText = 'display:none;overflow:auto;flex:1;font-size:12px;border:1px solid var(--line2);border-radius:8px;padding:4px'; left.append(lt, rf, rbar, sbar, tree, res, outl); let leftMode = 'files';
     const paintOutline = () => { outl.textContent = ''; if (!cur) { outl.appendChild(el('div', 'n', 'Откройте файл.')); return; } const o = ED.outline(cur.model.getValue()); if (!o.length) outl.appendChild(el('div', 'n', 'Play, задач и ролей не найдено.')); for (const it of o) { const d = el('div', '', (it.kind === 'play' ? 'плейбук: ' : it.kind === 'role' ? 'роль: ' : it.kind === 'include' ? '↪ ' : '• ') + it.label); d.style.cssText = 'cursor:pointer;padding:1px 4px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-left:' + it.depth * 12 + 'px;' + (it.kind === 'play' ? 'font-weight:600' : ''); d.title = 'строка ' + it.line; d.onclick = () => { editor.revealLineInCenter(it.line); editor.setPosition({ lineNumber: it.line, column: 1 }); editor.focus(); }; outl.appendChild(d); } };
     const setLeft = (m) => { leftMode = m; bF.classList.toggle('on', m === 'files'); bO.classList.toggle('on', m === 'outline'); sq.style.display = m === 'files' ? '' : 'none'; sbar.style.display = rf.style.display = rbar.style.display = m === 'files' ? '' : 'none'; tree.style.display = m === 'files' ? 'block' : 'none'; res.style.display = 'none'; outl.style.display = m === 'outline' ? 'block' : 'none'; if (m === 'outline') paintOutline(); }; bF.onclick = () => setLeft('files'); bO.onclick = () => setLeft('outline');
-    const tabs = el('div'); tabs.classList.add('bar'); const bar = el('div'); bar.classList.add('bar'); const hostWrap = el('div'); hostWrap.style.cssText = 'flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr);gap:6px'; const prob = el('div'); prob.style.cssText = 'font-size:12px;max-height:14vh;overflow:auto'; const bar2 = el('div'); bar2.classList.add('bar'); right.append(tabs, bar, bar2, hostWrap, prob);
+    const tabs = el('div'); tabs.classList.add('bar'); const bar = el('div'); bar.classList.add('bar'); const hostWrap = el('div'); hostWrap.style.cssText = 'flex:1;min-height:0;display:grid;grid-template-columns:minmax(0,1fr);gap:6px'; const prob = el('div'); prob.style.cssText = 'font-size:12px;max-height:14vh;overflow:auto'; const bar2 = el('div'); bar2.classList.add('bar'); const rtabs = el('div'); rtabs.classList.add('bar'); rtabs.style.cssText = 'display:none;border-bottom:1px solid var(--line)'; right.append(rtabs, tabs, bar, bar2, hostWrap, prob);
     const saveBtn = el('button', 'btn primary', 'Сохранить (Ctrl+S)'); const splitBtn = el('button', 'btn', 'Две панели'); splitBtn.title = 'Второй редактор рядом: файлы из разных репозиториев видны одновременно (клик по файлу открывает его в активной панели)'; const blBtn = el('button', 'btn', 'Автор строки: вкл'); let blameOn = true; const tools = {}; bar.append(saveBtn); bar2.style.display = 'none';
     // Line endings of the open file: shown next to the toolbar, switched in «Вид».
     const eolTag = el('span', 'tag'); eolTag.style.cssText = 'cursor:default;flex:none'; const paintEol = () => { if (!cur || !cur.eol) { eolTag.style.display = 'none'; return; } eolTag.style.display = ''; eolTag.textContent = ED.eolName(cur.eol); eolTag.title = 'Концы строк при сохранении: ' + ED.eolName(cur.eol) + ' (' + (cur.eolWhy || '') + '). Сменить: «Вид».'; eolTag.className = 'tag' + (cur.eol === '\r\n' ? ' prod' : ''); };
@@ -1337,7 +1337,12 @@ async function workspaceDialog(root) {
     mkb('Проверить весь репозиторий', 'Те же проверки по всем yaml/json/ini/j2 файлам открытого репозитория: сводка по правилам и примеры строк (значения секретов не показываются)', async () => { if (!cur) return note('Откройте любой файл репозитория.', 5000); note('Проверяю файлы…', 4000); const out = []; const rr = cur.root; for (const rel of ((await repoInfo(rr)).files || []).filter((f) => ED.SCANNABLE.test(f))) { let t; try { const full = joinP(rr, ...rel.split('/')); const st = await desktop.fs.stat(full); if ((st.size || 0) > 1.5e6) continue; t = await desktop.fs.readFile(full, 'utf8'); } catch (e) { continue; } if (t.includes('\0')) continue; out.push({ rel, issues: ED.scanFile(rel, t, (x, o) => window.jsyaml.load(x, o), { strict: !!cfg().strictAnsible }) }); } const rep = ED.scanReport(out); try { await navigator.clipboard.writeText(rep); } catch (e) { /* ignore */ } await textModal('Проверка репозитория (отчёт скопирован в буфер)', rep); });
     const bar3 = el('div'); bar3.classList.add('bar'); bar3.style.display = 'none'; bar2.after(bar3); const igInfo = el('span', 'n', 'Читаю ветку…'); const gi = { branch: '', key: '', remote: null, gl: null, jira: null };
     const mk3 = (t, tip, f) => { const b = el('button', 'btn', t); b.title = tip; b.onclick = f; tools[t] = b; return b; };
-    const refreshGi = async () => { const r = picked || rootNow(); if (!picked) { igInfo.textContent = 'Выберите репозиторий в списке слева'; return; } Object.assign(gi, { branch: '', key: '', remote: null, gl: null }); try { gi.branch = (await git(['rev-parse', '--abbrev-ref', 'HEAD'], r)).out.trim(); gi.remote = ED.parseRemote((await git(['remote', 'get-url', 'origin'], r)).out.trim()); gi.key = ED.keyFromText(gi.branch); gi.gl = gi.remote ? ED.integrationFor(IG.list(state, 'gitlab'), gi.remote.host) : null; gi.jira = IG.list(state, 'jira').filter((i) => !i.revoked)[0] || null; } catch (e) { /* no git */ } igInfo.textContent = nameOf(r) + ': ' + (gi.branch ? 'ветка ' + gi.branch : 'не git-репозиторий') + (gi.key ? ' · задача ' + gi.key : '') + (gi.remote ? ' · ' + gi.remote.project + (gi.gl ? ' (' + gi.gl.name + ')' : ' (GitLab не подключён)') : ''); };
+    const gbtn = {}; const gop = el('div'); gop.style.cssText = 'display:none;align-items:center;gap:10px;padding:6px 10px;border:1px solid var(--prodline);background:var(--prodbg);color:var(--prod);border-radius:8px;font-size:12px;flex-wrap:wrap'; const gsync = el('div'); gsync.style.cssText = 'display:none;align-items:center;gap:10px;padding:6px 10px;border:1px solid var(--selline);background:var(--sel);border-radius:8px;font-size:12px;flex-wrap:wrap';
+    // Pull and Push show how many commits are waiting; the one that has work to do is highlighted.
+    const paintGitBtns = () => { if (!gbtn.Pull) return; gbtn.Pull.textContent = 'Pull' + (gi.behind ? ' ↓' + gi.behind : ''); gbtn.Push.textContent = 'Push' + (gi.ahead ? ' ↑' + gi.ahead : ''); gbtn.Pull.classList.toggle('primary', gi.behind > 0); gbtn.Push.classList.toggle('primary', gi.ahead > 0 && !gi.behind);
+      gsync.textContent = ''; if (gi.behind > 0) { gsync.style.display = 'flex'; const go = el('button', 'btn small primary', 'Подтянуть'); go.onclick = () => gbtn.Pull.click(); const sh = el('button', 'btn small', 'Показать'); sh.onclick = async () => { const r = await git(['log', '--format=%h  %an, %ar%n    %s', '-n', '40', 'HEAD..@{u}'], picked); textModal('Новые коммиты на сервере', (r.out || r.err || 'Пусто').trim()); }; gsync.append(el('b', '', 'На сервере новых коммитов: ' + gi.behind + '.'), el('span', '', gi.ahead ? 'У вас не отправлено: ' + gi.ahead + '. Ветки разошлись, Pull (только fast-forward) не сработает: нужен merge или rebase.' : 'Pull заберёт их (fast-forward).'), go, sh); } else gsync.style.display = 'none';
+      gop.textContent = ''; if (gi.op || gi.conf) { gop.style.display = 'flex'; const ot = (CF.OPS[gi.op] || {}).title || 'слияние'; gop.appendChild(el('b', '', gi.conf ? 'Идёт ' + ot + ': файлов с конфликтом ' + gi.conf : 'Идёт ' + ot + ': конфликты разрешены, осталось завершить')); const act = async (f) => { const g = await repoNow(); if (g) await f(g); }; if (gi.conf) { const b = el('button', 'btn small primary', 'Разрешить конфликты'); b.onclick = () => act(conflictDialog); gop.appendChild(b); } else if (gi.op) { const b = el('button', 'btn small primary', 'Завершить ' + ot); b.onclick = () => act((g) => finishOp(g, gi.op)); gop.appendChild(b); } if (gi.op) { const b = el('button', 'btn small', 'Отменить ' + ot); b.onclick = () => act((g) => abortOp(g, gi.op)); gop.appendChild(b); } } else gop.style.display = 'none'; };
+    const refreshGi = async () => { const r = picked || rootNow(); if (!picked) { igInfo.textContent = 'Выберите репозиторий в списке слева'; return; } Object.assign(gi, { branch: '', key: '', remote: null, gl: null, ahead: 0, behind: 0, conf: 0, op: '' }); try { gi.branch = (await git(['rev-parse', '--abbrev-ref', 'HEAD'], r)).out.trim(); gi.remote = ED.parseRemote((await git(['remote', 'get-url', 'origin'], r)).out.trim()); gi.key = ED.keyFromText(gi.branch); gi.gl = gi.remote ? ED.integrationFor(IG.list(state, 'gitlab'), gi.remote.host) : null; gi.jira = IG.list(state, 'jira').filter((i) => !i.revoked)[0] || null; const ss = WT.statusSummary((await git(['status', '--porcelain', '-b', '-z', '--untracked-files=normal'], r)).out); gi.ahead = ss.ahead; gi.behind = ss.behind; gi.conf = ss.conflicts; gi.op = await opInfo(r); repoStat.set(r, ss); renderBadge(r); } catch (e) { /* no git */ } paintGitBtns(); igInfo.textContent = nameOf(r) + ': ' + (gi.branch ? 'ветка ' + gi.branch : 'не git-репозиторий') + (gi.key ? ' · задача ' + gi.key : '') + (gi.remote ? ' · ' + gi.remote.project + (gi.gl ? ' (' + gi.gl.name + ')' : ' (GitLab не подключён)') : ''); };
     mk3('Задача Jira', 'Задача из имени ветки: статус, исполнитель, ссылка', async () => { if (!gi.key) return note('В имени ветки нет ключа задачи (например PROJ-123).', 7000); if (!gi.jira) return note('Jira не подключена: Интеграции.', 7000); const r = await jiraCall(gi.jira.id, { method: 'GET', path: '/issue/' + encodeURIComponent(gi.key) + '?fields=summary,status,assignee,priority' }); if (!r.ok) return note('Jira: ' + (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || ''), 8000); const f = (r.json && r.json.fields) || {}; const link = String(gi.jira.url).replace(/\/+$/, '') + '/browse/' + gi.key; await modal((b2, c2) => { b2.appendChild(el('b', '', gi.key + ' · ' + (f.summary || ''))); for (const [k, v] of [['Статус', f.status && f.status.name], ['Исполнитель', f.assignee && f.assignee.displayName], ['Приоритет', f.priority && f.priority.name]]) b2.appendChild(el('div', 'n', k + ': ' + (v || 'нет'))); const row = el('div'); row.classList.add('od-foot'); const op = el('button', 'btn', 'Открыть в Jira'); op.onclick = () => openWebTab(link, gi.key, gi.jira.id); const x = el('button', 'btn', 'Закрыть'); x.onclick = () => c2(null); row.append(op, x); b2.appendChild(row); }, 560); });
     mk3('MR и пайплайны', 'Панель GitLab на проекте и ветке этого репозитория', async () => { if (!gi.remote) return note('У репозитория нет origin.', 6000); if (!gi.gl) return note('Для ' + gi.remote.host + ' нет интеграции GitLab: Интеграции.', 7000); minimize(); await gitlabDialog(gi.gl.id, { project: gi.remote.project, ref: gi.branch, tab: 'mrs' }); });
     mk3('Создать MR', 'Merge request из текущей ветки (спросит подтверждение)', async () => { if (!gi.remote || !gi.gl || !gi.branch || /^(HEAD|main|master)$/.test(gi.branch)) return note('Нужны origin с подключённым GitLab и рабочая ветка (не main/master).', 7000); const title = await dialog({ title: 'Merge request', text: gi.remote.project + ': ' + gi.branch + ' → ветка по умолчанию', value: (gi.key ? gi.key + ' ' : '') + gi.branch.replace(/^[^/]+\//, '').replace(/[-_]/g, ' '), ok: 'Создать' }); if (!title) return; const a = { project: gi.remote.project, source: gi.branch, title: title.trim() }; if (!(await confirmBox('Создать merge request?', [a.project, a.source + ' → ветка по умолчанию', a.title], 'Создать'))) return; const r = await glUser(gi.gl.id, 'gl_create_mr', a); if (!r.ok) return note('GitLab: ' + r.error, 9000); const u = r.json && r.json.web_url; note('Merge request создан' + (u ? ': ' + u : ''), 10000); if (u) openWebTab(u, 'MR', gi.gl.id); });
@@ -1370,7 +1375,7 @@ async function workspaceDialog(root) {
     const openIn = (g) => [...files.values()].filter((f) => f.root === g.dir || f.root === g.top);
     // after pull the disk differs from what the editor holds: reload, or a later Ctrl+S would undo the pulled changes
     const afterGit = async (g, reload) => {
-      infos.delete(g.dir); delete eolCache[g.dir];
+      infos.delete(g.dir); delete eolCache[g.dir]; queueStat(g.dir, true);
       for (const f of openIn(g)) {
         if (reload && !f.dirty) { const t = await desktop.fs.readFile(f.full, 'utf8').catch(() => null); if (t !== null) { f.model.setValue(t); f.orig = f.model.getValue(); f.dirty = false; } }
         gitInfo(f).then(showBlame);
@@ -1386,11 +1391,58 @@ async function workspaceDialog(root) {
       const r = await gitRun(g.top, ['switch', '-c', n.trim()]); if (r.code) return gitFail('Создать ветку', r);
       note('Создана ветка ' + n.trim(), 5000); await afterGit(g);
     };
+    const switchBranch = async (g, b) => {
+      // an unsaved file would be written over the other branch by the next Ctrl+S
+      const unsaved = openIn(g).filter((f) => f.dirty); if (unsaved.length) return note('Сначала сохраните файлы: ' + unsaved.map((f) => f.rel).join(', '), 8000);
+      const r = await gitRun(g.top, ['switch', ...(b.remote ? ['--track'] : []), b.name]); if (r.code) return gitFail('Переключить ветку', r);
+      await afterGit(g, true);
+      const gone = []; for (const f of openIn(g)) if (!(await desktop.fs.exists(f.full).catch(() => true))) gone.push(f.rel);
+      note('Переключено на ' + (b.remote ? b.name.slice(b.name.indexOf('/') + 1) : b.name) + (gone.length ? '. В этой ветке нет открытых файлов: ' + gone.join(', ') : ''), gone.length ? 12000 : 5000);
+    };
+    const branches = async () => {
+      const g = await repoNow(); if (!g) return;
+      const read = async () => WT.parseBranches((await gitRun(g.top, ['for-each-ref', '--format=' + WT.BRANCH_FORMAT, 'refs/heads', 'refs/remotes'])).out);
+      let list = await read();
+      const act = await modal((b2, c2) => {
+        b2.appendChild(el('div', 'od-title', 'Ветки: ' + nameOf(g.top)));
+        b2.appendChild(el('div', 'n', g.branch ? 'Сейчас: ' + g.branch : 'HEAD не на ветке'));
+        const top = el('div'); top.classList.add('bar');
+        const mk = el('button', 'btn primary', 'Создать новую и переключиться…'); mk.onclick = () => c2({ create: true });
+        const fe = el('button', 'btn', 'Fetch'); fe.title = 'git fetch --all --prune: получить список веток с сервера. Ваши файлы не меняются.';
+        top.append(mk, fe);
+        const q = el('input'); q.placeholder = 'Поиск ветки'; q.setAttribute('aria-label', 'Поиск ветки');
+        const pl = el('div', 'panel'); pl.style.cssText = 'max-height:50vh;overflow:auto';
+        const draw = () => {
+          pl.textContent = ''; const f = q.value.trim().toLowerCase(); const shown = list.filter((x) => x.name.toLowerCase().includes(f));
+          for (const x of shown) {
+            const row = el('div', 'row host'); const nm = el('span', 'mono', x.name); nm.style.cssText = 'flex:1;word-break:break-all'; row.appendChild(nm);
+            if (x.current) row.appendChild(el('span', 'tag', 'текущая')); else { if (x.remote) row.appendChild(el('span', 'tag', 'на сервере')); row.style.cursor = 'pointer'; row.onclick = () => c2({ to: x }); }
+            pl.appendChild(row);
+          }
+          if (!shown.length) pl.appendChild(el('div', 'od-sub', 'Ничего не найдено')).style.padding = '10px';
+        };
+        fe.onclick = async () => {
+          fe.disabled = true; fe.textContent = 'Fetch…';
+          const r = await gitRun(g.top, ['fetch', '--all', '--prune']);
+          if (r.code) gitFail('Fetch', r); else { list = await read(); draw(); note('Список веток обновлён.', 4000); }
+          fe.disabled = false; fe.textContent = 'Fetch';
+        };
+        q.oninput = draw; draw();
+        const ft = el('div', 'od-foot'); const no = el('button', 'btn', 'Закрыть'); no.onclick = () => c2(null); ft.appendChild(no);
+        b2.append(top, q, pl, ft); setTimeout(() => q.focus(), 0);
+      }, 640);
+      if (!act) return;
+      if (act.create) return newBranch();
+      return switchBranch(g, act.to);
+    };
     const commit = async () => {
       const g = await repoNow(); if (!g) return;
       const st = await gitRun(g.top, ['status', '--porcelain=v1', '-z', '--untracked-files=all']); if (st.code) return gitFail('Коммит', st);
       const list = WT.parseStatus(st.out); if (!list.length) return note('Нечего коммитить: изменений нет.', 6000);
-      for (const e of list) { e.on = true; if (ED.isSecretFile(e.path)) { const t = await desktop.fs.readFile(joinP(g.top, ...e.path.split('/')), 'utf8').catch(() => ''); if (t && !/^\$ANSIBLE_VAULT;/.test(t)) { e.on = false; e.secret = true; } } }
+      // git for Windows refuses a commit of selected files if HEAD holds a name Windows cannot create, so the check is off for such a repository only
+      const odd = isWin && (await gitRun(g.top, ['ls-tree', '-r', '-z', '--name-only', 'HEAD'])).out.split(String.fromCharCode(0)).some(WT.isWinInvalidPath);
+      const ntfs = odd ? ['-c', 'core.protectNTFS=false'] : [];
+      for (const e of list) { e.winName = isWin && e.kind === 'удалён' && WT.isWinInvalidPath(e.path); e.on = !e.winName; if (ED.isSecretFile(e.path)) { const t = await desktop.fs.readFile(joinP(g.top, ...e.path.split('/')), 'utf8').catch(() => ''); if (t && !/^\$ANSIBLE_VAULT;/.test(t)) { e.on = false; e.secret = true; } } }
       const unsaved = openIn(g).filter((f) => f.dirty).map((f) => f.rel);
       const done = await modal((b2, c2) => {
         b2.appendChild(el('div', 'od-title', 'Коммит в ' + nameOf(g.top) + (g.branch ? ' · ' + g.branch : '')));
@@ -1398,17 +1450,18 @@ async function workspaceDialog(root) {
         if (unsaved.length) b2.appendChild(el('div', '', 'Не сохранены и в коммит не попадут: ' + unsaved.join(', '))).style.color = 'var(--warn)';
         b2.appendChild(el('div', '', 'Какие файлы добавить в коммит'));
         const box2 = el('div'); box2.style.cssText = 'max-height:300px;overflow:auto;border:1px solid var(--line);border-radius:8px;padding:4px';
-        for (const e of list) { const row = el('label'); row.style.cssText = 'display:flex;gap:8px;align-items:center;padding:2px 6px;cursor:pointer'; const ch = el('input'); ch.type = 'checkbox'; ch.checked = e.on; ch.onchange = () => { e.on = ch.checked; }; const t = el('span', 'mono', e.kind + '  ' + e.path + (e.secret ? '  (секрет, не зашифрован)' : '')); t.style.cssText = 'font-size:12px;word-break:break-all'; row.append(ch, t); box2.appendChild(row); }
+        for (const e of list) { const row = el('label'); row.style.cssText = 'display:flex;gap:8px;align-items:center;padding:2px 6px;cursor:pointer'; const ch = el('input'); ch.type = 'checkbox'; ch.checked = e.on; ch.onchange = () => { e.on = ch.checked; }; const t = el('span', 'mono', e.kind + '  ' + e.path + (e.secret ? '  (секрет, не зашифрован)' : '') + (e.winName ? '  (имя недопустимо в Windows, это не ваше удаление)' : '')); t.style.cssText = 'font-size:12px;word-break:break-all'; row.append(ch, t); box2.appendChild(row); }
         const msg = el('textarea'); msg.rows = 3; msg.placeholder = 'Название коммита'; msg.setAttribute('aria-label', 'Название коммита');
         const row = el('div'); row.classList.add('od-foot'); const no = el('button', 'btn', 'Отмена'); no.onclick = () => c2(null); const yes = el('button', 'btn primary', 'Закоммитить');
         yes.onclick = () => { if (!msg.value.trim()) return note('Введите название коммита.', 5000); if (!list.some((e) => e.on)) return note('Не отмечено ни одного файла.', 5000); c2(msg.value.trim()); };
-        row.append(no, yes); b2.append(box2, msg, row); msg.focus();
+        const gen = el('button', 'btn', '✎ Сообщение от Claude'); gen.title = 'Claude предложит сообщение по diff выбранных файлов (секретные файлы не отправляются)'; gen.style.marginRight = 'auto'; gen.onclick = async () => { gen.disabled = true; gen.textContent = 'Claude думает…'; try { const t = await suggestMessage(g, list.filter((e) => e.on).map((e) => e.path)); if (t) { msg.value = t; msg.focus(); } } catch (e) { note('Claude: ' + e.message, 9000); } finally { gen.disabled = false; gen.textContent = '✎ Сообщение от Claude'; } };
+        row.append(gen, no, yes); b2.append(box2, msg, row); msg.focus();
       }, 640);
       if (!done) return;
       const sel = list.filter((e) => e.on); const all = sel.length === list.length;
       const add = sel.filter((e) => e.unstaged);
-      if (add.length) { const r = await gitRun(g.top, ['--literal-pathspecs', 'add', '-A', ...(all ? [] : ['--', ...add.map((e) => e.path)])]); if (r.code) return gitFail('git add', r); }
-      const r = await gitRun(g.top, ['--literal-pathspecs', 'commit', '-m', done, ...(all ? [] : ['--', ...sel.flatMap((e) => (e.from ? [e.from, e.path] : [e.path]))])]);
+      if (add.length) { const r = await gitRun(g.top, [...ntfs, '--literal-pathspecs', 'add', '-A', ...(all ? [] : ['--', ...add.map((e) => e.path)])]); if (r.code) return gitFail('git add', r); }
+      const r = await gitRun(g.top, [...ntfs, '--literal-pathspecs', 'commit', '-m', done, ...(all ? [] : ['--', ...sel.flatMap((e) => (e.from ? [e.from, e.path] : [e.path]))])]);
       if (r.code) return gitFail('Коммит', r);
       note('Закоммичено файлов: ' + sel.length + '. ' + firstLine(r.out), 7000); await afterGit(g);
     };
@@ -1417,7 +1470,13 @@ async function workspaceDialog(root) {
       const unsaved = openIn(g).filter((f) => f.dirty); if (unsaved.length) return note('Сначала сохраните файлы: ' + unsaved.map((f) => f.rel).join(', '), 8000);
       note('git pull: ' + nameOf(g.top) + '…', 4000);
       const r = await gitRun(g.top, ['pull', '--ff-only']);
-      if (r.code) return gitFail('Pull', /fast-forward|diverg/i.test(r.err) ? { out: r.out, err: 'Ваша ветка и ветка на сервере разошлись: нужен merge или rebase, сделайте это в терминале.\n\n' + r.err } : r);
+      if (r.code && /fast-forward|diverg/i.test(r.err)) {
+        if (!(await confirmBox('Ветки разошлись: слить (merge)?', [g.top, g.branch + ': у вас ' + gi.ahead + ', на сервере ' + gi.behind + ' коммитов, которых нет с другой стороны.', 'Будет сделан merge. При конфликтах откроется экран их разрешения, слияние можно отменить.'], 'Слить (merge)'))) return;
+        const m = await gitRun(g.top, CF.pullMergeArgs()); await afterGit(g, true);
+        if (m.code) { if ((await conflictList(g.top)).length) { note('Есть конфликты: разрешите их.', 6000); return conflictDialog(g); } return gitFail('Pull (merge)', m); }
+        return note(firstLine(m.out) || 'Слито.', 7000);
+      }
+      if (r.code) return gitFail('Pull', r);
       note(firstLine(r.out) || 'Обновлено.', 7000); await afterGit(g, true);
     };
     const push = async () => {
@@ -1433,15 +1492,402 @@ async function workspaceDialog(root) {
       if (!(await confirmBox('Отправить на сервер (push)?', [g.top, g.branch + ' → ' + (to || remote + '/' + g.branch + ' (новая ветка)'), ...(/^(main|master)$/.test(g.branch) ? ['Это основная ветка.'] : []), ...commits], 'Отправить'))) return;
       note('git push…', 4000);
       const r = await gitRun(g.top, to ? ['push'] : ['push', '-u', remote, g.branch]);
+      if (r.code && /rejected|non-fast-forward|fetch first|stale info/i.test(r.err)) {
+        const ch = await pickFrom('Сервер отклонил Push: ветка на сервере ушла вперёд или переписана', ['Подтянуть изменения (Pull)', 'Принудительная отправка… (опасно)'], { search: false }); if (!ch) return;
+        return ch.startsWith('Подтянуть') ? pull() : doForcePush(g);
+      }
       if (r.code) return gitFail('Push', r);
       note('Отправлено: ' + g.branch, 6000); await afterGit(g);
     };
+    // ---- unfinished merge / rebase / cherry-pick: conflict files, resolver, finish, abort
+    const conflictList = async (top) => WT.parseStatus((await gitRun(top, ['status', '--porcelain', '-z'])).out).filter((e) => CF.isConflict(e.xy));
+    const opInfo = async (top) => { const gd = (await gitRun(top, ['rev-parse', '--absolute-git-dir'])).out.trim(); const has = {}; if (gd) for (const n of CF.OP_FILES) has[n] = await desktop.fs.exists(joinP(gd, n)).catch(() => false); return CF.opState(has); };
+    const finishOp = async (g, op) => {
+      const o = CF.OPS[op]; if (!o) return false;
+      const left = await conflictList(g.top); if (left.length) { note('Остались файлы с конфликтом: ' + left.length, 7000); return false; }
+      if (!(await confirmBox('Завершить ' + o.title + '?', [g.top, g.branch ? 'Ветка: ' + g.branch : '', op === 'merge' ? 'Будет создан коммит слияния.' : 'Операция продолжится со следующего шага.'].filter(Boolean), 'Завершить'))) return false;
+      const r = await gitRun(g.top, o.cont); await afterGit(g, true);
+      if (r.code) { gitFail('Завершить ' + o.title, r); return false; }
+      note('Готово: ' + o.title + ' завершено.', 6000); return true;
+    };
+    const abortOp = async (g, op) => {
+      const o = CF.OPS[op]; if (!o) return false;
+      const n = (await gitRun(g.top, ['status', '--porcelain'])).out.split(/\r?\n/).filter(Boolean).length;
+      if (!(await confirmBox('Отменить ' + o.title + '?', [g.top, 'Всё, что вы уже разрешили в конфликтах, будет потеряно. Ветка вернётся к состоянию до начала.', 'Файлов в рабочей копии сейчас затронуто: ' + n], 'Отменить ' + o.title))) return false;
+      const r = await gitRun(g.top, o.abort); await afterGit(g, true);
+      if (r.code) { gitFail('Отменить ' + o.title, r); return false; }
+      note('Отменено: ' + o.title + '.', 6000); return true;
+    };
+    const conflictDialog = async (g) => {
+      const files = await conflictList(g.top); if (!files.length) return note('Конфликтов нет.', 5000);
+      const dirtyOpen = openIn(g).filter((f) => f.dirty && files.some((e) => e.path === f.rel)); if (dirtyOpen.length) return note('Сначала сохраните или закройте файлы: ' + dirtyOpen.map((f) => f.rel).join(', '), 8000);
+      const op = await opInfo(g.top); const rb = op === 'rebase'; const opT = (CF.OPS[op] || {}).title || 'слияние';
+      const capL = rb ? 'Основа' : 'Моё'; const capR = rb ? 'Ваш коммит' : 'Чужое';
+      const done = new Set(); let curE = null; let model = null; let ed = null; let eol = '\n'; let finished = false;
+      await modal((b2, c2) => {
+        b2.style.cssText += ';height:86vh;max-height:none;overflow:hidden';
+        const hd = el('div'); hd.style.cssText = 'display:flex;justify-content:space-between;align-items:center;gap:10px'; const ttl = el('div'); ttl.appendChild(el('div', 'od-title', 'Конфликты · ' + nameOf(g.top) + (g.branch ? ' · ' + g.branch : ''))); ttl.appendChild(el('div', 'n', rb ? 'Идёт rebase: «Основа» это ветка, на которую накладываются ваши коммиты. Выберите, что оставить, результат внизу можно править.' : 'Идёт ' + opT + ': «Моё» это ваша ветка, «Чужое» это то, что сливается. Выберите, что оставить, результат внизу можно править.'));
+        const closeB = el('button', 'btn', 'Закрыть'); closeB.onclick = () => { if (ed) ed.dispose(); if (model) model.dispose(); c2(null); }; hd.append(ttl, closeB);
+        const body = el('div'); body.style.cssText = 'display:grid;grid-template-columns:250px minmax(0,1fr);gap:10px;flex:1;min-height:0'; const lst = el('div'); lst.style.cssText = 'overflow:auto;border:1px solid var(--line2);border-radius:8px;padding:4px';
+        const right = el('div'); right.style.cssText = 'display:flex;flex-direction:column;gap:8px;min-height:0;min-width:0'; body.append(lst, right);
+        const cards = el('div'); cards.style.cssText = 'overflow:auto;max-height:42%;display:flex;flex-direction:column;gap:8px;flex:none'; const ehost = el('div'); ehost.style.cssText = 'flex:1;min-height:140px;border:1px solid var(--line2);border-radius:8px;overflow:hidden'; const decide = el('div'); decide.style.cssText = 'display:none;flex-direction:column;gap:10px;padding:14px;border:1px solid var(--line2);border-radius:8px';
+        const foot = el('div'); foot.classList.add('od-foot'); foot.style.cssText += ';align-items:center'; const hint = el('span', 'n', ''); hint.style.marginRight = 'auto'; const allL = el('button', 'btn', 'Везде: ' + capL.toLowerCase()); const allR = el('button', 'btn', 'Везде: ' + capR.toLowerCase()); const okB = el('button', 'btn primary', 'Файл разрешён'); const finB = el('button', 'btn primary', 'Завершить ' + opT); finB.style.display = 'none'; const askB = el('button', 'btn', 'Спросить Claude'); askB.title = 'Claude объяснит конфликт и предложит итог; применить его решаете вы'; foot.append(hint, askB, allL, allR, okB, finB);
+        right.append(cards, ehost, decide, foot); b2.append(hd, body);
+        const paintList = () => { lst.textContent = ''; for (const e of files) { const k = CF.conflictKind(e.xy); const row = el('div'); row.style.cssText = 'display:flex;gap:6px;align-items:center;padding:5px 6px;border-radius:6px;cursor:pointer' + (curE === e ? ';background:var(--sel)' : ''); const mk = el('b', '', done.has(e.path) ? '✓' : '!'); mk.style.cssText = 'width:14px;color:' + (done.has(e.path) ? 'var(--ok)' : 'var(--prod)'); const nm = el('div'); nm.style.cssText = 'flex:1;min-width:0'; const a = el('div', '', e.path.split('/').pop()); a.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; const b = el('div', 'n', e.path.includes('/') ? e.path.replace(/\/[^/]*$/, '') + ' · ' + k.text : k.text); b.style.cssText = 'font-size:11px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; nm.append(a, b); row.title = e.path + ': ' + k.text; row.append(mk, nm); row.onclick = () => select(e); lst.appendChild(row); } const left = files.filter((e) => !done.has(e.path)).length; hint.textContent = left ? 'Осталось файлов: ' + left : 'Все файлы разрешены'; finB.style.display = !left && op ? '' : 'none'; };
+        const pre = (lines) => { const p = el('pre'); p.style.cssText = 'margin:0;padding:6px 8px;max-height:110px;overflow:auto;font-size:12px;background:var(--term);border-radius:6px;white-space:pre'; p.textContent = lines.length ? lines.join('\n') : '(пусто)'; return p; };
+        const drawCards = () => {
+          cards.textContent = ''; if (!model) return; const cs = CF.conflictsOf(model.getValue());
+          if (!cs.length) { cards.appendChild(el('div', 'n', 'Блоков с маркерами не осталось. Проверьте результат ниже и нажмите «Файл разрешён».')); return; }
+          cs.forEach((c, k) => {
+            const card = el('div', 'card'); const ct = el('div', 'ct'); ct.appendChild(el('span', '', 'Конфликт ' + (k + 1) + ' из ' + cs.length)); const go = el('button', 'btn small ghost', 'Показать в результате'); go.onclick = () => { ed.revealLineInCenter(c.start + 1); ed.setPosition({ lineNumber: c.start + 1, column: 1 }); ed.focus(); }; go.style.marginLeft = 'auto'; ct.appendChild(go); card.appendChild(ct);
+            const two = el('div'); two.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px'; for (const [cap, lab, ls] of [[capL, c.oursLabel, c.ours], [capR, c.theirsLabel, c.theirs]]) { const col = el('div'); const h = el('div', 'n', cap + (lab ? ' · ' + lab : '')); h.style.cssText = 'font-size:12px;margin-bottom:3px'; col.append(h, pre(ls)); two.appendChild(col); } card.appendChild(two);
+            const act = el('div', 'bar'); for (const [t, ch] of [['Оставить: ' + capL.toLowerCase(), 'ours'], ['Оставить: ' + capR.toLowerCase(), 'theirs'], ['Оба: сначала ' + capL.toLowerCase(), 'both'], ['Оба: сначала ' + capR.toLowerCase(), 'both-rev']]) { const b = el('button', 'btn small', t); b.onclick = () => { ed.executeEdits('conflict', [{ range: model.getFullModelRange(), text: CF.applyChoice(model.getValue(), k, ch) }]); ed.pushUndoStop(); }; act.appendChild(b); } card.appendChild(act); cards.appendChild(card);
+          });
+        };
+        const select = async (e) => {
+          curE = e; paintList(); const k = CF.conflictKind(e.xy); const full = joinP(g.top, ...e.path.split('/'));
+          const raw = await desktop.fs.readFile(full, 'utf8').catch(() => null);
+          if (!k.markers || (raw !== null && raw.includes('\0'))) {
+            cards.style.display = 'none'; ehost.style.display = 'none'; decide.style.display = 'flex'; allL.style.display = allR.style.display = okB.style.display = 'none'; decide.textContent = '';
+            decide.appendChild(el('b', '', e.path)); decide.appendChild(el('div', 'n', k.text + (raw !== null && raw.includes('\0') ? '. Бинарный файл, построчно его не сравнить.' : '.') + ' Выберите, что делать с файлом целиком.'));
+            const row = el('div', 'bar'); const keep = el('button', 'btn primary', 'Оставить файл'); const del = el('button', 'btn', 'Удалить файл'); row.append(keep, del); decide.appendChild(row);
+            const fin = async (args, what) => { const r = await gitRun(g.top, ['--literal-pathspecs', ...args, '--', e.path]); if (r.code) return gitFail(what, r); done.add(e.path); note(what + ': ' + e.path, 4000); paintList(); const nx = files.find((x) => !done.has(x.path)); if (nx) select(nx); };
+            keep.onclick = () => fin(['add'], 'Оставлен'); del.onclick = () => fin(['rm'], 'Удалён');
+            return;
+          }
+          cards.style.display = 'flex'; ehost.style.display = ''; decide.style.display = 'none'; allL.style.display = allR.style.display = okB.style.display = '';
+          eol = raw && raw.includes('\r\n') ? '\r\n' : '\n'; const t = (raw || '').replace(/\r\n/g, '\n');
+          if (model) model.dispose(); model = monaco.editor.createModel(t, ED.languageFor(e.path));
+          if (!ed) ed = monaco.editor.create(ehost, Object.assign(edOpts(), { minimap: { enabled: false }, model })); else ed.setModel(model);
+          model.onDidChangeContent(() => drawCards()); drawCards();
+        };
+        const next = () => { const nx = files.find((x) => !done.has(x.path)); if (nx) select(nx); else paintList(); };
+        allL.onclick = () => { if (model) { ed.executeEdits('conflict', [{ range: model.getFullModelRange(), text: CF.applyAll(model.getValue(), 'ours') }]); ed.pushUndoStop(); } };
+        allR.onclick = () => { if (model) { ed.executeEdits('conflict', [{ range: model.getFullModelRange(), text: CF.applyAll(model.getValue(), 'theirs') }]); ed.pushUndoStop(); } };
+        okB.onclick = async () => {
+          if (!curE || !model) return; const t = model.getValue(); const left = CF.countConflicts(t);
+          if (left && !(await confirmBox('Остались блоки с маркерами', [left + ' шт. Строки <<<<<<< и >>>>>>> попадут в файл.', 'Всё равно считать файл разрешённым?'], 'Считать разрешённым'))) return;
+          const full = joinP(g.top, ...curE.path.split('/'));
+          try { await desktop.fs.writeFile(full, eol === '\r\n' ? t.replace(/\n/g, '\r\n') : t, 'utf8'); } catch (e) { return note('Не сохранилось: ' + e.message, 9000); }
+          const r = await gitRun(g.top, ['--literal-pathspecs', 'add', '--', curE.path]); if (r.code) return gitFail('git add', r);
+          done.add(curE.path); note('Файл разрешён: ' + curE.path, 4000); next();
+        };
+        askB.onclick = async () => {
+          if (!curE || !model) return; if (ED.isSecretFile(curE.path, model.getValue())) return note('Секретный файл не отправляется в Claude.', 7000);
+          const text = ED.claudeAsk({ file: curE.path, root: g.top, range: '', question: 'В файле конфликт слияния (маркеры <<<<<<<, =======, >>>>>>>). Объясни, чем отличаются варианты, и предложи итоговый текст блоков. Файл не меняй: применить предложение решаю я.', code: maskSecrets(model.getValue()).slice(0, 60000), problems: [] });
+          await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {}); const fp = await opsPath('handoff/ask-' + Date.now() + '.md'); await desktop.fs.writeFile(fp, text, 'utf8');
+          let spec; try { spec = await providerSpec('claude'); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+          closeB.onclick(); minimize(); runClaude(spec.command, [...(spec.prefix || []), 'Прочитай файл ' + fp + ' и выполни запрос из него. Ничего не меняй в файлах.'], g.top, 'claude · ' + nameOf(g.top) + ' (конфликт)');
+        };
+        finB.onclick = async () => { if (await finishOp(g, op)) { finished = true; closeB.onclick(); } };
+        paintList(); select(files[0]);
+      }, 1240);
+      await afterGit(g, true);
+    };
+    // ---- «⋯ Git»: operations by safety level (src/core/gitops.js), history graph, dangerous operations
+    let gitBusy = false;
+    const needSaved = (g) => { const u = openIn(g).filter((f) => f.dirty); if (u.length) { note('Сначала сохраните файлы: ' + u.map((f) => f.rel).join(', '), 8000); return false; } return true; };
+    const lines = (r) => r.out.split(/\r?\n/).filter(Boolean);
+    const protectedList = () => (c.gitProtected && c.gitProtected.length ? c.gitProtected : GO.DEFAULT_PROTECTED);
+    const onServer = async (g, rev) => lines(await gitRun(g.top, ['branch', '-r', '--contains', rev])).some((l) => !/->/.test(l));
+    const hashOf = (label) => String(label || '').split(' ')[0];
+    const commitLabels = async (g, range, n) => lines(await gitRun(g.top, ['log', '--format=%h %s (%an, %ar)', '-n', String(n || 50), range]));
+    // run a git command, reload what the editor shows, and send conflicts to the resolver
+    const execOp = async (g, what, args, doneMsg) => {
+      const r = await gitRun(g.top, args); await afterGit(g, true);
+      if (r.code) { if ((await conflictList(g.top)).length) { note('Есть конфликты: разрешите их.', 6000); await conflictDialog(g); return r; } gitFail(what, r); return r; }
+      note(doneMsg || firstLine(r.out) || 'Готово: ' + what, 7000); return r;
+    };
+    // Level 3: red frame, what is lost, the command, a backup option, the name typed in, a pause before the button works.
+    const dangerDialog = (o) => modal((b2, c2) => {
+      b2.style.borderColor = 'var(--prodline)'; b2.appendChild(el('div', 'od-title', o.title));
+      if (o.protectedBranch) { const t = el('span', 'tag prod', 'защищённая ветка: ' + o.protectedBranch); t.style.alignSelf = 'flex-start'; b2.appendChild(t); }
+      if (o.intro) b2.appendChild(el('div', 'od-sub', o.intro));
+      if (o.lose && o.lose.length) { const bx = el('div'); bx.style.cssText = 'border:1px solid var(--prodline);background:var(--prodbg);border-radius:8px;padding:8px 10px;max-height:190px;overflow:auto'; const h = el('b', '', o.loseTitle || 'Будет потеряно: ' + o.lose.length); h.style.color = 'var(--prod)'; bx.appendChild(h); for (const l of o.lose.slice(0, 40)) { const d = el('div', 'mono', l); d.style.fontSize = '12px'; bx.appendChild(d); } if (o.lose.length > 40) bx.appendChild(el('div', 'n', '…и ещё ' + (o.lose.length - 40))); b2.appendChild(bx); }
+      if (o.command) { b2.appendChild(el('div', 'n', 'Будет выполнено')); b2.appendChild(el('div', 'mono od-code', o.command)); }
+      let bk = null; if (o.backupText) { const l = el('label', 'chk'); bk = el('input'); bk.type = 'checkbox'; bk.checked = true; l.append(bk, el('span', 't', o.backupText)); b2.appendChild(l); }
+      b2.appendChild(el('div', 'n', 'Для подтверждения введите: ' + o.phrase)); const inp = el('input'); inp.setAttribute('aria-label', 'Подтверждение'); inp.autocomplete = 'off'; b2.appendChild(inp);
+      const foot = el('div', 'od-foot'); const no = el('button', 'btn', 'Отмена'); const yes = el('button', 'btn danger', o.ok); yes.disabled = true; foot.append(no, yes); b2.appendChild(foot);
+      no.onclick = () => c2(null); let t0 = 0; let tm = null;
+      const upd = () => { clearTimeout(tm); if (inp.value.trim() !== o.phrase) { yes.disabled = true; yes.textContent = o.ok; t0 = 0; return; } if (!t0) t0 = Date.now(); const left = GO.DELAY_MS - (Date.now() - t0); if (left > 0) { yes.disabled = true; yes.textContent = o.ok + ' · ' + Math.ceil(left / 1000); tm = setTimeout(upd, 250); } else { yes.disabled = false; yes.textContent = o.ok; } };
+      inp.oninput = upd; yes.onclick = () => { if (!yes.disabled && inp.value.trim() === o.phrase) c2({ backup: bk ? bk.checked : false }); }; inp.focus();
+    }, 640);
+    const upstreamOf = async (g) => { const up = await gitRun(g.top, ['rev-parse', '--abbrev-ref', '--symbolic-full-name', '@{u}']); if (up.code) return null; const full = up.out.trim(); const [remote, ...rest] = full.split('/'); return { full, remote, branch: rest.join('/') }; };
+    const doForcePush = async (g) => {
+      if (!g.branch) return note('HEAD не на ветке.', 6000);
+      const up = await upstreamOf(g); if (!up) return note('У ветки нет пары на сервере: обычный Push создаст её, force не нужен.', 8000);
+      const prot = GO.isProtected(up.branch, protectedList()) || GO.isProtected(g.branch, protectedList());
+      if (prot && c.gitForceBlock) return note('Force push запрещён настройками для защищённой ветки ' + up.branch + '.', 9000);
+      note('Сверяюсь с сервером…', 3000); const f = await gitRun(g.top, ['fetch', up.remote]); if (f.code) return gitFail('Fetch', f);
+      const lost = await commitLabels(g, 'HEAD..' + up.full, 60); const mine = await commitLabels(g, up.full + '..HEAD', 60);
+      if (!mine.length && !lost.length) return note('Ветки совпадают, отправлять нечего.', 6000);
+      const stamp = GO.stampOf(); const args = GO.forcePush(up.remote, g.branch, up.branch);
+      const r = await dangerDialog({ title: 'Принудительная отправка (force push)', protectedBranch: prot ? up.branch : '', intro: up.full + ' будет заменена вашей веткой ' + g.branch + '. Вы отправите коммитов: ' + mine.length + '. Остальные участники должны будут пересобрать свои копии.', lose: lost, loseTitle: 'Пропадут на сервере: ' + lost.length, command: 'git ' + args.join(' '), backupText: lost.length ? 'Сначала сохранить копию на сервере: ' + GO.backupName(up.branch, stamp) : '', phrase: up.branch, ok: 'Отправить принудительно' });
+      if (!r) return;
+      if (r.backup) { const b = await gitRun(g.top, GO.backupPush(up.remote, up.branch, stamp)); if (b.code) return gitFail('Копия на сервере', b); }
+      note('git push --force-with-lease…', 5000);
+      const p = await gitRun(g.top, args); await afterGit(g); if (p.code) return gitFail('Force push', p);
+      note('Отправлено принудительно: ' + g.branch + (r.backup ? '. Копия: ' + GO.backupName(up.branch, stamp) : ''), 10000);
+    };
+    const doResetHard = async (g, ref0) => {
+      const target = ref0 || await dialog({ title: 'Reset --hard: к какому коммиту?', text: 'Ветка ' + (g.branch || 'HEAD') + ' будет переставлена на этот коммит, файлы заменены. Например HEAD~1, origin/main или хеш.', value: 'HEAD', ok: 'Дальше' }); if (!target) return;
+      const t = target.trim(); if (!(GO.isRef(t) || GO.isHash(t))) return note('Недопустимое имя коммита.', 6000);
+      if ((await gitRun(g.top, ['rev-parse', '--verify', '--quiet', t + '^{commit}'])).code) return note('Такого коммита нет: ' + t, 6000);
+      const dirty = lines(await gitRun(g.top, ['status', '--porcelain'])); const lost = await commitLabels(g, t + '..HEAD', 60);
+      const stamp = GO.stampOf(); const bname = GO.backupName(g.branch || 'HEAD', stamp);
+      const r = await dangerDialog({ title: 'Reset --hard', intro: (g.branch || 'HEAD') + ' → ' + t + '. Файлы рабочей папки будут заменены.', lose: [...dirty.map((x) => 'файл: ' + x), ...lost.map((x) => 'коммит: ' + x)], loseTitle: 'Будет потеряно: незакоммиченных файлов ' + dirty.length + ', коммитов ' + lost.length, command: 'git ' + GO.resetHard(t).join(' '), backupText: dirty.length || lost.length ? 'Сохранить копию' + (lost.length ? ': ветка ' + bname : '') + (dirty.length ? (lost.length ? ' и ' : ': ') + 'stash с незакоммиченным' : '') : '', phrase: g.branch || nameOf(g.top), ok: 'Выполнить reset --hard' });
+      if (!r || !needSaved(g)) return;
+      if (r.backup) { if (lost.length) { const b = await gitRun(g.top, ['branch', bname, 'HEAD']); if (b.code) return gitFail('Резервная ветка', b); } if (dirty.length) { const s = await gitRun(g.top, GO.stashPush('ops-deck: перед reset --hard ' + stamp, true)); if (s.code) return gitFail('Stash', s); } }
+      await execOp(g, 'Reset --hard', GO.resetHard(t), 'Ветка переставлена на ' + t + (r.backup ? '. Копия: ' + (lost.length ? bname : '') + (dirty.length ? ' + stash' : '') : ''));
+    };
+    const doDeleteRemote = async (g) => {
+      const refs = lines(await gitRun(g.top, ['for-each-ref', '--format=%(refname:short)', 'refs/remotes'])).filter((x) => x.includes('/') && !/\/HEAD$/.test(x)); if (!refs.length) return note('Серверных веток нет: сделайте Fetch.', 6000);
+      const pick = await pickFrom('Удалить на сервере: какую ветку?', refs); if (!pick) return; const [remote, ...rest] = pick.split('/'); const branch = rest.join('/');
+      const prot = GO.isProtected(branch, protectedList()); if (prot && c.gitForceBlock) return note('Удаление защищённой ветки запрещено настройками.', 8000);
+      const unmerged = await commitLabels(g, 'HEAD..' + pick, 30); const stamp = GO.stampOf(); const bname = GO.backupName(branch, stamp);
+      const r = await dangerDialog({ title: 'Удалить ветку на сервере', protectedBranch: prot ? branch : '', intro: pick + ' исчезнет у всей команды.', lose: unmerged, loseTitle: 'Коммиты, которых нет в вашей текущей ветке: ' + unmerged.length, command: 'git ' + GO.deleteRemoteBranch(remote, branch).join(' '), backupText: 'Сохранить копию у себя: ветка ' + bname, phrase: branch, ok: 'Удалить на сервере' }); if (!r) return;
+      if (r.backup) { const b = await gitRun(g.top, ['branch', bname, pick]); if (b.code) return gitFail('Резервная ветка', b); }
+      const d = await gitRun(g.top, GO.deleteRemoteBranch(remote, branch)); await afterGit(g); if (d.code) return gitFail('Удаление на сервере', d);
+      note('Удалено на сервере: ' + pick + (r.backup ? '. Копия: ' + bname : ''), 9000);
+    };
+    const doClean = async (g) => {
+      const pv = lines(await gitRun(g.top, GO.cleanPreview())).map((x) => x.replace(/^Would remove /, '')); if (!pv.length) return note('Неотслеживаемых файлов нет.', 5000);
+      const r = await dangerDialog({ title: 'Удалить неотслеживаемые файлы', intro: 'Файлы, которых нет в git, будут удалены с диска, вернуть их нельзя. Игнорируемые через .gitignore не трогаются.', lose: pv, loseTitle: 'Будет удалено: ' + pv.length, command: 'git ' + GO.cleanRun().join(' '), phrase: nameOf(g.top), ok: 'Удалить файлы' });
+      if (!r || !needSaved(g)) return; await execOp(g, 'Clean', GO.cleanRun(), 'Удалено файлов: ' + pv.length);
+    };
+    const protectSettings = async () => {
+      const p = await dialog({ title: 'Защищённые ветки', text: 'Шаблоны через запятую, «*» означает любые символы. Для них у force push и удаления на сервере красная рамка.', value: protectedList().join(', '), ok: 'Дальше' }); if (p === null) return;
+      const list = p.split(',').map((x) => x.trim()).filter(Boolean); const mode = await pickFrom('Force push и удаление на сервере для защищённых веток', ['Разрешать с подтверждением (по умолчанию)', 'Запретить полностью'], { search: false }); if (!mode) return;
+      c.gitProtected = list; c.gitForceBlock = mode.startsWith('Запретить'); save(); note('Сохранено.', 4000);
+    };
+    // ---- level 1-2 operations
+    const opPullRebase = async (g) => { if (!needSaved(g)) return; if (!(await confirmBox('Pull с rebase?', [g.top, g.branch + ': ваши коммиты (' + gi.ahead + ') будут перенесены поверх серверных (' + gi.behind + ').', 'Незакоммиченные правки временно спрячутся и вернутся.'], 'Выполнить'))) return; await execOp(g, 'Pull с rebase', GO.pullRebase(), 'Ветка обновлена (rebase).'); };
+    const refList = async (g, withRemote) => lines(await gitRun(g.top, ['for-each-ref', '--format=%(refname:short)', 'refs/heads', ...(withRemote ? ['refs/remotes'] : [])])).filter((x) => x !== g.branch && !/\/HEAD$/.test(x));
+    const opMerge = async (g) => {
+      if (!needSaved(g)) return; const b = await pickFrom('Слить в ' + (g.branch || 'текущую') + ' ветку…', await refList(g, true)); if (!b) return;
+      const inc = await commitLabels(g, 'HEAD..' + b, 20); if (!inc.length) return note('В ' + b + ' нет ничего нового.', 7000);
+      if (!(await confirmBox('Слить ' + b + ' в ' + g.branch + '?', ['Новых коммитов: ' + inc.length, ...inc.slice(0, 8)], 'Слить'))) return; await execOp(g, 'Merge', GO.merge(b), 'Слияние выполнено.');
+    };
+    const rewriteWarn = (pushed) => (pushed ? ['⚠ Эти коммиты уже на сервере. После перезаписи Push будет отклонён и понадобится принудительная отправка (уровень 3).'] : []);
+    const opRebase = async (g) => {
+      if (!needSaved(g)) return; const b = await pickFrom('Rebase ' + g.branch + ' на…', await refList(g, true)); if (!b) return;
+      const mine = await commitLabels(g, b + '..HEAD', 30); if (!mine.length) return note('Нечего переносить: ' + g.branch + ' уже поверх ' + b + '.', 7000);
+      const pushed = await onServer(g, 'HEAD');
+      if (!(await confirmBox('Rebase на ' + b + '?', ['Переносится коммитов: ' + mine.length, ...mine.slice(0, 8), 'Начнётся со слияния пошагово; при конфликтах откроется экран их разрешения, rebase можно отменить.', ...rewriteWarn(pushed)], 'Начать rebase'))) return;
+      await execOp(g, 'Rebase', GO.rebase(b), 'Rebase выполнен.');
+    };
+    const opDeleteBranch = async (g) => {
+      const b = await pickFrom('Удалить локальную ветку', await refList(g, false)); if (!b) return;
+      if (!(await confirmBox('Удалить ветку ' + b + '?', ['Только локальная ветка; на сервере она останется.', 'Git откажется удалять ветку с неслитыми коммитами.'], 'Удалить'))) return;
+      const r = await gitRun(g.top, GO.branchDelete(b, false));
+      if (!r.code) { await afterGit(g); return note('Ветка удалена: ' + b, 6000); }
+      if (!/not fully merged/i.test(r.err)) return gitFail('Удалить ветку', r);
+      const un = await commitLabels(g, 'HEAD..' + b, 20);
+      if (!(await confirmBox('В ветке ' + b + ' есть несохранённые в других ветках коммиты', [...un.slice(0, 10), 'Удалить всё равно? Вернуть их можно только через reflog.'], 'Удалить с коммитами'))) return;
+      await execOp(g, 'Удалить ветку', GO.branchDelete(b, true), 'Ветка удалена вместе с коммитами: ' + b);
+    };
+    const opRename = async (g) => { if (!g.branch) return; const n = await dialog({ title: 'Переименовать ветку ' + g.branch, text: 'Только локально. Ветка на сервере не меняется.', value: g.branch, ok: 'Переименовать' }); if (!n || n.trim() === g.branch) return; if (!WT.isSafeBranch(n.trim())) return note('Имя ветки: латиница, цифры, «-», «_», «.», «/».', 8000); await execOp(g, 'Переименовать', GO.branchRename(g.branch, n.trim()), 'Ветка переименована: ' + n.trim()); };
+    const opAmend = async (g) => {
+      const subj = (await gitRun(g.top, ['log', '-1', '--format=%s'])).out.trim(); const msg = await dialog({ title: 'Изменить последний коммит', text: 'Сообщение коммита. Файлы из индекса добавятся в него.', value: subj, ok: 'Дальше' }); if (msg === null) return;
+      const pushed = await onServer(g, 'HEAD');
+      if (!(await confirmBox(pushed ? 'Коммит уже на сервере: изменить?' : 'Изменить последний коммит?', [g.top, 'Было: ' + subj, 'Станет: ' + (msg.trim() || subj), ...rewriteWarn(pushed)], 'Изменить'))) return;
+      await execOp(g, 'Amend', GO.amend(msg.trim() === subj ? '' : msg), 'Последний коммит изменён.');
+    };
+    const opRevert = async (g) => { const l = await commitLabels(g, 'HEAD', 50); const p = await pickFrom('Отменить коммит (создаст новый, обратный)', l); if (!p) return; if (!needSaved(g)) return; if (!(await confirmBox('Отменить коммит?', [p, 'Будет создан новый коммит, который отменяет этот. История не переписывается.'], 'Отменить коммит'))) return; await execOp(g, 'Revert', GO.revert(hashOf(p)), 'Создан коммит, отменяющий ' + hashOf(p)); };
+    const opCherry = async (g) => {
+      const b = await pickFrom('Cherry-pick: из какой ветки?', await refList(g, true)); if (!b) return; const l = await commitLabels(g, 'HEAD..' + b, 50); if (!l.length) return note('В ' + b + ' нет коммитов, которых нет у вас.', 7000);
+      const p = await pickFrom('Какой коммит взять в ' + g.branch, l); if (!p) return; if (!needSaved(g)) return;
+      if (!(await confirmBox('Перенести коммит?', [p, 'Копия коммита добавится в ' + g.branch + '.'], 'Перенести'))) return; await execOp(g, 'Cherry-pick', GO.cherryPick([hashOf(p)]), 'Коммит перенесён: ' + hashOf(p));
+    };
+    const opSquash = async (g) => {
+      if (!needSaved(g)) return; const ns = await dialog({ title: 'Объединить последние коммиты', text: 'Сколько последних коммитов объединить в один (от 2).', value: '2', ok: 'Дальше' }); if (!ns) return; const n = parseInt(ns, 10);
+      if (!(n >= 2 && n <= 200)) return note('Число от 2 до 200.', 6000); const list = await commitLabels(g, 'HEAD~' + n + '..HEAD', n); if (list.length < n) return note('В ветке меньше ' + n + ' коммитов.', 6000);
+      const msg = await dialog({ title: 'Сообщение объединённого коммита', text: list.join('\n'), value: list[list.length - 1].replace(/^\S+ /, '').replace(/ \([^)]*\)$/, ''), ok: 'Дальше' }); if (!msg || !msg.trim()) return;
+      const pushed = await onServer(g, 'HEAD~' + (n - 1));
+      if (!(await confirmBox('Объединить ' + n + ' коммитов в один?', [...list, 'Новое сообщение: ' + msg.trim(), ...rewriteWarn(pushed)], 'Объединить'))) return;
+      const [a, b] = GO.squashSteps(n, msg); const r1 = await gitRun(g.top, a); if (r1.code) return gitFail('Объединить (reset)', r1);
+      const r2 = await gitRun(g.top, b); await afterGit(g, true); if (r2.code) return gitFail('Объединить (коммит). Изменения остались в индексе: нажмите «Коммит»', r2); note('Объединено коммитов: ' + n, 7000);
+    };
+    const opReset = async (g) => {
+      const l = await commitLabels(g, 'HEAD', 50); const p = await pickFrom('Reset: на какой коммит переставить ' + g.branch + '?', l); if (!p) return;
+      const mode = await pickFrom('Что сделать с изменениями', ['Оставить в индексе (soft)', 'Оставить в файлах (mixed)'], { search: false }); if (!mode) return;
+      if (!needSaved(g)) return; const h = hashOf(p); const gone = await commitLabels(g, h + '..HEAD', 30); const pushed = gone.length ? await onServer(g, 'HEAD') : false;
+      if (!(await confirmBox('Переставить ' + g.branch + ' на ' + h + '?', ['Коммитов уйдёт из ветки: ' + gone.length, ...gone.slice(0, 8), 'Файлы не меняются: их изменения останутся ' + (mode.includes('soft') ? 'в индексе.' : 'в рабочей папке.'), ...rewriteWarn(pushed)], 'Переставить'))) return;
+      await execOp(g, 'Reset', GO.reset(h, mode.includes('soft') ? 'soft' : 'mixed'), 'Ветка переставлена на ' + h);
+    };
+    const opStash = async (g) => { const m = await dialog({ title: 'Спрятать изменения', text: 'Название (можно пустым). Новые файлы тоже спрячутся.', value: '', ok: 'Спрятать' }); if (m === null) return; await execOp(g, 'Stash', GO.stashPush(m, true), 'Изменения спрятаны.'); };
+    const opStashList = async (g) => {
+      const l = lines(await gitRun(g.top, ['stash', 'list', '--format=%gd  %s (%cr)'])); if (!l.length) return note('Спрятанных изменений нет.', 5000);
+      const p = await pickFrom('Спрятанные изменения', l, { search: false }); if (!p) return; const ref = p.split(' ')[0];
+      const a = await pickFrom(p, ['Показать', 'Применить', 'Применить и удалить из списка (pop)', 'Удалить из списка (⚠)'], { search: false }); if (!a) return;
+      if (a === 'Показать') return textModal('Stash ' + ref, (await gitRun(g.top, ['stash', 'show', '-p', '--no-color', ref])).out || 'Пусто');
+      if (a.startsWith('Удалить')) { if (!(await confirmBox('Удалить из списка?', [p, 'Спрятанные изменения пропадут.'], 'Удалить'))) return; return execOp(g, 'Stash drop', GO.stashDrop(ref), 'Удалено: ' + ref); }
+      if (!needSaved(g)) return; await execOp(g, 'Stash', GO.stashApply(ref, a.includes('pop')), 'Изменения возвращены.');
+    };
+    const opTag = async (g) => { const n = await dialog({ title: 'Новый тег на текущем коммите', text: 'Например v1.4.0. Тег только локальный.', value: '', ok: 'Создать' }); if (!n || !n.trim()) return; if (!GO.isTagName(n.trim())) return note('Имя тега: латиница, цифры, «.», «_», «-», «/».', 7000); await execOp(g, 'Тег', GO.tagCreate(n.trim()), 'Тег создан: ' + n.trim()); };
+    const opTagList = async (g) => {
+      const l = lines(await gitRun(g.top, ['for-each-ref', '--sort=-creatordate', '--format=%(refname:short)  %(objectname:short) %(subject)', 'refs/tags'])).slice(0, 100); if (!l.length) return note('Тегов нет.', 5000);
+      const p = await pickFrom('Теги', l); if (!p) return; const name = p.split(' ')[0];
+      if (!(await confirmBox('Удалить локальный тег ' + name + '?', [p, 'Тег на сервере не меняется.'], 'Удалить тег'))) return; await execOp(g, 'Тег', GO.tagDelete(name), 'Тег удалён: ' + name);
+    };
+    const opDiag = async (g, kind) => {
+      if (kind === 'in') return textModal('На сервере есть, у вас нет', (await commitLabels(g, 'HEAD..@{u}', 100)).join('\n') || 'Ничего нет (или у ветки нет пары на сервере).');
+      if (kind === 'out') return textModal('У вас есть, на сервере нет', (await commitLabels(g, '@{u}..HEAD', 100)).join('\n') || 'Ничего нет (или у ветки нет пары на сервере).');
+      return textModal('Reflog: куда указывал HEAD', (await gitRun(g.top, ['reflog', '-n', '80', '--format=%h  %gd  %gs'])).out || 'Пусто');
+    };
+    // ---- Claude: only reads and suggests, you apply
+    const askClaude = async (g, kind, hash) => {
+      let title; let q; let body;
+      if (kind === 'review') { body = (await gitRun(g.top, ['diff', 'HEAD', '--no-color', '-U3'])).out; if (!body.trim()) return note('Изменений для ревью нет.', 6000); title = 'Ревью изменений'; q = 'Сделай ревью этих изменений: ошибки, риски, что упущено. Предложи правки текстом.'; }
+      else if (kind === 'log') { body = (await gitRun(g.top, ['log', '-n', '30', '--stat', '--no-color'])).out; title = 'Объяснить историю'; q = 'Кратко объясни, что происходило в этих коммитах и в каком порядке.'; }
+      else if (kind === 'mr') { const up = await upstreamOf(g); body = (await gitRun(g.top, ['log', '--no-color', '--stat', up ? up.full + '..HEAD' : '-n10'])).out; if (!body.trim()) body = (await gitRun(g.top, ['log', '--no-color', '--stat', '-n', '10'])).out; title = 'Описание merge request'; q = 'Напиши заголовок и описание merge request по этим коммитам: что и зачем изменено, на что обратить внимание при ревью.'; }
+      else { body = (await gitRun(g.top, ['show', '--no-color', '--stat', '-p', hash])).out; title = 'Коммит ' + hash.slice(0, 7); q = 'Объясни этот коммит: что он делает и нет ли в нём проблем.'; }
+      const text = ED.claudeAsk({ file: title, root: g.top, range: '', question: q, code: maskSecrets(body).slice(0, 60000), problems: [] });
+      await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {}); const fp = await opsPath('handoff/ask-' + Date.now() + '.md'); await desktop.fs.writeFile(fp, text, 'utf8');
+      let spec; try { spec = await providerSpec('claude'); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+      minimize(); runClaude(spec.command, [...(spec.prefix || []), 'Прочитай файл ' + fp + ' и выполни запрос из него. Ничего не меняй в файлах.'], g.top, 'claude · ' + nameOf(g.top) + ' (' + title + ')');
+    };
+    // a commit message from the selected files' diff: a single headless run, the text only fills the field
+    const suggestMessage = async (g, paths) => {
+      const ok = paths.filter((p) => !ED.isSecretFile(p)); if (!ok.length) throw new Error('нет файлов, которые можно отправить');
+      const d = (await gitRun(g.top, ['--literal-pathspecs', 'diff', 'HEAD', '--no-color', '-U2', '--', ...ok])).out; const body = maskSecrets(d).slice(0, 18000); if (!body.trim()) throw new Error('в выбранных файлах нет изменений относительно HEAD (новые файлы Claude не видит)');
+      const spec = await providerSpec('claude'); const prompt = 'Напиши сообщение для git-коммита по этому diff: первая строка до 70 символов, повелительное наклонение, по-русски; при необходимости пустая строка и пара пунктов. Ответь только текстом сообщения, без кавычек и пояснений.\n\n' + body;
+      const r = await runCmd(spec.command, [...(spec.prefix || []), '-p', prompt], { timeout: 120000, cwd: g.top }); if (r.code) throw new Error(firstLine(r.err) || 'claude не запустился');
+      return r.out.trim().replace(/^```\w*\n?|\n?```$/g, '').trim();
+    };
+    // ---- history graph
+    const PAL = ['#4cc9b0', '#7aa2f7', '#e6c07b', '#c792ea', '#ff8a80', '#8fe3cf'];
+    const historyDialog = async (g) => {
+      let all = true; const load = async () => GG.parseLog((await gitRun(g.top, ['log', ...(all ? ['--all'] : []), '--date-order', '-n', '400', '--format=' + GG.LOG_FORMAT])).out);
+      let commits = await load(); if (!commits.length) return note('История пуста.', 5000);
+      await modal((b2, c2) => {
+        b2.style.cssText += ';height:86vh;max-height:none;overflow:hidden';
+        const hd = el('div'); hd.style.cssText = 'display:flex;gap:10px;align-items:center'; hd.appendChild(el('div', 'od-title', 'История · ' + nameOf(g.top)));
+        const q = el('input'); q.placeholder = 'Поиск по сообщению, автору, хешу'; q.style.cssText = 'flex:1;margin-left:10px'; q.setAttribute('aria-label', 'Поиск');
+        const al = el('label', 'chk'); const ac = el('input'); ac.type = 'checkbox'; ac.checked = true; al.append(ac, el('span', 't', 'Все ветки')); const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => c2(null); hd.append(q, al, cl);
+        const body = el('div'); body.style.cssText = 'display:grid;grid-template-columns:minmax(0,1fr) 380px;gap:10px;flex:1;min-height:0'; const list = el('div'); list.style.cssText = 'overflow:auto;border:1px solid var(--line2);border-radius:8px'; const side = el('div'); side.style.cssText = 'display:flex;flex-direction:column;gap:8px;min-height:0;overflow:auto'; body.append(list, side); b2.append(hd, body);
+        let sel = null;
+        const NS = 'http://www.w3.org/2000/svg';
+        const svg = (r, w) => { const X = (i) => i * 14 + 8; const sv = document.createElementNS(NS, 'svg'); sv.setAttribute('width', String(w * 14 + 6)); sv.setAttribute('height', '28'); sv.setAttribute('aria-hidden', 'true'); const ln = (x1, y1, x2, y2, i) => { const l = document.createElementNS(NS, 'line'); for (const [k, v] of Object.entries({ x1, y1, x2, y2, stroke: PAL[i % PAL.length], 'stroke-width': 2 })) l.setAttribute(k, String(v)); sv.appendChild(l); }; for (const i of r.through) ln(X(i), 0, X(i), 28, i); if (!r.isNew) ln(X(r.col), 0, X(r.col), 14, r.col); for (const p of r.parentCols) ln(X(r.col), 14, X(p), 28, p); const dot = document.createElementNS(NS, 'circle'); for (const [k, v] of Object.entries({ cx: X(r.col), cy: 14, r: 4.5, fill: PAL[r.col % PAL.length], stroke: '#0d0f13', 'stroke-width': 1.5 })) dot.setAttribute(k, String(v)); sv.appendChild(dot); return sv; };
+        const refresh = async () => { commits = await load(); draw(); };
+        const afterOp = async () => { await refresh(); };
+        const act = (f) => async () => { try { await f(); } catch (e) { note('Git: ' + e.message, 9000); } };
+        const commitMenu = (cm) => { const h = cm.hash; desktop.Menu.popup([
+          { label: 'Переключиться на этот коммит', click: act(async () => { if (!needSaved(g)) return; if (!(await confirmBox('Переключиться?', [cm.short + ' ' + cm.subject, 'HEAD окажется «не на ветке»: чтобы сохранить работу, создайте ветку.'], 'Переключиться'))) return; await execOp(g, 'Переключение', ['switch', '--detach', h]); await afterOp(); }) },
+          { label: 'Новая ветка отсюда…', click: act(async () => { const n = await dialog({ title: 'Новая ветка от ' + cm.short, value: '', ok: 'Создать' }); if (!n || !n.trim()) return; if (!WT.isSafeBranch(n.trim())) return note('Недопустимое имя ветки.', 6000); await execOp(g, 'Ветка', ['switch', '-c', n.trim(), h], 'Создана ветка ' + n.trim()); await afterOp(); }) },
+          { label: 'Cherry-pick в текущую ветку', click: act(async () => { if (!needSaved(g)) return; if (!(await confirmBox('Перенести коммит?', [cm.short + ' ' + cm.subject, 'Копия добавится в ' + g.branch], 'Перенести'))) return; await execOp(g, 'Cherry-pick', GO.cherryPick([h]), 'Коммит перенесён.'); await afterOp(); }) },
+          { label: 'Revert этого коммита', click: act(async () => { if (!needSaved(g)) return; if (!(await confirmBox('Отменить коммит?', [cm.short + ' ' + cm.subject, 'Будет создан новый обратный коммит.'], 'Отменить коммит'))) return; await execOp(g, 'Revert', GO.revert(h), 'Создан отменяющий коммит.'); await afterOp(); }) },
+          { type: 'separator' },
+          { label: 'Reset текущей ветки сюда (оставить изменения)…', click: act(async () => { const mode = await pickFrom('Что сделать с изменениями', ['Оставить в индексе (soft)', 'Оставить в файлах (mixed)'], { search: false }); if (!mode) return; if (!needSaved(g)) return; const gone = await commitLabels(g, h + '..HEAD', 30); const pushed = gone.length ? await onServer(g, 'HEAD') : false; if (!(await confirmBox('Переставить ' + g.branch + ' на ' + cm.short + '?', ['Коммитов уйдёт из ветки: ' + gone.length, ...gone.slice(0, 8), ...rewriteWarn(pushed)], 'Переставить'))) return; await execOp(g, 'Reset', GO.reset(h, mode.includes('soft') ? 'soft' : 'mixed'), 'Ветка переставлена.'); await afterOp(); }) },
+          { label: '⚠ Reset --hard сюда…', click: act(async () => { await doResetHard(g, h); await afterOp(); }) },
+          { type: 'separator' },
+          { label: 'Поставить тег…', click: act(async () => { const n = await dialog({ title: 'Тег на ' + cm.short, value: '', ok: 'Создать' }); if (!n || !n.trim()) return; if (!GO.isTagName(n.trim())) return note('Недопустимое имя тега.', 6000); await execOp(g, 'Тег', GO.tagCreate(n.trim(), h), 'Тег создан.'); await afterOp(); }) },
+          { label: 'Копировать хеш', click: () => { navigator.clipboard.writeText(h).then(() => note('Скопировано: ' + h, 3000)).catch(() => note(h, 8000)); } },
+          { label: 'Спросить Claude об этом коммите', click: act(async () => { await askClaude(g, 'commit', h); }) },
+        ]).catch(() => {}); };
+        const showSide = async (cm) => {
+          side.textContent = ''; side.appendChild(el('b', '', cm.subject)); side.appendChild(el('div', 'n', cm.short + ' · ' + cm.author + ' · ' + new Date(cm.time).toLocaleString('ru-RU')));
+          if (cm.parents.length > 1) side.appendChild(el('div', 'n', 'Слияние: родители ' + cm.parents.map((x) => x.slice(0, 7)).join(', ')));
+          const bar = el('div', 'bar'); const more = el('button', 'btn small', 'Действия ▾'); more.onclick = () => commitMenu(cm); const full = el('button', 'btn small', 'Весь diff'); full.onclick = async () => textModal('Коммит ' + cm.short, (await gitRun(g.top, ['show', '--no-color', '--stat', '-p', cm.hash])).out); bar.append(more, full); side.appendChild(bar);
+          const pre = el('pre'); pre.style.cssText = 'margin:0;font-size:12px;white-space:pre-wrap;background:var(--term);border-radius:8px;padding:8px'; pre.textContent = 'Читаю…'; side.appendChild(pre);
+          pre.textContent = (await gitRun(g.top, ['show', '--no-color', '--stat', '--format=%b', cm.hash])).out.trim() || '(без описания)';
+        };
+        const draw = () => {
+          list.textContent = ''; const L = GG.layout(commits); const w = Math.min(L.width, 12); const f = q.value.trim().toLowerCase(); let n = 0;
+          commits.forEach((cm, i) => {
+            if (f && !(cm.subject + ' ' + cm.author + ' ' + cm.hash).toLowerCase().includes(f)) return; n++; if (n > 400) return;
+            const row = el('div'); row.style.cssText = 'display:flex;align-items:center;gap:8px;height:28px;padding:0 10px 0 4px;cursor:pointer;white-space:nowrap' + (sel === cm.hash ? ';background:var(--sel)' : ''); const sv = el('span'); sv.style.cssText = 'flex:none;line-height:0'; sv.appendChild(svg(L.rows[i], w));
+            const sub = el('span', '', cm.subject); sub.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis'; row.append(sv); for (const rf of cm.refs.slice(0, 4)) { const t = el('span', 'tag' + (rf.kind === 'remote' ? '' : ''), rf.name); t.style.cssText = 'flex:none;' + (rf.current ? 'background:var(--accent);color:var(--ink)' : rf.kind === 'tag' ? 'background:var(--warnbg);color:var(--warn)' : rf.kind === 'remote' ? 'background:var(--raise);color:var(--muted)' : ''); row.appendChild(t); }
+            const au = el('span', 'n', cm.author); au.style.cssText = 'flex:none;width:110px;overflow:hidden;text-overflow:ellipsis'; const when = el('span', 'n', relAge(cm.time)); when.style.cssText = 'flex:none;width:92px'; const sh = el('span', 'n mono', cm.short); sh.style.flex = 'none'; row.append(sub, au, when, sh);
+            row.onclick = () => { sel = cm.hash; draw(); showSide(cm); }; row.oncontextmenu = (e) => { e.preventDefault(); sel = cm.hash; draw(); showSide(cm); commitMenu(cm); }; list.appendChild(row);
+          });
+          if (!n) list.appendChild(el('div', 'n', 'Ничего не найдено.')).style.padding = '10px';
+        };
+        q.oninput = draw; ac.onchange = async () => { all = ac.checked; await refresh(); }; draw(); showSide(commits[0]); sel = commits[0].hash; draw();
+      }, 1240);
+    };
+    // ---- interactive rebase: choose what to do with each commit, git runs it without opening an editor
+    const rebaseDialog = async (g) => {
+      if (!needSaved(g)) return; const b = await pickFrom('Интерактивный rebase: коммиты поверх…', await refList(g, true)); if (!b) return;
+      const raw = lines(await gitRun(g.top, ['log', '--reverse', '--format=%H\t%s', b + '..HEAD'])).map((l) => { const [h, ...s] = l.split('\t'); return { hash: h, subject: s.join('\t'), action: 'pick', message: '' }; });
+      if (raw.length < 1) return note('Нет коммитов поверх ' + b + '.', 6000); if (raw.length > 60) return note('Слишком много коммитов (' + raw.length + '): выберите более близкую основу.', 8000);
+      const pushed = await onServer(g, raw[0].hash); const base = (await gitRun(g.top, ['merge-base', b, 'HEAD'])).out.trim() || b;
+      const go = await modal((b2, c2) => {
+        b2.appendChild(el('div', 'od-title', 'Интерактивный rebase · ' + g.branch + ' на ' + b)); b2.appendChild(el('div', 'od-sub', 'Выберите действие для каждого коммита. «Объединить» и «слить без сообщения» присоединяют коммит к предыдущему. Перед началом сохраняется резервная ветка.'));
+        if (pushed) { const w = el('div', '', '⚠ Часть коммитов уже на сервере: после rebase понадобится принудительная отправка (уровень 3).'); w.style.cssText = 'padding:8px 12px;background:var(--warnbg);color:var(--warn);border-radius:8px;font-size:12px'; b2.appendChild(w); }
+        const box = el('div', 'panel'); box.style.cssText += ';max-height:50vh;overflow:auto';
+        const build = () => { box.textContent = ''; raw.forEach((it, i) => { const r = el('div'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:3px 4px'; const sel = el('select'); sel.setAttribute('aria-label', 'Действие'); for (const [v, l] of [['pick', 'оставить'], ['reword', 'переименовать'], ['squash', 'объединить'], ['fixup', 'слить без сообщения'], ['drop', 'удалить']]) { const o = el('option', '', l); o.value = v; sel.appendChild(o); } sel.value = it.action; const h = el('span', 'mono n', it.hash.slice(0, 7)); const t = el('span', '', it.subject); t.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap' + (it.action === 'drop' ? ';text-decoration:line-through' : ''); const nm = el('input'); nm.placeholder = 'Новое сообщение'; nm.style.cssText = 'width:230px;display:' + (it.action === 'reword' ? '' : 'none'); nm.value = it.message; nm.oninput = () => { it.message = nm.value; }; sel.onchange = () => { it.action = sel.value; build(); }; const up = el('button', 'btn small ghost', '↑'); const dn = el('button', 'btn small ghost', '↓'); up.setAttribute('aria-label', 'Выше'); dn.setAttribute('aria-label', 'Ниже'); up.onclick = () => { if (i) { [raw[i - 1], raw[i]] = [raw[i], raw[i - 1]]; build(); } }; dn.onclick = () => { if (i < raw.length - 1) { [raw[i + 1], raw[i]] = [raw[i], raw[i + 1]]; build(); } }; r.append(h, t, nm, sel, up, dn); box.appendChild(r); }); };
+        build(); b2.appendChild(box);
+        const foot = el('div', 'od-foot'); const no = el('button', 'btn', 'Отмена'); no.onclick = () => c2(null); const yes = el('button', 'btn primary', 'Начать rebase');
+        yes.onclick = () => { try { GO.rebaseTodo(raw); } catch (e) { return note(e.message, 8000); } c2(raw.slice()); }; foot.append(no, yes); b2.appendChild(foot);
+      }, 860);
+      if (!go) return;
+      const todo = GO.rebaseTodo(go); const stamp = GO.stampOf(); const bname = GO.backupName(g.branch || 'HEAD', stamp);
+      if ((await gitRun(g.top, ['branch', bname, 'HEAD'])).code) return note('Не удалось создать резервную ветку: rebase не начат.', 9000);
+      const fp = await opsPath('tmp/rebase-todo-' + Date.now() + '.txt'); await desktop.fs.mkdir(fp.replace(/[\\/][^\\/]*$/, ''), { recursive: true }).catch(() => {}); await desktop.fs.writeFile(fp, todo, 'utf8');
+      let r; try { r = await execOp(g, 'Rebase', GO.rebaseInteractiveArgs(base, fp), 'Rebase выполнен. Копия до rebase: ' + bname); } finally { desktop.fs.rm ? await desktop.fs.rm(fp, { force: true }).catch(() => {}) : null; }
+      return r;
+    };
+    // ---- the menu
+    const gitMenu = () => {
+      const act = (f) => async () => { if (gitBusy) return note('Предыдущая операция ещё идёт.', 4000); gitBusy = true; try { const g = await repoNow(); if (g) await f(g); } catch (e) { note('Git: ' + e.message, 9000); } finally { gitBusy = false; } };
+      const W3 = '⚠⚠⚠'; const W2 = '⚠';
+      desktop.Menu.popup([
+        { label: 'Fetch со всех remote', click: act(async (g) => { await execOp(g, 'Fetch', GO.fetchAll(), 'Данные с сервера получены.'); }) },
+        { label: 'Pull с rebase…', hint: W2, click: act(opPullRebase) },
+        { label: 'Что на сервере и нет у меня', click: act((g) => opDiag(g, 'in')) },
+        { label: 'Что у меня и нет на сервере', click: act((g) => opDiag(g, 'out')) },
+        { type: 'separator' },
+        { label: 'История и граф…', click: act(historyDialog) },
+        { label: 'Ветки', submenu: [
+          { label: 'Создать ветку…', click: act(async () => { await newBranch(); }) },
+          { label: 'Переключить ветку…', click: act(async () => { await branches(); }) },
+          { label: 'Переименовать текущую…', click: act(opRename) },
+          { label: 'Слить ветку сюда (merge)…', click: act(opMerge) },
+          { label: 'Rebase на ветку…', hint: W2, click: act(opRebase) },
+          { label: 'Удалить локальную ветку…', click: act(opDeleteBranch) },
+        ] },
+        { label: 'Коммиты', submenu: [
+          { label: 'Изменить последний коммит (amend)…', click: act(opAmend) },
+          { label: 'Отменить коммит (revert)…', click: act(opRevert) },
+          { label: 'Cherry-pick из другой ветки…', click: act(opCherry) },
+          { label: 'Объединить последние N (squash)…', hint: W2, click: act(opSquash) },
+          { label: 'Интерактивный rebase…', hint: W2, click: act(rebaseDialog) },
+          { label: 'Reset: оставить изменения (soft, mixed)…', hint: W2, click: act(opReset) },
+          { label: 'Reflog: найти потерянный коммит', click: act((g) => opDiag(g, 'reflog')) },
+        ] },
+        { label: 'Stash', submenu: [
+          { label: 'Спрятать изменения…', click: act(opStash) },
+          { label: 'Спрятанное: применить, показать, удалить…', click: act(opStashList) },
+        ] },
+        { label: 'Теги', submenu: [
+          { label: 'Создать тег на текущем коммите…', click: act(opTag) },
+          { label: 'Список тегов и удаление…', click: act(opTagList) },
+        ] },
+        { label: 'Спросить Claude', submenu: [
+          { label: 'Ревью текущих изменений', click: act((g) => askClaude(g, 'review')) },
+          { label: 'Объяснить последние коммиты', click: act((g) => askClaude(g, 'log')) },
+          { label: 'Описание merge request', click: act((g) => askClaude(g, 'mr')) },
+        ] },
+        { type: 'separator' },
+        { label: 'Опасные операции', submenu: [
+          { label: 'Force push (with lease)…', hint: W3, click: act(doForcePush) },
+          { label: 'Reset --hard…', hint: W3, click: act((g) => doResetHard(g)) },
+          { label: 'Удалить ветку на сервере…', hint: W3, click: act(doDeleteRemote) },
+          { label: 'Удалить неотслеживаемые файлы (clean)…', hint: W3, click: act(doClean) },
+          { type: 'separator' },
+          { label: 'Защищённые ветки…', click: act(async () => { await protectSettings(); }) },
+        ] },
+      ]).catch(() => {});
+    };
     {
       const row = el('div'); row.classList.add('bar'); row.style.flexWrap = 'nowrap'; let busy = false;
-      for (const [t, tip, f] of [['+ Ветка', 'Создать ветку и переключиться на неё', newBranch], ['Коммит', 'Выбрать изменённые файлы и закоммитить', commit], ['Pull', 'Получить изменения с сервера (только fast-forward)', pull], ['Push', 'Отправить коммиты на сервер (спросит подтверждение)', push]]) {
-        const b = el('button', 'btn', t); b.title = tip; b.onclick = async () => { if (busy) return; busy = true; try { await f(); } catch (e) { note(t + ': ' + e.message, 9000); } finally { busy = false; } }; row.appendChild(b);
+      const fetchOne = async () => { const g = await repoNow(); if (!g) return; note('git fetch: ' + nameOf(g.top) + '…', 4000); const r = await gitRun(g.top, ['fetch', '--all', '--prune']); if (r.code) return gitFail('Fetch', r); note('Данные с сервера получены: ' + nameOf(g.top), 5000); await afterGit(g); };
+      for (const [t, tip, f] of [['Fetch', 'Узнать, что нового на сервере. Файлы не меняются', fetchOne], ['Pull', 'Получить изменения с сервера (только fast-forward)', pull], ['Push', 'Отправить коммиты на сервер (спросит подтверждение)', push], ['Коммит', 'Выбрать изменённые файлы и закоммитить', commit], ['Ветки', 'Переключить ветку, создать новую, получить ветки с сервера (fetch)', branches]]) {
+        const b = el('button', 'btn', t); b.title = tip; gbtn[t] = b; b.onclick = async () => { if (busy) return; busy = true; try { await f(); } catch (e) { note(t + ': ' + e.message, 9000); } finally { busy = false; } }; row.appendChild(b);
       }
-      row.appendChild(igInfo); bar.after(row);
+      { const hist = el('button', 'btn', 'История'); hist.title = 'Граф коммитов, действия над коммитом'; hist.onclick = async () => { try { const g = await repoNow(); if (g) await historyDialog(g); } catch (e) { note('История: ' + e.message, 9000); } }; const more = el('button', 'btn', '⋯ Git'); more.title = 'Merge, rebase, cherry-pick, revert, stash, теги, опасные операции'; more.onclick = () => gitMenu(); row.append(hist, more); }
+      row.appendChild(igInfo); bar.after(row); row.after(gsync); row.after(gop);
     }
     const edOpts = () => ({ theme: monacoTheme(), automaticLayout: true, minimap: { enabled: true }, fontSize: DZ.clampSize(D().edit.size), fontFamily: DZ.monoCss(D().edit.family), fontLigatures: false, tabSize: 2, insertSpaces: true, detectIndentation: false, renderWhitespace: 'boundary', bracketPairColorization: { enabled: true }, guides: { indentation: true }, wordWrap: 'off', quickSuggestions: { other: true, strings: true, comments: false }, suggestOnTriggerCharacters: true, scrollBeyondLastLine: false, model: null });
     // Panes: one editor, or two side by side (files from different repositories visible at once). The tab strip is shared; a click shows the file in the active pane.
@@ -1470,7 +1916,13 @@ async function workspaceDialog(root) {
     const gitInfo = async (f) => { const d = await git(['diff', '-U0', '--', f.rel], f.root); const h = ED.parseDiffHunks(d.out); const deco = []; for (const [arr, cls] of [[h.added, 'od-g-add'], [h.modified, 'od-g-mod'], [h.deleted, 'od-g-del']]) for (const n of arr) deco.push({ range: new monaco.Range(n, 1, n, 1), options: { linesDecorationsClassName: cls } }); f.gutterDeco = f.model.deltaDecorations(f.gutterDeco || [], deco); try { f.blameRows = await localGitBlame(f.full); } catch (e) { f.blameRows = []; } };
     const showBlame = () => { if (!cur || !pane) return; const p = editor.getPosition(); const r = blameOn && p ? (cur.blameRows || []).find((b) => b.line === p.lineNumber) : null; const mc = p ? cur.model.getLineMaxColumn(p.lineNumber) : 1; pane.blameDeco = editor.deltaDecorations(pane.blameDeco || [], r && r.hash && !/^0+$/.test(r.hash) ? [{ range: new monaco.Range(p.lineNumber, mc, p.lineNumber, mc), options: { afterContentClassName: afterCls('blame', r.author + ', ' + relAge(r.time) + ' · ' + r.summary.slice(0, 80)) } }] : []); };
     blBtn.onclick = () => { blameOn = !blameOn; blBtn.textContent = 'Автор строки: ' + (blameOn ? 'вкл' : 'выкл'); showBlame(); };
-    const drawTabs = () => { tabs.textContent = ''; const multi = rootsOpen().size > 1; for (const f of files.values()) { const shown = panes.some((p) => p.cur === f); const b = el('button', 'tab pin' + (shown ? ' on' : ''), (f.dirty ? '● ' : '') + (multi ? nameOf(f.root) + ' · ' : '') + f.rel.split('/').pop()); b.title = f.root + '\n' + f.rel; b.onclick = () => show(f); const x2 = el('span', '', ' ×'); x2.onclick = async (e) => { e.stopPropagation(); if (f.dirty && !(await confirmBox('Закрыть без сохранения?', [f.rel], 'Закрыть'))) return; files.delete(f.full); for (const p of panes) if (p.cur === f) { const n = [...files.values()].find((g) => !panes.some((q) => q !== p && q.cur === g)) || [...files.values()][0] || null; p.cur = n; p.editor.setModel(n ? n.model : null); } f.model.dispose(); focusPane(pane); }; b.appendChild(x2); tabs.appendChild(b); } };
+    // Two rows: repositories with open files, then the files of the repository of the active pane.
+    const lastIn = new Map();
+    const drawTabs = () => {
+      const open = [...files.values()]; const at = cur ? cur.root : (open[0] && open[0].root); if (cur) lastIn.set(cur.root, cur);
+      rtabs.textContent = ''; rtabs.style.display = open.length ? '' : 'none';
+      for (const t of ED.repoTabs(open)) { const b = el('button', 'tab' + (t.root === at ? ' on' : ''), (t.dirty ? '● ' : '') + t.label + ' (' + t.count + ')'); b.style.cssText = 'flex:0 0 auto;max-width:none;font-weight:600'; b.title = t.root; b.onclick = () => { const last = lastIn.get(t.root); show(open.includes(last) ? last : open.find((f) => f.root === t.root)); }; rtabs.appendChild(b); }
+      tabs.textContent = ''; for (const f of open.filter((g) => g.root === at)) { const shown = panes.some((p) => p.cur === f); const b = el('button', 'tab pin' + (shown ? ' on' : ''), (f.dirty ? '● ' : '') + f.rel.split('/').pop()); b.title = f.root + '\n' + f.rel; b.onclick = () => show(f); const x2 = el('span', '', ' ×'); x2.onclick = async (e) => { e.stopPropagation(); if (f.dirty && !(await confirmBox('Закрыть без сохранения?', [f.rel], 'Закрыть'))) return; files.delete(f.full); for (const p of panes) if (p.cur === f) { const rest = [...files.values()].sort((g, h) => (h.root === f.root) - (g.root === f.root)); const n = rest.find((g) => !panes.some((q) => q !== p && q.cur === g)) || rest[0] || null; p.cur = n; p.editor.setModel(n ? n.model : null); } f.model.dispose(); focusPane(pane); }; b.appendChild(x2); tabs.appendChild(b); } };
     const show = (f) => { pane.cur = f; cur = f; paintEol(); editor.setModel(f.model); if (leftMode === 'outline') paintOutline(); focusPane(pane); if (f.reveal) { editor.revealLineInCenter(f.reveal); editor.setPosition({ lineNumber: f.reveal, column: 1 }); f.reveal = 0; } editor.focus(); };
     async function openFile(rt, rel, line) {
       const full = joinP(rt, ...rel.split('/'));
@@ -1518,28 +1970,51 @@ async function workspaceDialog(root) {
       if (!(await confirmBox('Убрать «' + nameOf(p) + '» из списка?', ['Папка на диске остаётся нетронутой.'], 'Убрать'))) return;
       c.workspaces = c.workspaces.filter((x) => x !== p); delete c.repoGroups[p]; expanded.delete(p); save(); paintRepos();
     }
+    // Badges in the repository list: changed files, conflicts, commits ahead/behind the server. Read lazily, three repositories at a time.
+    const repoStat = new Map(); const badgeEls = new Map(); const statQueue = []; let statRun = 0;
+    let statF = 'all'; const groupEls = new Map(); const chipEls = {}; let rpT = 0;
+    const okStat = (p) => { if (statF === 'all') return true; const s = repoStat.get(p); return !!(s && !s.error && ((statF === 'changed' && s.changed) || (statF === 'behind' && s.behind) || (statF === 'conflict' && s.conflicts))); };
+    const addTag = (host, t, css, tip) => { const b = el('span', 'tag', t); b.style.cssText = css; b.title = tip; host.appendChild(b); };
+    const renderGroup = (g) => { const host = groupEls.get(g); if (!host) return; host.textContent = ''; const ms = c.workspaces.filter((p) => (groupOf(p) || '') === g).map((p) => repoStat.get(p)).filter((s) => s && !s.error); const conf = ms.filter((s) => s.conflicts).length; const chg = ms.filter((s) => s.changed).length; const beh = ms.filter((s) => s.behind).length; if (conf) addTag(host, '⚠ ' + conf, 'color:var(--prod);background:var(--prodbg)', 'Репозиториев с конфликтами: ' + conf); if (chg) addTag(host, '● ' + chg, 'color:var(--warn);background:var(--warnbg)', 'Репозиториев с изменениями: ' + chg); if (beh) addTag(host, '↓ ' + beh, 'color:var(--accent);background:var(--sel)', 'Репозиториев, отстающих от сервера: ' + beh); };
+    const CHIP = { all: 'Все', changed: '● Изменённые', behind: '↓ Отстают', conflict: '⚠ Конфликт' };
+    const paintChips = () => { if (!chipEls.all) return; const ss = c.workspaces.map((p) => repoStat.get(p)).filter((s) => s && !s.error); const n = { all: c.workspaces.length, changed: ss.filter((s) => s.changed).length, behind: ss.filter((s) => s.behind).length, conflict: ss.filter((s) => s.conflicts).length }; for (const [k, b] of Object.entries(chipEls)) { b.textContent = CHIP[k] + ' ' + n[k]; b.classList.toggle('on', statF === k); } };
+    const repaintSoon = () => { if (statF === 'all') return; clearTimeout(rpT); rpT = setTimeout(paintRepos, 400); };
+    const paintOne = (p) => {
+      const host = badgeEls.get(p); if (!host) return; host.textContent = ''; const s = repoStat.get(p); if (!s || s.error) return;
+      const add = (t, css, tip) => { const b = el('span', 'tag', t); b.style.cssText = css; b.title = tip; host.appendChild(b); };
+      if (s.conflicts) add('⚠ ' + s.conflicts, 'color:var(--prod);background:var(--prodbg)', 'Файлов в конфликте: ' + s.conflicts);
+      if (s.changed) add('● ' + s.changed, 'color:var(--warn);background:var(--warnbg)', 'Изменённых файлов: ' + s.changed);
+      if (s.ahead || s.behind) add((s.ahead ? '↑' + s.ahead : '') + (s.ahead && s.behind ? ' ' : '') + (s.behind ? '↓' + s.behind : ''), 'color:var(--accent);background:var(--sel)', (s.ahead ? 'Не отправлено на сервер: ' + s.ahead + '. ' : '') + (s.behind ? 'Есть на сервере, но нет у вас: ' + s.behind + '.' : ''));
+      if (s.gone) add('нет на сервере', 'color:var(--warn);background:var(--warnbg)', 'Ветка на сервере удалена');
+      if (!host.firstChild) add('✓', 'color:var(--ok);background:none;font-size:12px', 'Чисто, всё синхронизировано');
+    };
+    const renderBadge = (p) => { paintOne(p); renderGroup(groupOf(p) || ''); paintChips(); repaintSoon(); };
+    const loadStat = async (p) => { const r = await runCmd('git', ['-C', p, 'status', '--porcelain', '-b', '-z', '--untracked-files=normal'], { timeout: 30000 }); repoStat.set(p, r.code ? { error: true } : WT.statusSummary(r.out)); renderBadge(p); };
+    const pumpStat = () => { while (statRun < 3 && statQueue.length) { const p = statQueue.shift(); statRun++; loadStat(p).catch(() => {}).finally(() => { statRun--; pumpStat(); }); } };
+    const queueStat = (p, force) => { if (!force && repoStat.has(p)) return paintOne(p); if (!statQueue.includes(p)) statQueue.push(p); pumpStat(); };
     function paintRepos() {
-      tree.textContent = ''; subs.clear(); repoRows.clear(); const q = rf.value.trim().toLowerCase();
-      const repos = c.workspaces.filter((p) => !q || p.toLowerCase().includes(q) || groupOf(p).toLowerCase().includes(q)); hdt.textContent = 'Репозитории: ' + c.workspaces.length + (q ? ' (показано ' + repos.length + ')' : '');
+      tree.textContent = ''; subs.clear(); repoRows.clear(); badgeEls.clear(); groupEls.clear(); const q = rf.value.trim().toLowerCase();
+      const repos = c.workspaces.filter((p) => !q || p.toLowerCase().includes(q) || groupOf(p).toLowerCase().includes(q)).filter(okStat); hdt.textContent = 'Репозитории: ' + c.workspaces.length + (q || statF !== 'all' ? ' (показано ' + repos.length + ')' : '');
       if (!c.workspaces.length) { const e = el('div', 'n', 'Репозиториев пока нет. «+ Папка» добавляет один, «Из папки…» находит все репозитории внутри папки, «Клонировать» берёт из git. Папки из проводника можно перетащить сюда.'); e.style.cssText = 'padding:8px;line-height:1.5'; tree.appendChild(e); return; }
       const names = groupNames(); const sections = names.map((g) => [g, repos.filter((p) => groupOf(p) === g)]); sections.push(['', repos.filter((p) => !groupOf(p))]);
       const dropOn = (node, g) => { node.addEventListener('dragover', (ev) => { if (/opsdeck-repo/.test([...(ev.dataTransfer.types || [])].join(',')) || true) { ev.preventDefault(); node.style.outline = '1px dashed var(--accent)'; } }); node.addEventListener('dragleave', () => { node.style.outline = ''; }); node.addEventListener('drop', (ev) => { node.style.outline = ''; const m = /^opsdeck-repo:(.+)$/.exec(ev.dataTransfer.getData('text/plain') || ''); if (!m) return; ev.preventDefault(); ev.stopPropagation(); setGroup(m[1], g); }); };
       for (const [g, list] of sections) {
-        if ((q || (!g && names.length)) && !list.length) continue; if (!g && !names.length && !list.length) continue;
-        const sec = el('div'); tree.appendChild(sec); const hasHead = !!g || names.length > 0; const shut = hasHead && !q && closedG.has(g);
-        if (hasHead) { const h = el('div'); h.style.cssText = 'display:flex;align-items:center;gap:6px;padding:4px 4px;margin-top:4px;font-size:12px;color:var(--muted);cursor:pointer;user-select:none;position:sticky;top:0;background:var(--bg);z-index:1'; const t1 = el('span', '', (shut ? '▸ ' : '▾ ') + (g || 'Без группы') + '  ' + list.length); t1.style.flex = '1'; h.appendChild(t1); h.onclick = () => { if (closedG.has(g)) closedG.delete(g); else closedG.add(g); paintRepos(); };
-          if (g) { const ren = el('span', '', '✎'); ren.title = 'Переименовать группу'; ren.onclick = async (ev) => { ev.stopPropagation(); const nn = await dialog({ title: 'Название группы', text: '', value: g, ok: 'Сохранить' }); if (!nn || !nn.trim() || nn.trim() === g) return; for (const p of Object.keys(c.repoGroups)) if (c.repoGroups[p] === g) c.repoGroups[p] = nn.trim(); c.repoGroupList = c.repoGroupList.map((x) => (x === g ? nn.trim() : x)); save(); paintRepos(); }; const del = el('span', '', '×'); del.title = 'Удалить группу (репозитории останутся без группы)'; del.onclick = async (ev) => { ev.stopPropagation(); if (!(await confirmBox('Удалить группу «' + g + '»?', ['Репозитории останутся в списке без группы.'], 'Удалить'))) return; for (const p of Object.keys(c.repoGroups)) if (c.repoGroups[p] === g) delete c.repoGroups[p]; c.repoGroupList = c.repoGroupList.filter((x) => x !== g); save(); paintRepos(); }; h.append(ren, del); }
+        if ((q || statF !== 'all' || (!g && names.length)) && !list.length) continue; if (!g && !names.length && !list.length) continue;
+        const sec = el('div'); tree.appendChild(sec); const hasHead = !!g || names.length > 0; const shut = hasHead && !q && statF === 'all' && closedG.has(g);
+        if (hasHead) { const h = el('div'); h.style.cssText = 'display:flex;align-items:center;gap:6px;padding:4px 4px;margin-top:4px;font-size:12px;color:var(--muted);cursor:pointer;user-select:none;position:sticky;top:0;background:var(--bg);z-index:1'; const t1 = el('span', '', (shut ? '▸ ' : '▾ ') + (g || 'Без группы') + '  ' + list.length); t1.style.flex = '1'; h.appendChild(t1); const gb = el('span'); gb.style.cssText = 'display:inline-flex;gap:4px;flex:none'; groupEls.set(g, gb); h.appendChild(gb); renderGroup(g); h.onclick = () => { if (closedG.has(g)) closedG.delete(g); else closedG.add(g); paintRepos(); };
+          if (g) { const ren = el('span', '', '✎'); ren.title = 'Переименовать группу'; ren.onclick = async (ev) => { ev.stopPropagation(); const nn = await dialog({ title: 'Название группы', text: '', value: g, ok: 'Сохранить' }); if (!nn || !nn.trim() || nn.trim() === g) return; for (const p of Object.keys(c.repoGroups)) if (c.repoGroups[p] === g) c.repoGroups[p] = nn.trim(); c.repoGroupList = c.repoGroupList.map((x) => (x === g ? nn.trim() : x)); if (c.cloneRoots[g]) { c.cloneRoots[nn.trim()] = c.cloneRoots[g]; delete c.cloneRoots[g]; } save(); paintRepos(); }; const del = el('span', '', '×'); del.title = 'Удалить группу (репозитории останутся без группы)'; del.onclick = async (ev) => { ev.stopPropagation(); if (!(await confirmBox('Удалить группу «' + g + '»?', ['Репозитории останутся в списке без группы.'], 'Удалить'))) return; for (const p of Object.keys(c.repoGroups)) if (c.repoGroups[p] === g) delete c.repoGroups[p]; c.repoGroupList = c.repoGroupList.filter((x) => x !== g); delete c.cloneRoots[g]; save(); paintRepos(); }; h.append(ren, del); }
           sec.appendChild(h); dropOn(h, g); }
         dropOn(sec, g); if (shut) continue;
         for (const p of list) {
           const wrap = el('div'); sec.appendChild(wrap); const row = el('div'); row.draggable = true; row.addEventListener('dragstart', (ev) => { ev.dataTransfer.setData('text/plain', 'opsdeck-repo:' + p); ev.dataTransfer.effectAllowed = 'move'; });
-          row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:6px;cursor:pointer;margin-left:' + (hasHead ? 10 : 0) + 'px'; const open = expanded.has(p); const nm = el('span', '', (open ? '▾ ' : '▸ ') + nameOf(p)); nm.style.cssText = 'flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'; row.title = p; const more = el('span', '', '⋯'); more.title = 'Действия с репозиторием'; more.style.cssText = 'padding:0 6px'; more.onclick = (ev) => { ev.stopPropagation(); repoMenu(p); }; row.append(nm, more); wrap.appendChild(row); repoRows.set(p, row); if (p === picked) row.style.background = 'var(--raise)';
+          row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:6px;cursor:pointer;margin-left:' + (hasHead ? 10 : 0) + 'px'; const open = expanded.has(p); const nm = el('span', '', (open ? '▾ ' : '▸ ') + nameOf(p)); nm.style.cssText = 'flex:1;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis'; row.title = p; const more = el('span', '', '⋯'); more.title = 'Действия с репозиторием'; more.style.cssText = 'padding:0 6px'; more.onclick = (ev) => { ev.stopPropagation(); repoMenu(p); }; const bd = el('span'); bd.style.cssText = 'display:inline-flex;gap:4px;flex:none'; badgeEls.set(p, bd); row.append(nm, bd, more); queueStat(p); wrap.appendChild(row); repoRows.set(p, row); if (p === picked) row.style.background = 'var(--raise)';
           const sub = el('div'); sub.style.display = open ? 'block' : 'none'; wrap.appendChild(sub); subs.set(p, sub); let loaded = false; const ensure = async () => { if (!loaded) { loaded = true; await loadRepoTree(p); } };
           row.onclick = async () => { pick(p); const o = sub.style.display === 'none'; sub.style.display = o ? 'block' : 'none'; nm.firstChild.textContent = (o ? '▾ ' : '▸ ') + nameOf(p); if (o) { expanded.add(p); await ensure(); } else expanded.delete(p); }; if (open) ensure();
         }
       }
     }
     rf.oninput = paintRepos;
+    { const cbar = el('div'); cbar.style.cssText = 'display:flex;gap:6px;flex-wrap:wrap'; for (const k of Object.keys(CHIP)) { const b = el('button', 'chip'); b.title = k === 'all' ? 'Показать все репозитории' : 'Показать только: ' + CHIP[k].replace(/^\S+ /, '').toLowerCase(); b.onclick = () => { statF = k; paintChips(); paintRepos(); }; chipEls[k] = b; cbar.appendChild(b); } rf.after(cbar); paintChips(); }
     const addRepo = (p, g) => { p = String(p).trim().replace(/[\\/]+$/, ''); if (!p) return false; if (!c.workspaces.includes(p)) c.workspaces.push(p); if (g) { c.repoGroups[p] = g; if (!c.repoGroupList.includes(g)) c.repoGroupList.push(g); } return true; };
     const rb = (t, tip, f) => { const b = el('button', 'btn', t); b.title = tip; b.onclick = f; rbar.appendChild(b); };
     rb('+ Папка', 'Добавить одну папку с репозиторием', async () => { const p = await dialog({ title: 'Папка репозитория', text: 'Полный путь на этом компьютере.', value: '', browse: true, ok: 'Добавить' }); if (!p) return; if (!(await desktop.fs.exists(p.trim()).catch(() => false))) return note('Папка не найдена.', 6000); addRepo(p.trim()); expanded.add(p.trim().replace(/[\\/]+$/, '')); save(); paintRepos(); });
@@ -1550,10 +2025,66 @@ async function workspaceDialog(root) {
       const kids = async (d) => { const out = []; for (const n of await desktop.fs.readdir(d).catch(() => [])) { const nm = typeof n === 'string' ? n : n.name; if (!nm || IGN.has(nm) || nm.startsWith('.')) continue; const full = joinP(d, nm); const st = await desktop.fs.stat(full).catch(() => null); if (st && isDirSt(st)) out.push(full); } return out; };
       for (const d1 of await kids(base)) { if (found.length >= 500) break; if (await hasGit(d1)) found.push(d1); else for (const d2 of await kids(d1)) { if (found.length >= 500) break; if (await hasGit(d2)) found.push(d2); } }
       const fresh = found.filter((x) => !c.workspaces.includes(x)); if (!found.length) return note('Репозиториев (папок с .git) не найдено.', 8000); if (!fresh.length) return note('Все найденные репозитории (' + found.length + ') уже в списке.', 8000);
-      const g = await dialog({ title: 'Добавить репозиториев: ' + fresh.length, text: 'Группа для них. Пусто: без группы.' + (found.length >= 500 ? ' Показаны первые 500.' : ''), value: nameOf(base), ok: 'Добавить' }); if (g === null) return; for (const x of fresh) addRepo(x, g.trim()); save(); paintRepos(); note('Добавлено: ' + fresh.length, 6000);
+      const g = await dialog({ title: 'Добавить репозиториев: ' + fresh.length, text: 'Группа для них. Пусто: без группы.' + (found.length >= 500 ? ' Показаны первые 500.' : ''), value: nameOf(base), ok: 'Добавить' }); if (g === null) return; for (const x of fresh) addRepo(x, g.trim()); if (g.trim() && !c.cloneRoots[g.trim()]) c.cloneRoots[g.trim()] = base; save(); paintRepos(); note('Добавлено: ' + fresh.length, 6000);
     });
     rb('+ Группа', 'Создать пустую группу; репозитории перетаскиваются на её заголовок', async () => { const nm = await dialog({ title: 'Название группы', text: 'Например, проект или команда. Репозитории потом перетаскиваются на заголовок группы мышью.', value: '', ok: 'Создать' }); if (!nm || !nm.trim()) return; if (!c.repoGroupList.includes(nm.trim())) c.repoGroupList.push(nm.trim()); save(); paintRepos(); });
-    rb('Клонировать', 'Клонировать репозиторий из git в папку Ops Deck', async () => { const url = await dialog({ title: 'Адрес git-репозитория', text: 'Ключи берутся из вашей настройки git/ssh.', value: '', ok: 'Клонировать' }); if (!url) return; if (!(await ensureComponent('git'))) return; const name = url.trim().replace(/\.git$/, '').split(/[\\/:]/).pop(); const dest = await opsPath('repos/' + name); note('Клонирую…', 6000); const r = await runCmd('git', ['clone', '-c', 'core.autocrlf=input', url.trim(), dest]); if (!(await desktop.fs.exists(dest).catch(() => false))) return note('Не получилось: ' + firstLine(r.err), 10000); addRepo(dest); expanded.add(dest); save(); paintRepos(); });
+    rb('Fetch всех', 'Узнать, что нового на сервере, для всех репозиториев списка. Файлы не меняются', async () => {
+      const q = c.workspaces.slice(); const total = q.length; let bad = 0; if (!total) return; note('Fetch: репозиториев ' + total + '…', 5000);
+      const w = async () => { while (q.length) { const p = q.shift(); const r = await runCmd('git', ['-C', p, 'fetch', '--all', '--prune'], { timeout: 120000 }).catch(() => ({ code: 1 })); if (r.code) bad++; queueStat(p, true); } };
+      await Promise.all([w(), w(), w()]); note('Fetch готов: ' + (total - bad) + ' из ' + total + (bad ? ', с ошибками: ' + bad : ''), 8000);
+    });
+    // Clone into a chosen group and folder. A group remembers its folder, so the next clone lands next to the others.
+    const cloneDialog = async () => {
+      const dflt = await opsPath('repos'); const rootFor = (g) => (g && c.cloneRoots[g]) || c.cloneRoot || dflt;
+      const req = await modal((b2, c2) => {
+        b2.appendChild(el('div', 'od-title', 'Клонировать репозиторий'));
+        const lab = (t) => { const d = el('div', 'n', t); d.style.cssText = 'font-size:12px;margin:8px 0 2px'; return d; };
+        const url = el('input'); url.placeholder = 'git@сервер:проект/репозиторий.git или https://…'; url.setAttribute('aria-label', 'Адрес репозитория');
+        const grp = el('select'); grp.setAttribute('aria-label', 'Группа'); let last = '';
+        const fillGrp = (sel) => { grp.textContent = ''; for (const [v, l] of [['', '(без группы)'], ...groupNames().map((n) => [n, n]), ['__new__', '+ Новая группа…']]) { const o = el('option', '', l); o.value = v; grp.appendChild(o); } grp.value = sel; last = sel; };
+        fillGrp(c.lastCloneGroup && groupNames().includes(c.lastCloneGroup) ? c.lastCloneGroup : '');
+        const dir = el('input'); dir.setAttribute('aria-label', 'Папка для клонов'); dir.value = rootFor(grp.value); let manual = false; dir.style.flex = '1';
+        const br = el('button', 'btn', '::files Выбрать папку…'); br.onclick = async () => { const r = await pickDirectory(); if (r) { dir.value = r.path; manual = true; paint(); } };
+        const drow = el('div', 'bar'); drow.append(dir, br);
+        const fin = el('div', 'n'); fin.style.cssText = 'font-size:12px;word-break:break-all;margin-top:4px';
+        const chips = el('div', 'chips'); chips.style.marginTop = '4px';
+        const mkChk = (t, on) => { const l = el('label', 'chk'); const i2 = el('input'); i2.type = 'checkbox'; i2.checked = on; const tt = el('span', 't', t); l.append(i2, tt); return [l, i2]; };
+        const [remL, rem] = mkChk('Запомнить эту папку для выбранной группы', true); const [openL, opn] = mkChk('Открыть репозиторий после клонирования', true);
+        const paint = () => {
+          const name = WT.repoNameFromUrl(url.value); fin.textContent = name ? 'Будет создана папка: ' + WT.joinRepoPath(dir.value, name) : (url.value.trim() ? 'Не удалось определить имя папки по адресу' : '');
+          const roots = [...new Set([...Object.values(c.cloneRoots), c.cloneRoot, ...c.cloneRecent, dflt].filter(Boolean))].slice(0, 6); chips.textContent = ''; for (const r of roots) { const b = el('button', 'tag', r); b.style.cssText = 'cursor:pointer;border:0'; b.onclick = () => { dir.value = r; manual = true; paint(); }; chips.appendChild(b); }
+          remL.style.display = grp.value ? '' : 'none';
+        };
+        grp.onchange = async () => {
+          if (grp.value === '__new__') { const nm = await dialog({ title: 'Название группы', text: '', value: '', ok: 'Создать' }); if (!nm || !nm.trim()) { fillGrp(last); return; } if (!c.repoGroupList.includes(nm.trim())) c.repoGroupList.push(nm.trim()); fillGrp(nm.trim()); }
+          last = grp.value; if (!manual) dir.value = rootFor(grp.value); paint();
+        };
+        url.oninput = paint; dir.oninput = () => { manual = true; paint(); };
+        const foot = el('div', 'od-foot'); const no = el('button', 'btn', 'Отмена'); no.onclick = () => c2(null); const go = el('button', 'btn primary', 'Клонировать');
+        go.onclick = () => {
+          const u = url.value.trim(); if (!WT.isSafeCloneUrl(u)) return note('Адрес не похож на адрес git-репозитория. Он не должен начинаться с «-» и содержать пробелов.', 8000);
+          const name = WT.repoNameFromUrl(u); if (!name) return note('По адресу не определить имя папки.', 7000);
+          if (!dir.value.trim()) return note('Укажите папку для клона.', 6000);
+          c2({ url: u, name, group: grp.value, root: dir.value.trim().replace(/[\\/]+$/, ''), remember: rem.checked, open: opn.checked });
+        };
+        foot.append(no, go); b2.append(lab('Адрес'), url, lab('Группа'), grp, lab('Куда клонировать'), drow, fin, chips, remL, openL, foot); paint(); url.focus();
+        b2.addEventListener('keydown', (e) => { if (e.key === 'Enter' && e.target !== grp) go.click(); });
+      }, 640);
+      if (!req) return;
+      if (!(await ensureComponent('git'))) return;
+      const dest = WT.joinRepoPath(req.root, req.name);
+      if (await desktop.fs.exists(dest).catch(() => false)) return note('Папка уже существует: ' + dest, 9000);
+      await desktop.fs.mkdir(req.root, { recursive: true }).catch(() => {});
+      note('Клонирую ' + req.name + '…', 8000);
+      const r = await runCmd('git', WT.cloneArgs(req.url, dest));
+      if (!(await desktop.fs.exists(dest).catch(() => false))) return textModal('Клонирование не удалось', (r.err + '\n' + r.out).trim() || 'git завершился без сообщения');
+      addRepo(dest, req.group); c.lastCloneGroup = req.group;
+      if (req.remember) { if (req.group) c.cloneRoots[req.group] = req.root; else c.cloneRoot = req.root; }
+      c.cloneRecent = [req.root, ...c.cloneRecent.filter((x) => x !== req.root)].slice(0, 5);
+      expanded.add(dest); save(); paintRepos(); note('Склонировано: ' + dest, 8000);
+      if (req.open) pick(dest);
+    };
+    rb('Клонировать', 'Клонировать репозиторий из git в выбранную группу и папку', () => cloneDialog());
     tree.addEventListener('dragover', (ev) => { ev.preventDefault(); });
     tree.addEventListener('opsdeck-files', async (ev) => { let ps = []; try { ps = JSON.parse(ev.detail); } catch (e) { return; } let n = 0; for (const full of ps) { const st = await desktop.fs.stat(full).catch(() => null); if (st && isDirSt(st) && addRepo(full)) n++; } if (n) { save(); paintRepos(); note('Добавлено папок: ' + n, 5000); } else note('Перетащите папки, не файлы.', 5000); });
     // text search through one repository, a group or all of them

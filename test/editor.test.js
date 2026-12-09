@@ -73,3 +73,9 @@ test('remote and branch parsing for integrations', () => {
   assert.strictEqual(E.keyFromText('feature/PROJ-123-fix'), 'PROJ-123'); assert.strictEqual(E.keyFromText('feature/ABC-1 PROJ-5', ['PROJ']), 'PROJ-5'); assert.strictEqual(E.keyFromText('main'), '');
   const l = [{ url: 'https://a.io', id: 1 }, { url: 'https://gl.x.io', id: 2 }, { url: 'https://c.io', id: 3, revoked: true }]; assert.strictEqual(E.integrationFor(l, 'gl.x.io').id, 2); assert.strictEqual(E.integrationFor(l, 'zzz'), null); assert.strictEqual(E.integrationFor([l[0]], 'zzz').id, 1);
 });
+
+test('repoTabs: one tab per repository, same folder names are told apart', () => {
+  const { repoTabs } = require('../src/core/editor');
+  const t = repoTabs([{ root: 'C:\\a\\ops-deck', dirty: false }, { root: 'C:\\a\\Devops\\cmss', dirty: false }, { root: 'C:\\a\\Devops\\ops-deck', dirty: true }, { root: 'C:\\a\\Devops\\cmss', dirty: false }]);
+  assert.deepEqual(t.map((x) => [x.label, x.count, x.dirty]), [['a/ops-deck', 1, false], ['cmss', 2, false], ['Devops/ops-deck', 1, true]]);
+});
