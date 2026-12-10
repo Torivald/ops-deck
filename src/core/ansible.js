@@ -315,4 +315,63 @@ function replayParams(p) { const r = Object.assign({}, p, { extraVars: {} }); fo
 function filterHistory(list, f) { const q = String((f && f.q) || '').toLowerCase(); return (list || []).filter((e) => (!f || !f.onlyFailed || e.failed) && (!f || !f.by || (e.by || 'вы') === f.by) && (!q || (e.params.playbook + ' ' + (e.hosts || []).join(' ') + ' ' + (e.params.limit || '')).toLowerCase().includes(q))); }
 function pruneHistory(list, now, days) { const lim = (now || Date.now()) - (days || 30) * 86400e3; return (list || []).filter((e) => e.at >= lim); }
 
-module.exports = { tagInfo, parseListTags, localOnly, cfgInventory, mergeInventories, topGroups, stripTerminal, explainFailure, replayParams, filterHistory, DEFAULT_PROD, isProd, groupsOf, hostsForPolicy, parseInventory, groupHosts, graph, scanTags, requiredVars, howtoLines, MODES, buildArgv, listTagsArgv, listHostsArgv, syntaxArgv, lintArgv, galaxyArgv, graphArgv, shellLine, wrap, runPolicy, sameParams, claudePolicy, parseOutput, compareRuns, historyEntry, pruneHistory };
+// ---- playbook repository list ----
+function repoKey(p) {
+  let s = String(p || '').trim().replace(/\\/g, '/');
+  if (!s) return '';
+  if (/^\/+$/.test(s)) return '/';
+  s = s.replace(/\/+$/, '');
+  if (/^[A-Za-z]:$/.test(s)) return s.toLowerCase() + '/';
+  if (/^[A-Za-z]:\//.test(s)) return s.toLowerCase();
+  return s;
+}
+function sameRepoPath(a, b) { const ka = repoKey(a); return !!ka && ka === repoKey(b); }
+function repoBaseName(p) { const parts = String(p || '').trim().split(/[\\/]/).filter(Boolean); return parts.pop() || String(p || '').trim(); }
+function dedupeRepos(repos) {
+  const out = []; const seen = new Set();
+  for (const r of repos || []) {
+    if (!r || !r.path) continue;
+    const path = String(r.path).trim(); const k = repoKey(path);
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    out.push({ name: String(r.name || '').trim() || repoBaseName(path), path });
+  }
+  return out;
+}
+function addRepo(repos, path, name) {
+  const list = dedupeRepos(repos);
+  const p = String(path || '').trim();
+  if (!p) return { repos: list, repo: null, added: false };
+  const existing = list.find((r) => sameRepoPath(r.path, p));
+  if (existing) return { repos: list, repo: existing, added: false };
+  const item = { name: String(name || '').trim() || repoBaseName(p), path: p };
+  return { repos: [...list, item], repo: item, added: true };
+}
+function removeRepo(repos, path) { return dedupeRepos(repos).filter((r) => !sameRepoPath(r.path, path)); }
+function repoLabels(repos) {
+  const list = repos || [];
+  const counts = {};
+  for (const r of list) { const n = (r && r.name) || ''; counts[n] = (counts[n] || 0) + 1; }
+  const out = list.map((r) => (r && r.name) || '');
+  const segs = (p) => String(p || '').trim().replace(/\\/g, '/').replace(/\/+$/, '').split('/').filter(Boolean);
+  for (const [name, cnt] of Object.entries(counts)) {
+    if (cnt < 2) continue;
+    const idxs = [];
+    list.forEach((r, i) => { if (((r && r.name) || '') === name) idxs.push(i); });
+    const parts = idxs.map((i) => segs(list[i].path));
+    const maxLen = Math.max(0, ...parts.map((a) => a.length));
+    let k = 2;
+    while (k <= maxLen) {
+      const cand = parts.map((a) => a.slice(-k).join('/'));
+      if (new Set(cand.map((s) => s.toLowerCase())).size === cand.length) {
+        idxs.forEach((i, j) => { out[i] = cand[j]; });
+        break;
+      }
+      k++;
+    }
+    if (k > maxLen) idxs.forEach((i) => { out[i] = list[i].path || out[i]; });
+  }
+  return out;
+}
+
+module.exports = { tagInfo, parseListTags, localOnly, cfgInventory, mergeInventories, topGroups, stripTerminal, explainFailure, replayParams, filterHistory, DEFAULT_PROD, isProd, groupsOf, hostsForPolicy, parseInventory, groupHosts, graph, scanTags, requiredVars, howtoLines, MODES, buildArgv, listTagsArgv, listHostsArgv, syntaxArgv, lintArgv, galaxyArgv, graphArgv, shellLine, wrap, runPolicy, sameParams, claudePolicy, parseOutput, compareRuns, historyEntry, pruneHistory, repoKey, sameRepoPath, dedupeRepos, addRepo, removeRepo, repoLabels };

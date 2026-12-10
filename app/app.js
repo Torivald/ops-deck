@@ -913,20 +913,110 @@ function chkRow(text, desc, st, onToggle, extra) {
   r.append(c, t); for (const x of extra || []) if (x) r.appendChild(x); return r;
 }
 async function ansibleDialog(pre) {
-  const a = acfg(); if (pre && pre.repoPath && !a.repos.some((r) => r.path === pre.repoPath)) { a.repos.push({ name: pre.repoPath.split(/[\\/]/).filter(Boolean).pop(), path: pre.repoPath }); save(); }
-  let repo = (pre && pre.repoPath ? a.repos.find((r) => r.path === pre.repoPath) : null) || a.repos[0] || null; let scan = { playbooks: [], invs: [], cfgInv: '' }; let pb = null;
-  let invSel = []; const invCache = {}; let invData = null; let showLocalInv = false; let extraTags = [];
+  const a = acfg();
+  const cleanRepos = AN.dedupeRepos(a.repos);
+  const changed = cleanRepos.length !== (a.repos || []).length;
+  a.repos = cleanRepos;
+  if (pre && pre.repoPath) {
+    const res = AN.addRepo(a.repos, pre.repoPath);
+    if (res.added) { a.repos = res.repos; save(); }
+    else if (changed) save();
+  } else if (changed) save();
+  let repo = (pre && pre.repoPath ? a.repos.find((r) => AN.sameRepoPath(r.path, pre.repoPath)) : null)
+    || (a.lastRepo ? a.repos.find((r) => AN.sameRepoPath(r.path, a.lastRepo)) : null)
+    || a.repos[0] || null;
+  let scan = { playbooks: [], invs: [], cfgInv: '' }; let pb = null;
+  let invSel = []; let invCache = {}; let invData = null; let showLocalInv = false; let extraTags = [];
   const P = { mode: 'checkdiff', verbosity: 0, tags: [], skipTags: [], extraVars: {}, become: false, forks: '', limit: '', startAt: '', step: false }; let lastCheck = null; let lastOut = '';
   const memo = () => (a.invSel = a.invSel || {});
   return modal((box, close) => {
     box.style.cssText += ';min-height:70vh';
     const top = el('div'); top.classList.add('bar'); box.appendChild(top);
-    const repoBtn = el('button', 'btn', '::files ' + (repo ? repo.name : 'Выбрать репозиторий'));
-    repoBtn.title = 'Репозиторий с плейбуками';
-    repoBtn.onclick = async () => { const items = [...a.repos.map((r) => r.name), '+ Добавить локальную папку', '+ Клонировать из git']; const p = await pickFrom('Репозиторий с плейбуками', items); if (!p) return;
-      if (p.startsWith('+ Добавить')) { const path = await dialog({ title: 'Папка с плейбуками', text: 'Полный путь к репозиторию на этом компьютере.', value: '', browse: true, ok: 'Добавить' }); if (!path) return; a.repos.push({ name: path.trim().split(/[\\/]/).filter(Boolean).pop(), path: path.trim() }); save(); repo = a.repos[a.repos.length - 1]; }
-      else if (p.startsWith('+ Клонировать')) { const url = await dialog({ title: 'Адрес git-репозитория', text: 'Ключи и пароль берутся из вашей настройки git/ssh.', value: '', ok: 'Клонировать' }); if (!url) return; const name = url.trim().replace(/\.git$/, '').split(/[\\/:]/).pop(); const dest = await opsPath('ansible/' + name); if (!(await ensureComponent('git'))) return; note('Клонирую…', 5000); const r = await runCmd('git', ['clone', '-c', 'core.autocrlf=input', '--depth', '1', url.trim(), dest]); if (r.err && !(await desktop.fs.exists(dest))) return note('Не получилось: ' + firstLine(r.err), 10000); a.repos.push({ name, path: dest }); save(); repo = a.repos[a.repos.length - 1]; }
-      else repo = a.repos.find((r) => r.name === p); repoBtn.innerHTML = IC.svg('files', 15) + '<span>' + esc(repo.name) + '</span>'; pb = null; await rescan(); };
+    const repoBtn = el('button', 'btn');
+    const paintRepoBtn = () => {
+      const labels = AN.repoLabels(a.repos);
+      const idx = repo ? a.repos.findIndex((r) => AN.sameRepoPath(r.path, repo.path)) : -1;
+      const label = idx >= 0 ? labels[idx] : (repo ? repo.name : 'Выбрать репозиторий');
+      repoBtn.innerHTML = IC.svg('files', 15) + '<span>' + esc(label) + '</span>';
+      repoBtn.title = repo ? repo.path + ' (нажмите, чтобы сменить)' : 'Репозиторий с плейбуками';
+    };
+    paintRepoBtn();
+    const selectRepo = async (next) => {
+      repo = next || null;
+      a.lastRepo = repo ? repo.path : '';
+      save();
+      paintRepoBtn();
+      pb = null;
+      await rescan();
+    };
+    const pickAnsibleRepo = () => modal((mbox, mclose) => {
+      mbox.appendChild(el('div', 'od-title', 'Репозиторий с плейбуками'));
+      const pl = el('div', 'panel'); pl.style.cssText = 'max-height:56vh;overflow:auto'; mbox.appendChild(pl);
+      const draw = () => {
+        pl.textContent = '';
+        const labels = AN.repoLabels(a.repos);
+        a.repos.forEach((r, idx) => {
+          const active = !!(repo && AN.sameRepoPath(repo.path, r.path));
+          const row = el('div', 'row host' + (active ? ' sel' : ''));
+          row.style.cursor = 'pointer';
+          const info = el('div'); info.style.cssText = 'flex:1;min-width:0;display:flex;flex-direction:column;gap:2px';
+          const nm = el('div', '', labels[idx]); nm.style.cssText = 'font-weight:' + (active ? '600' : '400') + ';overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+          const pth = el('div', '', r.path); pth.style.cssText = 'font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; pth.title = r.path;
+          info.append(nm, pth);
+          row.appendChild(info);
+          if (active) row.appendChild(el('span', 'tag', 'выбран'));
+          const del = el('button', 'btn icon small ghost', '::trash');
+          del.title = 'Удалить из списка';
+          del.onclick = async (ev) => {
+            ev.stopPropagation();
+            if (!(await confirmBox('Удалить репозиторий из списка?', [r.name, r.path, 'Файлы на диске останутся на месте.'], 'Удалить'))) return;
+            a.repos = AN.removeRepo(a.repos, r.path);
+            if (a.invSel) delete a.invSel[r.path];
+            if (a.lastRepo && AN.sameRepoPath(a.lastRepo, r.path)) a.lastRepo = a.repos[0] ? a.repos[0].path : '';
+            save();
+            if (active) await selectRepo(a.repos[0] || null);
+            else paintRepoBtn();
+            draw();
+          };
+          row.appendChild(del);
+          row.onclick = () => mclose({ kind: 'pick', repo: r });
+          pl.appendChild(row);
+        });
+        if (!a.repos.length) { const e = el('div', 'od-sub', 'Репозиториев пока нет.'); e.style.padding = '10px'; pl.appendChild(e); }
+        const addLoc = el('div', 'row host'); addLoc.style.cursor = 'pointer'; addLoc.textContent = '+ Добавить локальную папку'; addLoc.onclick = () => mclose({ kind: 'local' });
+        const addGit = el('div', 'row host'); addGit.style.cursor = 'pointer'; addGit.textContent = '+ Клонировать из git'; addGit.onclick = () => mclose({ kind: 'git' });
+        pl.append(addLoc, addGit);
+      };
+      draw();
+      const ft = el('div', 'od-foot'); const c = el('button', 'btn', 'Закрыть'); c.onclick = () => mclose(null); ft.appendChild(c); mbox.appendChild(ft);
+    }, 560);
+    repoBtn.onclick = async () => {
+      const p = await pickAnsibleRepo(); if (!p) return;
+      if (p.kind === 'local') {
+        const path = await dialog({ title: 'Папка с плейбуками', text: 'Полный путь к репозиторию на этом компьютере.', value: '', browse: true, ok: 'Добавить' });
+        if (!path) return;
+        const added = AN.addRepo(a.repos, path); if (!added.repo) return;
+        a.repos = added.repos;
+        if (!added.added) note('Этот репозиторий уже есть в списке.', 4000);
+        await selectRepo(added.repo);
+      } else if (p.kind === 'git') {
+        const url = await dialog({ title: 'Адрес git-репозитория', text: 'Ключи и пароль берутся из вашей настройки git/ssh.', value: '', ok: 'Клонировать' });
+        if (!url) return;
+        const name = url.trim().replace(/\.git$/, '').split(/[\\/:]/).pop();
+        const dest = await opsPath('ansible/' + name);
+        const existing = a.repos.find((r) => AN.sameRepoPath(r.path, dest));
+        if (existing && (await desktop.fs.exists(dest).catch(() => false))) { note('Этот репозиторий уже есть в списке.', 4000); await selectRepo(existing); return; }
+        if (!(await ensureComponent('git'))) return;
+        note('Клонирую…', 5000);
+        const r = await runCmd('git', ['clone', '-c', 'core.autocrlf=input', '--depth', '1', url.trim(), dest]);
+        if (r.err && !(await desktop.fs.exists(dest))) return note('Не получилось: ' + firstLine(r.err), 10000);
+        const added = AN.addRepo(a.repos, dest, name);
+        a.repos = added.repos;
+        await selectRepo(added.repo);
+      } else if (p.kind === 'pick') {
+        await selectRepo(p.repo);
+      }
+    };
     const hist = el('button', 'btn', '::list История'); hist.onclick = () => historyView();
     const runBtn = el('button', 'btn', '::gear Чем запускать'); runBtn.title = 'Docker-образ, WSL, этот компьютер или управляющий хост'; runBtn.onclick = () => ansibleRunnerDialog();
     const more = el('button', 'btn icon', '::more'); more.title = 'Ещё'; more.onclick = () => desktop.Menu.popup([
@@ -940,7 +1030,7 @@ async function ansibleDialog(pre) {
     const body = el('div'); body.style.cssText = 'display:grid;grid-template-columns:clamp(260px,22vw,420px) minmax(0,1fr);gap:14px;flex:1;min-height:0'; box.appendChild(body);
     const left = el('div'); left.style.cssText = 'display:flex;flex-direction:column;gap:6px;overflow:auto;max-height:calc(100vh - 150px);min-width:0'; const right = el('div'); right.style.cssText = 'display:flex;flex-direction:column;gap:10px;overflow:auto;max-height:calc(100vh - 150px);min-width:0;padding-right:4px'; body.append(left, right);
     async function ansibleExec(argv) { try { const run = AN.wrap(await ansibleRunner(repo.path), argv, repo.path); return await runCmd(run.file, run.args, run.cwd ? { cwd: run.cwd } : undefined); } catch (e) { return { out: '', err: e.message }; } }
-    async function rescan() { left.textContent = 'Читаю репозиторий…'; if (!repo) { left.textContent = 'Добавьте репозиторий с плейбуками.'; drawRight(); return; } scan = await ansibleScan(repo.path); invSel = (memo()[repo.path] || []).filter((r) => scan.invs.some((i) => i.rel === r)); await loadInv(); if (pb) pb = scan.playbooks.find((x) => x.rel === pb.rel) || null; drawLeft(); drawRight(); }
+    async function rescan() { invCache = {}; left.textContent = 'Читаю репозиторий…'; if (!repo) { scan = { playbooks: [], invs: [], cfgInv: '' }; invSel = []; invData = null; left.textContent = 'Добавьте репозиторий с плейбуками.'; drawRight(); return; } scan = await ansibleScan(repo.path); invSel = (memo()[repo.path] || []).filter((r) => scan.invs.some((i) => i.rel === r)); await loadInv(); if (pb) pb = scan.playbooks.find((x) => x.rel === pb.rel) || null; drawLeft(); drawRight(); }
     async function parseInv(rel) { if (invCache[rel] !== undefined) return invCache[rel]; const i = scan.invs.find((x) => x.rel === rel); try { invCache[rel] = AN.parseInventory(await desktop.fs.readFile(i.full, 'utf8')); } catch (e) { invCache[rel] = null; } return invCache[rel]; }
     async function loadInv() { const list = []; for (const r of invSel) list.push(await parseInv(r)); invData = invSel.length ? AN.mergeInventories(list) : null; }
     const hostVar = () => (pb && pb.need && pb.need.length ? pb.need[0] : '');

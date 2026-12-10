@@ -171,3 +171,36 @@ test('hostsVar scopes runPolicy without --limit and no-hosts-matched is explaine
   assert.deepStrictEqual(A.runPolicy(p, prod, chk, 2000).needs, []);
   assert.ok(A.explainFailure('PLAY [Proxy]\nskipping: no hosts matched\n').some((h) => /no hosts matched/.test(h)));
 });
+
+test('playbook repos: dedupe, add without duplicates, remove and disambiguate same names', () => {
+  assert.strictEqual(A.sameRepoPath('C:\\Work\\cmss\\', 'c:/work/cmss'), true);
+  assert.strictEqual(A.sameRepoPath('/srv/cmss/', '/srv/cmss'), true);
+  assert.strictEqual(A.sameRepoPath('C:\\Work\\cmss', 'D:\\Old\\cmss'), false);
+
+  const dup = [
+    { name: 'cmss', path: 'C:\\Work\\cmss' },
+    { name: 'cmss', path: 'c:/work/cmss/' },
+    { name: 'cmss', path: 'D:\\Old\\cmss' },
+    { name: 'cmss', path: 'D:\\Old\\cmss\\' },
+  ];
+  const clean = A.dedupeRepos(dup);
+  assert.strictEqual(clean.length, 2);
+  assert.strictEqual(clean[0].path, 'C:\\Work\\cmss');
+  assert.strictEqual(clean[1].path, 'D:\\Old\\cmss');
+
+  const again = A.addRepo(clean, 'c:\\work\\cmss\\');
+  assert.strictEqual(again.added, false);
+  assert.strictEqual(again.repos.length, 2);
+  assert.strictEqual(again.repo.path, 'C:\\Work\\cmss');
+
+  const fresh = A.addRepo(clean, 'E:\\Third\\infra');
+  assert.strictEqual(fresh.added, true);
+  assert.strictEqual(fresh.repos.length, 3);
+  assert.strictEqual(fresh.repo.name, 'infra');
+
+  assert.deepStrictEqual(A.repoLabels(fresh.repos), ['Work/cmss', 'Old/cmss', 'infra']);
+
+  const afterDel = A.removeRepo(fresh.repos, 'c:/work/cmss');
+  assert.strictEqual(afterDel.length, 2);
+  assert.deepStrictEqual(A.repoLabels(afterDel), ['cmss', 'infra']);
+});
