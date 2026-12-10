@@ -206,3 +206,29 @@ test('playbook repos: dedupe, add without duplicates, remove and disambiguate sa
   assert.strictEqual(afterDel.length, 2);
   assert.deepStrictEqual(A.repoLabels(afterDel), ['cmss', 'infra']);
 });
+
+test('extraVars JSON arrays/objects, @files, parseExtraVarsText, parseHowtoLine and scanVarHints', () => {
+  const p = A.parseExtraVarsText('DOMAINS=["nau.im","nau.team"]\nANSIBLE_HASHI_VAULT_TOKEN=hvs.123\n@roles/elasticsearch/defaults/nkc-cluster.yml\n{"extra_flag":true}\n');
+  assert.deepStrictEqual(p.errors, []);
+  assert.deepStrictEqual(p.vars, { DOMAINS: '["nau.im","nau.team"]', ANSIBLE_HASHI_VAULT_TOKEN: 'hvs.123', extra_flag: 'true' });
+  assert.deepStrictEqual(p.files, ['roles/elasticsearch/defaults/nkc-cluster.yml']);
+
+  const argv = A.buildArgv({ playbook: 'playbook_proxy.yml', extraVars: { hosts_target: 'proxy-01.ext.uni.vm', DOMAINS: '["nau.im"]' }, extraVarsFiles: p.files, askPass: true });
+  assert.deepStrictEqual(argv, ['ansible-playbook', 'playbook_proxy.yml', '-e', 'hosts_target=proxy-01.ext.uni.vm', '-e', '{"DOMAINS":["nau.im"]}', '-e', '@roles/elasticsearch/defaults/nkc-cluster.yml', '--ask-pass']);
+
+  const h = A.parseHowtoLine('ansible-playbook -i inventories/uni/hosts playbook_proxy.yml --extra-vars "hosts_target=proxy-01.ext.uni.vm" --tags "vault-cert" --extra-vars \'DOMAINS=["nau.im"]\' --extra-vars=@roles/kibana/defaults/str-cluster.yml -b -kK --ask-vault-pass');
+  assert.deepStrictEqual(h.tags, ['vault-cert']);
+  assert.deepStrictEqual(h.extraVars, { hosts_target: 'proxy-01.ext.uni.vm', DOMAINS: '["nau.im"]' });
+  assert.deepStrictEqual(h.extraVarsFiles, ['roles/kibana/defaults/str-cluster.yml']);
+  assert.strictEqual(h.become, true); assert.strictEqual(h.askPass, true); assert.strictEqual(h.askBecome, true); assert.strictEqual(h.askVault, true);
+
+  const ml = A.howtoLines('# ansible-playbook playbook_server.yml \\\n#   --extra-vars "hosts_target=a" \\\n#   --extra-vars \'{"nameservers":["10.0.0.1"]}\'\n');
+  assert.strictEqual(ml.length, 1);
+  assert.match(ml[0], /nameservers/);
+
+  const hints = A.scanVarHints('- {role: "prometheus", tags: "prometheus"} # --extra-vars "prometheus_install=true"\n  when: (nginx_cfg is defined and nginx_cfg|bool)\n# ansible-playbook p.yml --extra-vars "hosts_target=x" --extra-vars=@roles/a.yml\n', ['hosts_target']);
+  assert.ok(hints.includes('@roles/a.yml'));
+  assert.ok(hints.includes('prometheus_install=true'));
+  assert.ok(hints.includes('nginx_cfg=true'));
+  assert.ok(!hints.some((x) => x.startsWith('hosts_target=')));
+});

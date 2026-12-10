@@ -865,7 +865,7 @@ async function ansibleScan(root) {
       if ((typeof st.isDirectory === 'function' ? st.isDirectory() : st.isDirectory === true)) await walk(full, rel ? rel + '/' + nm : nm, d + 1); else files.push({ full, rel: rel ? rel + '/' + nm : nm, size: st.size || 0 }); }
   };
   await walk(root, '', 0);
-  const playbooks = []; for (const f of files.filter((x) => /\.ya?ml$/.test(x.rel) && !/^(inventories|inventory|group_vars|host_vars|common_files|data)\//.test(x.rel) && x.size < 300000 && /(^|\/)playbook[^/]*\.ya?ml$|^playbooks\//.test(x.rel))) { let t = ''; try { t = await desktop.fs.readFile(f.full, 'utf8'); } catch (e) { continue; } if (!/^\s*-?\s*hosts:/m.test(t)) continue; playbooks.push({ rel: f.rel, tags: AN.scanTags(t), tagInfo: AN.tagInfo(t), local: AN.localOnly(t), need: AN.requiredVars(t), howto: AN.howtoLines(t) }); }
+  const playbooks = []; for (const f of files.filter((x) => /\.ya?ml$/.test(x.rel) && !/^(inventories|inventory|group_vars|host_vars|common_files|data)\//.test(x.rel) && x.size < 300000 && /(^|\/)playbook[^/]*\.ya?ml$|^playbooks\//.test(x.rel))) { let t = ''; try { t = await desktop.fs.readFile(f.full, 'utf8'); } catch (e) { continue; } if (!/^\s*-?\s*hosts:/m.test(t)) continue; const need = AN.requiredVars(t); playbooks.push({ rel: f.rel, tags: AN.scanTags(t), tagInfo: AN.tagInfo(t), local: AN.localOnly(t), need, howto: AN.howtoLines(t), varHints: AN.scanVarHints(t, need) }); }
   const invs = files.filter((x) => /^inventor(?:y|ies)\//.test(x.rel) && /(^|\/)hosts[^/]*$|\.ini$/.test(x.rel) && x.size < 500000).map((x) => ({ rel: x.rel, full: x.full }));
   let cfgInv = ''; try { cfgInv = AN.cfgInventory(await desktop.fs.readFile(joinP(root, 'ansible.cfg'), 'utf8')); } catch (e) { /* no ansible.cfg */ }
   // core.autocrlf=true on Windows: files on disk have CRLF, and Ansible run from this folder copies them to Linux hosts as they are.
@@ -927,7 +927,7 @@ async function ansibleDialog(pre) {
     || a.repos[0] || null;
   let scan = { playbooks: [], invs: [], cfgInv: '' }; let pb = null;
   let invSel = []; let invCache = {}; let invData = null; let showLocalInv = false; let extraTags = [];
-  const P = { mode: 'checkdiff', verbosity: 0, tags: [], skipTags: [], extraVars: {}, become: false, forks: '', limit: '', startAt: '', step: false }; let lastCheck = null; let lastOut = '';
+  const P = { mode: 'checkdiff', verbosity: 0, tags: [], skipTags: [], extraVars: {}, extraText: '', become: false, forks: '', limit: '', startAt: '', step: false }; let lastCheck = null; let lastOut = '';
   const memo = () => (a.invSel = a.invSel || {});
   return modal((box, close) => {
     box.style.cssText += ';min-height:70vh';
@@ -1048,7 +1048,7 @@ async function ansibleDialog(pre) {
           const shut = !q && closed.has(dir);
           const h = el('div', '', (shut ? '▸ ' : '▾ ') + dir + '  ' + items.length); h.style.cssText = 'padding:5px 6px;margin-top:4px;font-size:12px;color:var(--muted);cursor:pointer;user-select:none;position:sticky;top:0;background:var(--bg);word-break:break-all'; h.onclick = () => { if (closed.has(dir)) closed.delete(dir); else closed.add(dir); paint(); }; lst.appendChild(h);
           if (shut) continue;
-          for (const p of items) { const r = el('div'); r.title = p.rel; r.style.cssText = 'display:flex;gap:6px;align-items:center;padding:4px 6px 4px 16px;border-radius:6px;cursor:pointer;font-size:13px;line-height:1.35;word-break:break-all;' + (pb && pb.rel === p.rel ? 'background:var(--raise)' : ''); r.appendChild(el('span', '', p.rel.slice(p.rel.lastIndexOf('/') + 1))).style.flex = '1'; if (p.local) { const t = el('span', 'tag', 'локально'); t.title = 'hosts: localhost'; r.appendChild(t); } r.onclick = () => { const prevTarget = getTarget(); pb = p; P.tags = []; P.skipTags = []; P.extraVars = {}; P.limit = ''; extraTags = []; showLocalInv = false; for (const v of p.need) P.extraVars[v] = ''; if (prevTarget) setTarget(prevTarget); paint(); drawRight(); }; lst.appendChild(r); }
+          for (const p of items) { const r = el('div'); r.title = p.rel; r.style.cssText = 'display:flex;gap:6px;align-items:center;padding:4px 6px 4px 16px;border-radius:6px;cursor:pointer;font-size:13px;line-height:1.35;word-break:break-all;' + (pb && pb.rel === p.rel ? 'background:var(--raise)' : ''); r.appendChild(el('span', '', p.rel.slice(p.rel.lastIndexOf('/') + 1))).style.flex = '1'; if (p.local) { const t = el('span', 'tag', 'локально'); t.title = 'hosts: localhost'; r.appendChild(t); } r.onclick = () => { const prevTarget = getTarget(); pb = p; P.tags = []; P.skipTags = []; P.extraVars = {}; P.extraText = ''; P.limit = ''; extraTags = []; showLocalInv = false; for (const v of p.need) P.extraVars[v] = ''; if (prevTarget) setTarget(prevTarget); paint(); drawRight(); }; lst.appendChild(r); }
         }
         if (!scan.playbooks.length) lst.appendChild(el('div', 'n', 'Плейбуки не найдены (ищу playbook*.yml и playbooks/).')); else if (!list.length) lst.appendChild(el('div', 'n', 'Ничего не найдено.'));
       };
@@ -1056,9 +1056,10 @@ async function ansibleDialog(pre) {
     }
     const params = () => {
       const hv = hostVar();
-      const extraVars = Object.fromEntries(Object.entries(P.extraVars).filter(([, v]) => v !== ''));
+      const parsedExtra = AN.parseExtraVarsText(P.extraText || '');
+      const extraVars = Object.assign({}, parsedExtra.vars, Object.fromEntries(Object.entries(P.extraVars).filter(([, v]) => v !== '')));
       const limit = pb.local && !showLocalInv ? '' : P.limit;
-      return { playbook: pb.rel, inventory: invSel.slice(), limit, tags: P.tags, skipTags: P.skipTags, mode: P.mode, verbosity: P.verbosity, extraVars, startAt: P.startAt, step: P.step, forks: P.forks, become: P.become, localOnly: !!pb.local, ...(hv ? { hostsVar: hv } : {}) };
+      return { playbook: pb.rel, inventory: invSel.slice(), limit, tags: P.tags, skipTags: P.skipTags, mode: P.mode, verbosity: P.verbosity, extraVars, extraVarsFiles: parsedExtra.files, startAt: P.startAt, step: P.step, forks: P.forks, become: P.become, askPass: !!P.askPass, localOnly: !!pb.local, ...(hv ? { hostsVar: hv } : {}) };
     };
     const argvNow = () => AN.buildArgv(params());
     const card = (n, title, sum) => { const c = el('div', 'card'); const t = el('div', 'ct'); t.append(el('span', 'num', String(n)), el('span', '', title)); if (sum) t.appendChild(el('span', 'sum', sum)); c.appendChild(t); right.appendChild(c); return c; };
@@ -1095,6 +1096,31 @@ async function ansibleDialog(pre) {
       const c2 = card(2, 'Что выполнять', P.tags.length || P.skipTags.length ? (P.tags.length ? 'только ' + P.tags.length : '') + (P.tags.length && P.skipTags.length ? ', ' : '') + (P.skipTags.length ? 'пропустить ' + P.skipTags.length : '') : 'все задачи');
       const tB = el('button', 'btn small', 'Выбрать теги'); tB.onclick = () => pickTags(); const clrT = P.tags.length || P.skipTags.length ? el('button', 'btn small ghost', '::x') : null; if (clrT) { clrT.title = 'Все задачи'; clrT.onclick = () => { P.tags = []; P.skipTags = []; drawRight(); }; }
       line(c2, 'Теги', P.tags.length || P.skipTags.length ? chips([...P.tags.map((t) => [t, '', 'выполнить']), ...P.skipTags.map((t) => ['без ' + t, 'prod', 'пропустить'])]) : muted(allTags.length ? 'все задачи · в плейбуке тегов: ' + allTags.length : 'все задачи'), [tB, clrT]);
+      {
+        const evWrap = el('div'); evWrap.style.cssText = 'display:flex;flex-direction:column;gap:4px';
+        const ev = el('textarea'); ev.rows = P.extraText && P.extraText.includes('\n') ? Math.min(6, P.extraText.split('\n').length + 1) : 2;
+        ev.value = P.extraText || '';
+        ev.placeholder = 'По одной на строку: DOMAINS=["nau.im"], @roles/.../vars.yml или {"k":"v"}';
+        ev.style.cssText = 'width:100%;font:12px/1.45 var(--mono-font);resize:vertical';
+        ev.spellcheck = false;
+        const evErr = el('div', 'n', ''); evErr.style.cssText = 'font-size:11px;color:var(--err);min-height:0';
+        const checkEv = () => { const r = AN.parseExtraVarsText(ev.value); evErr.textContent = r.errors.join('; '); };
+        ev.oninput = () => { P.extraText = ev.value; checkEv(); prev(); };
+        checkEv();
+        evWrap.append(ev, evErr);
+        if (pb.varHints && pb.varHints.length) {
+          const hw = el('div', 'chips');
+          for (const hint of pb.varHints) {
+            const hb = el('button', 'btn small ghost', '+ ' + (hint.length > 44 ? hint.slice(0, 42) + '…' : hint));
+            hb.title = 'Добавить в переменные: ' + hint;
+            hb.onclick = () => { const lines = (P.extraText || '').split(/\r?\n/).filter((x) => x.trim()); const key = hint[0] === '@' ? '' : hint.split('=')[0].trim(); const next = key ? lines.filter((l) => l.split('=')[0].trim() !== key) : lines.filter((l) => l.trim() !== hint); next.push(hint); P.extraText = next.join('\n'); drawRight(); };
+            hw.appendChild(hb);
+          }
+          evWrap.appendChild(hw);
+        }
+        const clrE = P.extraText ? el('button', 'btn small ghost', '::x') : null; if (clrE) { clrE.title = 'Очистить переменные'; clrE.onclick = () => { P.extraText = ''; drawRight(); }; }
+        line(c2, 'Переменные (-e)', evWrap, [clrE]).title = 'Дополнительные переменные для -e / --extra-vars. Списки и объекты JSON передаются как JSON, секреты (TOKEN/PASS/KEY) скрываются в истории.';
+      }
       if (P.startAt) line(c2, 'Начать с задачи', muted(P.startAt), []);
       // 3. how
       const c3 = card(3, 'Режим и доступ');
@@ -1102,7 +1128,7 @@ async function ansibleDialog(pre) {
       line(c3, 'Режим', seg, []);
       const tg = el('div'); tg.style.cssText = 'display:flex;gap:14px;flex-wrap:wrap;font-size:13px';
       const sw = (key, t, tip) => { const lb = el('label'); lb.style.cssText = 'display:inline-flex;align-items:center;cursor:pointer'; lb.title = tip; const c = el('input'); c.type = 'checkbox'; c.checked = !!P[key]; c.onchange = () => { P[key] = c.checked; prev(); }; lb.append(c, document.createTextNode(t)); tg.appendChild(lb); };
-      sw('become', 'become (sudo)', '--become: выполнять задачи с повышением прав'); sw('askVault', 'пароль vault', 'Спросить пароль Ansible Vault (заменяет vault_password_file из ansible.cfg)'); sw('askBecome', 'пароль sudo', 'Спросить пароль для sudo'); sw('saveSecrets', 'запомнить пароли', 'Хранить введённые пароли зашифрованно на этом компьютере');
+      sw('become', 'become (sudo)', '--become: выполнять задачи с повышением прав'); sw('askVault', 'пароль vault', 'Спросить пароль Ansible Vault (заменяет vault_password_file из ansible.cfg)'); sw('askBecome', 'пароль sudo', 'Спросить пароль для sudo'); sw('askPass', 'пароль SSH (-k)', '--ask-pass: спросить пароль SSH для хостов без ключа'); sw('saveSecrets', 'запомнить пароли', 'Хранить введённые пароли зашифрованно на этом компьютере');
       line(c3, 'Доступ', tg, []);
       const adv = el('details'); adv.open = !!(P.verbosity || P.forks || P.startAt || P.step); const sm = el('summary', '', 'Дополнительно'); sm.style.cssText = 'cursor:pointer;color:var(--muted);font-size:12px'; adv.appendChild(sm); c3.appendChild(adv);
       const ag = el('div'); ag.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:8px;margin-top:8px'; adv.appendChild(ag);
@@ -1110,7 +1136,7 @@ async function ansibleDialog(pre) {
       const fk = el('input'); fk.placeholder = 'forks (параллельно)'; fk.value = P.forks; fk.oninput = () => { P.forks = fk.value.replace(/\D/g, ''); prev(); }; ag.appendChild(fk);
       const sa = el('input'); sa.placeholder = 'начать с задачи (--start-at-task)'; sa.value = P.startAt; sa.oninput = () => { P.startAt = sa.value.trim(); prev(); }; ag.appendChild(sa);
       { const lb = el('label'); lb.style.cssText = 'display:inline-flex;align-items:center;font-size:13px'; const c = el('input'); c.type = 'checkbox'; c.checked = !!P.step; c.onchange = () => { P.step = c.checked; prev(); }; lb.append(c, document.createTextNode('по шагам (--step)')); ag.appendChild(lb); }
-      if (pb.howto.length) { const h = el('select'); h.appendChild(Object.assign(el('option', '', 'Готовые команды из плейбука…'), { value: '' })); pb.howto.forEach((x, i) => { const o = el('option', '', x.slice(0, 110)); o.value = i; h.appendChild(o); }); h.onchange = () => { if (h.value !== '') { navigator.clipboard.writeText(pb.howto[+h.value]).catch(() => {}); note('Команда скопирована: перенесите нужные параметры в форму.', 7000); } }; h.style.gridColumn = '1 / -1'; ag.appendChild(h); }
+      if (pb.howto.length) { const h = el('select'); h.appendChild(Object.assign(el('option', '', 'Подставить готовую команду из плейбука…'), { value: '' })); pb.howto.forEach((x, i) => { const o = el('option', '', x.slice(0, 110)); o.value = i; h.appendChild(o); }); h.onchange = () => { if (h.value === '') return; const raw = pb.howto[+h.value]; const parsed = AN.parseHowtoLine(raw); if (parsed.tags.length) P.tags = parsed.tags; if (parsed.skipTags.length) P.skipTags = parsed.skipTags; if (parsed.limit) P.limit = parsed.limit; if (parsed.become) P.become = true; if (parsed.askVault) P.askVault = true; if (parsed.askBecome) P.askBecome = true; if (parsed.askPass) P.askPass = true; const needSet = new Set(pb.need || []); const rest = [...parsed.extraVarsFiles.map((f) => '@' + f)]; for (const [k, v] of Object.entries(parsed.extraVars)) { if (needSet.has(k)) P.extraVars[k] = v; else rest.push(k + '=' + v); } if (rest.length) P.extraText = rest.join('\n'); navigator.clipboard.writeText(raw).catch(() => {}); note('Параметры подставлены из примера (проверьте значения токенов и хостов).', 7000); drawRight(); }; h.style.gridColumn = '1 / -1'; ag.appendChild(h); }
       // command and the one action button (its label follows the mode: no separate «Проверить» / «Запустить» that contradict it)
       const pv = el('pre'); pv.id = 'an-prev'; pv.style.cssText = 'background:var(--term);border-radius:8px;padding:8px;margin:0;font-size:12px;white-space:pre-wrap;word-break:break-all'; right.appendChild(pv);
       const br = el('div', 'bar');
@@ -1266,7 +1292,10 @@ async function ansibleDialog(pre) {
     async function replay(e, asCheck) {
       pb = scan.playbooks.find((x) => x.rel === e.params.playbook) || pb; if (!pb) return note('Плейбука «' + e.params.playbook + '» больше нет.', 7000);
       const rp = AN.replayParams(e.params); const inv = [].concat(rp.inventory || []).filter((r) => scan.invs.some((i) => i.rel === r)); delete rp.inventory; delete rp.localOnly; delete rp.playbook; delete rp.hostsVar;
-      Object.assign(P, rp, asCheck ? { mode: 'check' } : {}); P.limit = [].concat(P.limit || []).join(','); await setInv(inv); drawLeft();
+      const needSet = new Set(pb.need || []); const rest = []; const kept = {};
+      for (const [k, v] of Object.entries(rp.extraVars || {})) { if (needSet.has(k)) kept[k] = v; else rest.push(k + '=' + v); }
+      rp.extraVars = kept;
+      Object.assign(P, rp, { extraText: rest.join('\n') }, asCheck ? { mode: 'check' } : {}); P.limit = [].concat(P.limit || []).join(','); await setInv(inv); drawLeft();
     }
     async function historyView() {
       const all = (await ansibleHistory()).reverse(); right.textContent = ''; const hd = el('div', 'bar'); hd.appendChild(el('b', '', 'История запусков (30 дней)')).style.fontSize = '15px'; const back = el('button', 'btn small ghost', '::left К плейбуку'); back.onclick = () => drawRight(); const sp3 = el('span'); sp3.style.flex = '1'; hd.append(sp3, back); right.appendChild(hd);

@@ -125,15 +125,141 @@ function requiredVars(text) {
   const m = /^\s*-?\s*hosts:\s*['"]?\{\{\s*([A-Za-z_]\w*)/m.exec(String(text || ''));
   return m ? [m[1]] : [];
 }
-// ready-made command lines kept in comments ("# ansible-playbook ...")
+// ready-made command lines kept in comments ("# ansible-playbook ..."), joining trailing `\` continuations
 function howtoLines(text) {
-  return String(text || '').split(/\r?\n/).map((l) => l.replace(/^\s*#\s?/, '')).filter((l) => /^ansible-playbook\s/.test(l)).map((l) => l.trim());
+  const raw = String(text || '').split(/\r?\n/);
+  const out = [];
+  for (let i = 0; i < raw.length; i++) {
+    let l = raw[i].replace(/^\s*#\s?/, '').trim();
+    if (!/^ansible-playbook\s/.test(l)) continue;
+    while (l.endsWith('\\') && i + 1 < raw.length) {
+      l = l.slice(0, -1).trim() + ' ' + raw[++i].replace(/^\s*#\s?/, '').trim();
+    }
+    out.push(l.replace(/\s+/g, ' ').trim());
+  }
+  return out;
+}
+// Extra-var hints found in playbook comments (`--extra-vars "..."`, `--extra-vars=@file`) and `when: x is defined`.
+function scanVarHints(text, exclude = []) {
+  const skip = new Set(exclude || []);
+  const seen = new Set(); const out = [];
+  const add = (expr) => {
+    const s = String(expr || '').trim();
+    if (!s || seen.has(s)) return;
+    const key = s[0] === '@' ? s : s.split('=')[0].trim();
+    if (skip.has(key)) return;
+    seen.add(s); out.push(s);
+  };
+  for (const line of howtoLines(text)) {
+    const p = parseHowtoLine(line);
+    for (const f of p.extraVarsFiles) add('@' + f);
+    for (const [k, v] of Object.entries(p.extraVars)) add(k + '=' + v);
+  }
+  // Inline comments like `# --extra-vars "prometheus_install=true"` on role lines
+  for (const m of String(text || '').matchAll(/--extra-vars(?:\s+|=)(?:"([^"]+)"|'([^']+)'|(\S+))/g)) {
+    const val = m[1] !== undefined ? m[1] : m[2] !== undefined ? m[2] : m[3];
+    const p = parseExtraVarsText(val);
+    for (const f of p.files) add('@' + f);
+    for (const [k, v] of Object.entries(p.vars)) add(k + '=' + v);
+  }
+  for (const m of String(text || '').matchAll(/\bwhen:\s*[^\n]*?\b([A-Za-z_]\w*)\s+is\s+defined\b/g)) {
+    const k = m[1];
+    if (!skip.has(k) && !out.some((x) => x.startsWith(k + '='))) add(k + '=true');
+  }
+  return out.slice(0, 16);
 }
 
 // ---- command ----
 const MODES = ['run', 'check', 'checkdiff'];
 function validToken(s) { return typeof s === 'string' && s !== '' && !/[\r\n\0]/.test(s); }
 // p: {playbook, inventory, limit, tags[], skipTags[], mode, verbosity 0-4, extraVars{}, extraVarsFiles[], startAt, step, forks, become, serial, vaultFile, askVault, askBecome}
+// Format one extra var for ansible-playbook `-e`: JSON arrays/objects become `-e '{"k":[...]}'` so Ansible parses them as real lists/dicts instead of strings.
+function formatExtraVar(k, v) {
+  const s = String(v);
+  if (/^\s*[\[{]/.test(s)) {
+    try {
+      const parsed = JSON.parse(s);
+      if (parsed && typeof parsed === 'object') return JSON.stringify({ [k]: parsed });
+    } catch (e) { /* pass as plain string */ }
+  }
+  return k + '=' + s;
+}
+// Parse multiline extra-vars text:
+// - `KEY=value` (including JSON values like `DOMAINS=["nau.im"]`, or multiple `a=1 b=2` pairs on one line)
+// - JSON object lines (`{"DOMAINS":["nau.im"]}`)
+// - `@path/to/vars.yml` (extra-vars file)
+function parseExtraVarsText(text) {
+  const out = {}; const files = []; const errors = [];
+  for (const raw of String(text || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || line[0] === '#') continue;
+    if (line[0] === '@') {
+      const f = line.slice(1).trim();
+      if (f) files.push(f); else errors.push('пустой путь после @');
+      continue;
+    }
+    if (line[0] === '{') {
+      try {
+        const obj = JSON.parse(line);
+        if (!obj || typeof obj !== 'object' || Array.isArray(obj)) { errors.push('ожидался JSON-объект: ' + line.slice(0, 60)); continue; }
+        for (const [k, v] of Object.entries(obj)) {
+          if (!/^[A-Za-z_]\w*$/.test(k)) { errors.push('недопустимое имя переменной: ' + k); continue; }
+          out[k] = typeof v === 'string' ? v : JSON.stringify(v);
+        }
+      } catch (e) { errors.push('ошибка JSON: ' + line.slice(0, 60)); }
+      continue;
+    }
+    // Single key=JSON value (e.g. DOMAINS=["nau.im", "nau.team"]) stays intact; otherwise split multiple `k1=v1 k2=v2` pairs.
+    const i = line.indexOf('=');
+    if (i <= 0) { errors.push('ожидалось ИМЯ=значение: ' + line.slice(0, 60)); continue; }
+    const k0 = line.slice(0, i).trim(), v0 = line.slice(i + 1).trim();
+    if (/^[A-Za-z_]\w*$/.test(k0) && (/^[\[{]/.test(v0) || !/\s+[A-Za-z_]\w*=/.test(v0))) {
+      if (v0) out[k0] = v0;
+      continue;
+    }
+    const pairs = line.match(/[A-Za-z_]\w*=(?:"[^"]*"|'[^']*'|\S+)/g);
+    if (pairs && pairs.length) {
+      for (const pair of pairs) {
+        const j = pair.indexOf('=');
+        const k = pair.slice(0, j).trim(), v = pair.slice(j + 1).trim().replace(/^["']|["']$/g, '');
+        if (/^[A-Za-z_]\w*$/.test(k) && v) out[k] = v;
+      }
+    } else errors.push('недопустимое имя переменной: ' + k0);
+  }
+  return { vars: out, files: [...new Set(files)], errors };
+}
+// Parse a comment example (`# ansible-playbook ... --tags ... --extra-vars ... -b -kK`) to prefill the launch form.
+function parseHowtoLine(line) {
+  const tokens = []; const re = /"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g; let m;
+  while ((m = re.exec(String(line || '')))) tokens.push(m[1] !== undefined ? m[1].replace(/\\"/g, '"') : m[2] !== undefined ? m[2] : m[3]);
+  const res = { tags: [], skipTags: [], limit: '', extraVars: {}, extraVarsFiles: [], become: false, askVault: false, askBecome: false, askPass: false };
+  const addEv = (val) => {
+    const p = parseExtraVarsText(val);
+    Object.assign(res.extraVars, p.vars);
+    for (const f of p.files) if (!res.extraVarsFiles.includes(f)) res.extraVarsFiles.push(f);
+  };
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i], next = tokens[i + 1];
+    if ((t === '--tags' || t === '-t') && next) { res.tags.push(...next.split(',').map((x) => x.trim()).filter(Boolean)); i++; }
+    else if (t === '--skip-tags' && next) { res.skipTags.push(...next.split(',').map((x) => x.trim()).filter(Boolean)); i++; }
+    else if ((t === '--limit' || t === '-l') && next) { res.limit = next; i++; }
+    else if ((t === '--extra-vars' || t === '-e') && next) { addEv(next); i++; }
+    else if (t.startsWith('--extra-vars=')) addEv(t.slice(13));
+    else if (t.startsWith('-e') && t.length > 2) addEv(t.slice(2));
+    else if (t === '-b' || t === '--become') res.become = true;
+    else if (t === '--ask-vault-pass') res.askVault = true;
+    else if (t === '--ask-become-pass') res.askBecome = true;
+    else if (t === '--ask-pass') res.askPass = true;
+    else if (/^-[bkK]+$/.test(t)) {
+      if (t.includes('b')) res.become = true;
+      if (t.includes('k')) res.askPass = true;
+      if (t.includes('K')) res.askBecome = true;
+    }
+  }
+  res.tags = [...new Set(res.tags)];
+  res.skipTags = [...new Set(res.skipTags)];
+  return res;
+}
 function buildArgv(p) {
   if (!p || !validToken(p.playbook)) throw new Error('playbook required');
   const a = ['ansible-playbook', p.playbook];
@@ -146,7 +272,7 @@ function buildArgv(p) {
   else if (p.mode === 'checkdiff') a.push('--check', '--diff');
   else if (p.mode === 'diff') a.push('--diff');
   if (p.verbosity > 0) a.push('-' + 'v'.repeat(Math.min(4, p.verbosity)));
-  for (const [k, v] of Object.entries(p.extraVars || {})) { if (!/^[A-Za-z_]\w*$/.test(k) || !validToken(String(v))) throw new Error('bad extra var ' + k); a.push('-e', k + '=' + v); }
+  for (const [k, v] of Object.entries(p.extraVars || {})) { if (!/^[A-Za-z_]\w*$/.test(k) || !validToken(String(v))) throw new Error('bad extra var ' + k); a.push('-e', formatExtraVar(k, v)); }
   for (const f of p.extraVarsFiles || []) a.push('-e', '@' + f);
   if (p.startAt) a.push('--start-at-task', p.startAt);
   if (p.step) a.push('--step');
@@ -156,6 +282,7 @@ function buildArgv(p) {
   if (p.vaultFile) a.push('--vault-password-file', p.vaultFile);
   if (p.askVault) a.push('--ask-vault-pass');
   if (p.askBecome) a.push('--ask-become-pass');
+  if (p.askPass) a.push('--ask-pass');
   return a;
 }
 const invArgs = (inv) => [].concat(inv || []).filter(Boolean).flatMap((i) => ['-i', i]);
@@ -377,4 +504,4 @@ function repoLabels(repos) {
   return out;
 }
 
-module.exports = { tagInfo, parseListTags, localOnly, cfgInventory, mergeInventories, topGroups, stripTerminal, explainFailure, replayParams, filterHistory, DEFAULT_PROD, isProd, groupsOf, hostsForPolicy, parseInventory, groupHosts, graph, scanTags, requiredVars, howtoLines, MODES, buildArgv, listTagsArgv, listHostsArgv, syntaxArgv, lintArgv, galaxyArgv, graphArgv, shellLine, wrap, runPolicy, sameParams, claudePolicy, parseOutput, compareRuns, historyEntry, pruneHistory, repoKey, sameRepoPath, dedupeRepos, addRepo, removeRepo, repoLabels };
+module.exports = { tagInfo, parseListTags, localOnly, cfgInventory, mergeInventories, topGroups, stripTerminal, explainFailure, replayParams, filterHistory, DEFAULT_PROD, isProd, groupsOf, hostsForPolicy, parseInventory, groupHosts, graph, scanTags, requiredVars, howtoLines, scanVarHints, formatExtraVar, parseExtraVarsText, parseHowtoLine, MODES, buildArgv, listTagsArgv, listHostsArgv, syntaxArgv, lintArgv, galaxyArgv, graphArgv, shellLine, wrap, runPolicy, sameParams, claudePolicy, parseOutput, compareRuns, historyEntry, pruneHistory, repoKey, sameRepoPath, dedupeRepos, addRepo, removeRepo, repoLabels };
