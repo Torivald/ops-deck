@@ -115,4 +115,117 @@ function moveTranscript(text, from, to) {
   return { text: out.join('\n'), changed };
 }
 
-module.exports = { parseSessionHead, groupByProject, searchSessions, addProject, claudeArgs, lastAiTitle, parseSession, projectKey, claudeSlug, moveTranscript };
+/* ---------- Antigravity CLI (`agy`) session discovery and parsing ---------- */
+
+function parseSizeBytes(s) {
+  const m = /^(\d+(?:\.\d+)?)\s*([KMGT]?)B$/i.exec(String(s || '').trim());
+  if (!m) return 0;
+  const mult = { '': 1, K: 1024, M: 1048576, G: 1073741824, T: 1099511627776 }[m[2].toUpperCase()] || 1;
+  return Math.round(parseFloat(m[1]) * mult);
+}
+
+// Output of `agy conversations list --limit 200 --sort age`
+function parseAgyConversations(out) {
+  const res = [];
+  for (const raw of String(out || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    const m = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\s+(\d+(?:\.\d+)?\s*[KMGT]?B)\s+(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2})\s+(\S+)\s*(.*)$/i.exec(line);
+    if (!m) continue;
+    const mtime = Date.parse(m[3].replace(' ', 'T')) || 0;
+    res.push({ id: m[1], cli: 'agy', size: parseSizeBytes(m[2]), mtime, status: m[4], title: cleanTitle(m[5] || '') });
+  }
+  return res;
+}
+
+// ~/.gemini/antigravity-cli/annotations/<id>.pbtxt -> title:"..."
+function parseAgyAnnotationTitle(pbtxt) {
+  const m = /title\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(String(pbtxt || ''));
+  if (!m) return '';
+  try { return cleanTitle(JSON.parse('"' + m[1] + '"')); } catch (e) { return cleanTitle(m[1]); }
+}
+
+// ~/.gemini/antigravity-cli/history.jsonl -> [{ display, timestamp, workspace }]
+function parseAgyHistory(text) {
+  const out = [];
+  for (const line of String(text || '').split('\n')) {
+    if (!line.trim()) continue;
+    let o; try { o = JSON.parse(line); } catch (e) { continue; }
+    if (o && o.workspace) out.push({ display: String(o.display || '').trim(), timestamp: Number(o.timestamp) || 0, workspace: String(o.workspace).trim() });
+  }
+  return out;
+}
+
+function stripAgyPrompt(raw) {
+  let s = String(raw || '');
+  const m = /<USER_REQUEST>\s*([\s\S]*?)\s*<\/USER_REQUEST>/i.exec(s);
+  if (m) s = m[1];
+  s = s.replace(/<(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>[\s\S]*?<\/(?:ADDITIONAL_METADATA|USER_SETTINGS_CHANGE)>/gi, '');
+  return s.trim();
+}
+
+function inferCwdFromPaths(paths) {
+  const cleaned = [];
+  for (const raw of paths) {
+    const p = String(raw || '').trim().replace(/^"|"$/g, '');
+    if (!p || /[\\/]\.gemini[\\/]/i.test(p) || /[\\/]AppData[\\/]/i.test(p)) continue;
+    if (!/^([A-Za-z]:[\\/]|\/)/.test(p)) continue;
+    const dir = p.replace(/[\\/][^\\/]+$/, '');
+    if (dir && dir.length > 3) cleaned.push(dir);
+  }
+  if (!cleaned.length) return '';
+  const sep = /\\/.test(cleaned[0]) ? '\\' : '/';
+  const parts = cleaned.map((d) => d.replace(/\\/g, '/').split('/').filter(Boolean));
+  let common = parts[0];
+  for (const p of parts.slice(1)) {
+    let i = 0;
+    while (i < common.length && i < p.length && common[i].toLowerCase() === p[i].toLowerCase()) i++;
+    common = common.slice(0, i);
+  }
+  if (common.length < 2) return cleaned[0];
+  const joined = (cleaned[0].startsWith('/') ? '/' : '') + common.join(sep);
+  return joined;
+}
+
+// Parse an Antigravity CLI transcript (~/.gemini/antigravity-cli/brain/<id>/.system_generated/logs/transcript.jsonl).
+function parseAgySession(full, { id, title = '', size = 0, mtimeMs = 0, history = [], knownCwd = '' } = {}) {
+  if (!id) return null;
+  let started = 0; let firstPrompt = ''; let model = ''; const paths = [];
+  for (const line of String(full || '').split('\n')) {
+    if (!line.trim()) continue;
+    let o; try { o = JSON.parse(line); } catch (e) { continue; }
+    if (o.created_at && !started) started = Date.parse(o.created_at) || 0;
+    if (o.type === 'USER_INPUT' && !firstPrompt && o.content) {
+      const t = stripAgyPrompt(o.content);
+      if (t) firstPrompt = t;
+    }
+    if (o.type === 'PLANNER_RESPONSE') {
+      if (o.model) model = o.model;
+      if (Array.isArray(o.tool_calls)) {
+        for (const tc of o.tool_calls) {
+          const rawP = tc && tc.args && (tc.args.Path || tc.args.path || tc.args.file_path);
+          if (rawP) {
+            let u = String(rawP);
+            if (u.startsWith('"') && u.endsWith('"')) { try { u = JSON.parse(u); } catch (e) { u = u.slice(1, -1); } }
+            paths.push(u);
+          }
+        }
+      }
+    }
+  }
+  let cwd = String(knownCwd || '').trim();
+  if (!cwd && firstPrompt && history && history.length) {
+    const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim().toLowerCase();
+    const fp = norm(firstPrompt);
+    const hit = history.find((h) => h.display && (norm(h.display) === fp || fp.startsWith(norm(h.display).slice(0, 60)) && norm(h.display).length >= 8));
+    if (hit) cwd = hit.workspace;
+  }
+  if (!cwd && paths.length) cwd = inferCwdFromPaths(paths);
+  const finalTitle = cleanTitle(title) || cleanTitle(firstPrompt) || '(без названия)';
+  return { id, cli: 'agy', cwd, title: finalTitle, started, size: size || 0, mtime: mtimeMs || started || 0, model, ai: !!title };
+}
+
+module.exports = {
+  parseSessionHead, groupByProject, searchSessions, addProject, claudeArgs, lastAiTitle, parseSession,
+  projectKey, claudeSlug, moveTranscript,
+  parseAgyConversations, parseAgyAnnotationTitle, parseAgyHistory, parseAgySession,
+};

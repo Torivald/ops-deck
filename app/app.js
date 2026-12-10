@@ -566,7 +566,7 @@ function visibleTabs() {
 function showTab(tab) {
   activeTab = tab;
   for (const t of tabs) if (!t.docked) t.host.classList.toggle('on', t === tab);
-  syncDock(); syncProd();
+  syncDock(); syncProd(); syncTabControls();
   $('empty').style.display = tab ? 'none' : 'flex';
   renderTabs();
   if (tab) setTimeout(() => { try { tab.fit.fit(); tab.term.focus(); } catch (e) { /* hidden */ } }, 30);
@@ -1333,7 +1333,7 @@ async function workspaceDialog(root) {
     mkb('История файла', 'Кто и когда менял файл; выбор коммита покажет его правку', async () => { if (!cur) return; const r = await git(['log', '--format=%h%x09%an%x09%at%x09%s', '-n', '60', '--follow', '--', cur.rel], cur.root); const L = ED.parseLog(r.out); if (!L.length) return note('Истории нет: файл не в git или не закоммичен.', 6000); const labels = L.map((x) => x.hash + '  ' + x.author + ', ' + relAge(x.time) + '  ' + x.subject.slice(0, 80)); const pick = await pickFrom('История: ' + cur.rel, labels); if (!pick) return; const c = L[labels.indexOf(pick)]; const d = await git(['show', '--no-color', '--format=%h %an, %ad%n%s%n', c.hash, '--', cur.rel], cur.root); await textModal('Коммит ' + c.hash + ' · ' + cur.rel, d.out); });
     mkb('Откатить блок', 'Вернуть изменённый блок под курсором как в HEAD (в редакторе, без commit; отмена Ctrl+Z)', async () => { if (!cur) return; if (cur.dirty) return note('Сначала сохраните файл (Ctrl+S): откат считается от сохранённой версии.', 7000); const d = await git(['diff', '-U0', 'HEAD', '--', cur.rel], cur.root); const hs = ED.parseHunksFull(d.out); const h = ED.hunkAt(hs, editor.getPosition().lineNumber); if (!h) return note('На этой строке нет изменений относительно HEAD.', 6000); if (!(await confirmBox('Вернуть блок как в HEAD?', h.oldLines.length ? ['Вернётся:', ...h.oldLines.slice(0, 8)] : ['Блока не было в HEAD: строки будут удалены.', 'Файл останется несохранённым, отмена: Ctrl+Z.'], 'Вернуть'))) return; const nt = ED.revertHunk(cur.model.getValue().replace(/\r\n/g, '\n'), h); editor.executeEdits('revert-hunk', [{ range: cur.model.getFullModelRange(), text: nt }]); editor.pushUndoStop(); });
     const maskSecrets = (t) => { const bad = new Set(ED.findSecrets(t).map((x) => x.line)); return t.split('\n').map((l, i) => (bad.has(i + 1) ? '<строка со значением секрета скрыта>' : l)).join('\n'); };
-    mkb('В Claude', 'Отправить выделение (или список ошибок файла) в новый claude: он только предложит правки', async () => { if (!cur) return; if (ED.isSecretFile(cur.rel, cur.model.getValue())) return note('Секретный файл не отправляется в Claude.', 7000); const sel = editor.getSelection(); const hasSel = sel && !sel.isEmpty(); const code = hasSel ? cur.model.getValueInRange(sel) : ''; const q = await dialog({ title: 'Спросить Claude', text: (hasSel ? 'Выделено строк: ' + (sel.endLineNumber - sel.startLineNumber + 1) + '. ' : 'Выделения нет: отправлю список ошибок файла. ') + 'Claude только предложит правки текстом, применяете их вы. Строки с секретами скрываются.', value: hasSel ? 'Объясни фрагмент и найди проблемы' : 'Объясни ошибки и предложи исправления', ok: 'Отправить' }); if (!q) return; const probs = monaco.editor.getModelMarkers({ resource: cur.model.uri }).filter((m) => !hasSel || (m.startLineNumber >= sel.startLineNumber && m.startLineNumber <= sel.endLineNumber)).map((m) => ({ line: m.startLineNumber, msg: m.message, source: m.source })); const body = ED.claudeAsk({ file: cur.rel, root: cur.root, range: hasSel ? sel.startLineNumber + '-' + sel.endLineNumber : '', question: q, code: hasSel ? maskSecrets(code) : '', problems: probs }); await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {}); const fp = await opsPath('handoff/ask-' + Date.now() + '.md'); await desktop.fs.writeFile(fp, body, 'utf8'); let spec; try { spec = await providerSpec('claude'); } catch (e) { return note('Провайдер: ' + e.message, 12000); } minimize(); runClaude(spec.command, [...(spec.prefix || []), 'Прочитай файл ' + fp + ' и выполни запрос из него. Ничего не меняй в файлах.'], cur.root, 'claude · ' + nameOf(cur.root) + ' (вопрос)'); });
+    mkb('В Claude', 'Отправить выделение (или список ошибок файла) в новый чат AI: он только предложит правки', async () => { if (!cur) return; if (ED.isSecretFile(cur.rel, cur.model.getValue())) return note('Секретный файл не отправляется в AI.', 7000); const sel = editor.getSelection(); const hasSel = sel && !sel.isEmpty(); const code = hasSel ? cur.model.getValueInRange(sel) : ''; const q = await dialog({ title: 'Спросить AI', text: (hasSel ? 'Выделено строк: ' + (sel.endLineNumber - sel.startLineNumber + 1) + '. ' : 'Выделения нет: отправлю список ошибок файла. ') + 'AI только предложит правки текстом, применяете их вы. Строки с секретами скрываются.', value: hasSel ? 'Объясни фрагмент и найди проблемы' : 'Объясни ошибки и предложи исправления', ok: 'Отправить' }); if (!q) return; const probs = monaco.editor.getModelMarkers({ resource: cur.model.uri }).filter((m) => !hasSel || (m.startLineNumber >= sel.startLineNumber && m.startLineNumber <= sel.endLineNumber)).map((m) => ({ line: m.startLineNumber, msg: m.message, source: m.source })); const body = ED.claudeAsk({ file: cur.rel, root: cur.root, range: hasSel ? sel.startLineNumber + '-' + sel.endLineNumber : '', question: q, code: hasSel ? maskSecrets(code) : '', problems: probs }); await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {}); const fp = await opsPath('handoff/ask-' + Date.now() + '.md'); await desktop.fs.writeFile(fp, body, 'utf8'); const pid = defaultProviderId(); const prov = providers()[pid]; let spec; try { spec = await providerSpec(pid); } catch (e) { return note('Провайдер: ' + e.message, 12000); } minimize(); const tb = runClaude(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt: 'Прочитай файл ' + fp + ' и выполни запрос из него. Ничего не меняй в файлах.' })], cur.root, provShort(pid) + ' · ' + nameOf(cur.root) + ' (вопрос)'); markAiTab(tb, pid, ''); });
     mkb('Проверить весь репозиторий', 'Те же проверки по всем yaml/json/ini/j2 файлам открытого репозитория: сводка по правилам и примеры строк (значения секретов не показываются)', async () => { if (!cur) return note('Откройте любой файл репозитория.', 5000); note('Проверяю файлы…', 4000); const out = []; const rr = cur.root; for (const rel of ((await repoInfo(rr)).files || []).filter((f) => ED.SCANNABLE.test(f))) { let t; try { const full = joinP(rr, ...rel.split('/')); const st = await desktop.fs.stat(full); if ((st.size || 0) > 1.5e6) continue; t = await desktop.fs.readFile(full, 'utf8'); } catch (e) { continue; } if (t.includes('\0')) continue; out.push({ rel, issues: ED.scanFile(rel, t, (x, o) => window.jsyaml.load(x, o), { strict: !!cfg().strictAnsible }) }); } const rep = ED.scanReport(out); try { await navigator.clipboard.writeText(rep); } catch (e) { /* ignore */ } await textModal('Проверка репозитория (отчёт скопирован в буфер)', rep); });
     const bar3 = el('div'); bar3.classList.add('bar'); bar3.style.display = 'none'; bar2.after(bar3); const igInfo = el('span', 'n', 'Читаю ветку…'); const gi = { branch: '', key: '', remote: null, gl: null, jira: null };
     const mk3 = (t, tip, f) => { const b = el('button', 'btn', t); b.title = tip; b.onclick = f; tools[t] = b; return b; };
@@ -1576,8 +1576,9 @@ async function workspaceDialog(root) {
           if (!curE || !model) return; if (ED.isSecretFile(curE.path, model.getValue())) return note('Секретный файл не отправляется в Claude.', 7000);
           const text = ED.claudeAsk({ file: curE.path, root: g.top, range: '', question: 'В файле конфликт слияния (маркеры <<<<<<<, =======, >>>>>>>). Объясни, чем отличаются варианты, и предложи итоговый текст блоков. Файл не меняй: применить предложение решаю я.', code: maskSecrets(model.getValue()).slice(0, 60000), problems: [] });
           await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {}); const fp = await opsPath('handoff/ask-' + Date.now() + '.md'); await desktop.fs.writeFile(fp, text, 'utf8');
-          let spec; try { spec = await providerSpec('claude'); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
-          closeB.onclick(); minimize(); runClaude(spec.command, [...(spec.prefix || []), 'Прочитай файл ' + fp + ' и выполни запрос из него. Ничего не меняй в файлах.'], g.top, 'claude · ' + nameOf(g.top) + ' (конфликт)');
+          const pid = defaultProviderId(); const prov = providers()[pid];
+          let spec; try { spec = await providerSpec(pid); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+          closeB.onclick(); minimize(); const tb = runClaude(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt: 'Прочитай файл ' + fp + ' и выполни запрос из него. Ничего не меняй в файлах.' })], g.top, provShort(pid) + ' · ' + nameOf(g.top) + ' (конфликт)'); markAiTab(tb, pid, '');
         };
         finB.onclick = async () => {
           // the file on screen has no markers left but was not marked as resolved: that is the same as «Файл разрешён»
@@ -1748,15 +1749,17 @@ async function workspaceDialog(root) {
       else { body = (await gitRun(g.top, ['show', '--no-color', '--stat', '-p', hash])).out; title = 'Коммит ' + hash.slice(0, 7); q = 'Объясни этот коммит: что он делает и нет ли в нём проблем.'; }
       const text = ED.claudeAsk({ file: title, root: g.top, range: '', question: q, code: maskSecrets(body).slice(0, 60000), problems: [] });
       await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {}); const fp = await opsPath('handoff/ask-' + Date.now() + '.md'); await desktop.fs.writeFile(fp, text, 'utf8');
-      let spec; try { spec = await providerSpec('claude'); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
-      minimize(); runClaude(spec.command, [...(spec.prefix || []), 'Прочитай файл ' + fp + ' и выполни запрос из него. Ничего не меняй в файлах.'], g.top, 'claude · ' + nameOf(g.top) + ' (' + title + ')');
+      const pid = defaultProviderId(); const prov = providers()[pid];
+      let spec; try { spec = await providerSpec(pid); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+      minimize(); const tb = runClaude(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt: 'Прочитай файл ' + fp + ' и выполни запрос из него. Ничего не меняй в файлах.' })], g.top, provShort(pid) + ' · ' + nameOf(g.top) + ' (' + title + ')'); markAiTab(tb, pid, '');
     };
     // a commit message from the selected files' diff: a single headless run, the text only fills the field
     const suggestMessage = async (g, paths) => {
       const ok = paths.filter((p) => !ED.isSecretFile(p)); if (!ok.length) throw new Error('нет файлов, которые можно отправить');
-      const d = (await gitRun(g.top, ['--literal-pathspecs', 'diff', 'HEAD', '--no-color', '-U2', '--', ...ok])).out; const body = maskSecrets(d).slice(0, 18000); if (!body.trim()) throw new Error('в выбранных файлах нет изменений относительно HEAD (новые файлы Claude не видит)');
-      const spec = await providerSpec('claude'); const prompt = 'Напиши сообщение для git-коммита по этому diff: первая строка до 70 символов, повелительное наклонение, по-русски; при необходимости пустая строка и пара пунктов. Ответь только текстом сообщения, без кавычек и пояснений.\n\n' + body;
-      const r = await runCmd(spec.command, [...(spec.prefix || []), '-p', prompt], { timeout: 120000, cwd: g.top }); if (r.code) throw new Error(firstLine(r.err) || 'claude не запустился');
+      const d = (await gitRun(g.top, ['--literal-pathspecs', 'diff', 'HEAD', '--no-color', '-U2', '--', ...ok])).out; const body = maskSecrets(d).slice(0, 18000); if (!body.trim()) throw new Error('в выбранных файлах нет изменений относительно HEAD (новые файлы AI не видит)');
+      const pid = defaultProviderId(); const prov = providers()[pid];
+      const spec = await providerSpec(pid); const prompt = 'Напиши сообщение для git-коммита по этому diff: первая строка до 70 символов, повелительное наклонение, по-русски; при необходимости пустая строка и пара пунктов. Ответь только текстом сообщения, без кавычек и пояснений.\n\n' + body;
+      const r = await runCmd(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt, print: true })], { timeout: 120000, cwd: g.top }); if (r.code) throw new Error(firstLine(r.err) || 'AI CLI не запустился');
       return r.out.trim().replace(/^```\w*\n?|\n?```$/g, '').trim();
     };
     // ---- history graph
@@ -2992,21 +2995,25 @@ function syncDock() {
   const bar = $('dockbar'); bar.textContent = '';
   if (show) {
     const host = hostOfTab(activeTab);
-    bar.appendChild(el('b', '', 'Claude')).style.fontWeight = '600';
+    const dProv = providers()[dockTab.provider || defaultProviderId()];
+    const dCli = PV.cliOf(dProv);
+    bar.appendChild(el('b', '', dCli === 'agy' ? 'Antigravity' : 'Claude')).style.fontWeight = '600';
     if (host) {
       const g = BRK.findGrant(grants(), host, Date.now());
       const tag = el('span', 'tag', g ? 'доступ к ' + host + ': ' + (g.mode === 'rw' ? 'чтение и запись' : 'чтение') : 'нет доступа к ' + host); tag.style.cssText = g ? '' : 'color:var(--warn);background:var(--warnbg)'; bar.appendChild(tag);
       const b = el('button', 'btn', g ? 'Права…' : 'Дать доступ'); b.classList.add('small'); b.onclick = () => grantDialog(host); bar.appendChild(b);
     }
     bar.appendChild(el('span')).style.flex = '1';
-    const tc = el('button', 'btn', 'В консоль'); tc.classList.add('small'); tc.title = 'Выделенное в окне Claude вставить в терминал хоста (Ctrl+Shift+L)'; tc.onclick = toConsole; bar.appendChild(tc);
-    const pos = el('button', 'btn', bottom ? '::layout Справа' : '::layout Снизу'); pos.classList.add('small'); pos.title = 'Где показывать Claude: справа от терминала или под ним'; pos.onclick = () => { state.ui.dockPos = bottom ? 'right' : 'bottom'; state.ui.dockSize = 0; save(); syncDock(); }; bar.appendChild(pos);
+    const dm = el('button', 'btn', '::sparkle ' + shortModelLabel(dockTab)); dm.classList.add('small'); dm.title = 'Сменить модель для текущей AI-сессии'; dm.onclick = () => openModelMenu(dockTab); bar.appendChild(dm);
+    const dh = el('button', 'btn', dCli === 'agy' ? 'В Claude' : 'В Antigravity'); dh.classList.add('small'); dh.title = 'Продолжить эту сессию в другом AI с историей и контекстом'; dh.onclick = () => handoffActiveTab(dockTab); bar.appendChild(dh);
+    const tc = el('button', 'btn', 'В консоль'); tc.classList.add('small'); tc.title = 'Выделенное в окне AI вставить в терминал хоста (Ctrl+Shift+L)'; tc.onclick = toConsole; bar.appendChild(tc);
+    const pos = el('button', 'btn', bottom ? '::layout Справа' : '::layout Снизу'); pos.classList.add('small'); pos.title = 'Где показывать AI: справа от терминала или под ним'; pos.onclick = () => { state.ui.dockPos = bottom ? 'right' : 'bottom'; state.ui.dockSize = 0; save(); syncDock(); }; bar.appendChild(pos);
     const hide = el('button', 'btn', 'Скрыть'); hide.classList.add('small'); hide.onclick = () => { state.ui.dockOn = false; save(); syncDock(); }; bar.appendChild(hide);
-    const cl = el('button', 'btn', 'Закрыть claude'); cl.classList.add('small'); cl.onclick = () => closeTab(dockTab); bar.appendChild(cl);
+    const cl = el('button', 'btn', 'Закрыть'); cl.classList.add('small'); cl.onclick = () => closeTab(dockTab); bar.appendChild(cl);
     setTimeout(() => { try { dockTab.fit.fit(); activeTab.fit.fit(); } catch (e) { /* hidden */ } }, 60);
   }
 }
-// "Claude ▸" in the tab bar: show the dock, or start claude in it (choose a project first)
+// "Claude ▸" in the tab bar: show the dock, or start AI in it (choose a project first)
 function toggleDock() {
   if (dockTab && dockTab.alive) { state.ui.dockOn = !state.ui.dockOn; save(); syncDock(); return; }
   const projs = Object.values(state.projects || {});
@@ -3016,21 +3023,24 @@ function toggleDock() {
     await launchProject(p, null, false, null, { dock: true });
     syncDock();
   };
+  const defP = defaultProviderId();
   const base = (p) => String(p).replace(/[\\/]+$/, '').split(/[\\/]/).pop();
-  const inDir = (d) => ({ name: base(d), dir: d, extraDirs: [], provider: 'claude' });
+  const inDir = (d, prov) => ({ name: base(d), dir: d, extraDirs: [], provider: prov || defP });
   const curRepo = window.__pickedRepo ? window.__pickedRepo() : '';
   const allRepos = cfg().workspaces || [];
   const groups = cfg().repoGroups || {};
   const byGroup = {}; for (const r of allRepos) (byGroup[groups[r] || ''] = byGroup[groups[r] || ''] || []).push(r);
   const repoItems = (list) => list.map((r) => ({ label: base(r), click: () => start(inDir(r)) }));
   const names = Object.keys(byGroup).filter(Boolean).sort();
+  const ps = Object.values(providers());
   desktop.Menu.popup([
-    ...(curRepo ? [{ label: 'Claude рядом · в репозитории ' + base(curRepo), click: () => start(inDir(curRepo)) }] : []),
-    ...(allRepos.length ? [{ label: 'Claude рядом · в другом репозитории', submenu: names.length ? [...names.map((g) => ({ label: g, submenu: repoItems(byGroup[g]) })), ...repoItems(byGroup[''] || [])] : repoItems(allRepos) }] : []),
-    { label: 'Claude рядом · в выбранной папке…', click: async () => { const r = await pickDirectory('Папка, в которой запустить Claude'); if (r && r.path) start(inDir(r.path)); } },
+    ...(curRepo ? [{ label: provShort(defP) + ' рядом · в репозитории ' + base(curRepo), click: () => start(inDir(curRepo)) }] : []),
+    ...(allRepos.length ? [{ label: provShort(defP) + ' рядом · в другом репозитории', submenu: names.length ? [...names.map((g) => ({ label: g, submenu: repoItems(byGroup[g]) })), ...repoItems(byGroup[''] || [])] : repoItems(allRepos) }] : []),
+    { label: provShort(defP) + ' рядом · в выбранной папке…', click: async () => { const r = await pickDirectory('Папка, в которой запустить AI'); if (r && r.path) start(inDir(r.path)); } },
+    ...(ps.length > 1 ? [{ label: 'Выбрать провайдер для док-панели', submenu: ps.map((pr) => ({ label: pr.name, click: () => start({ name: curRepo ? base(curRepo) : 'дом', dir: curRepo || '', extraDirs: [], provider: pr.id }) })) }] : []),
     { type: 'separator' },
-    ...projs.map((p) => ({ label: 'Claude рядом · проект ' + p.name, click: () => start(p) })),
-    { label: 'Claude рядом · в домашней папке', click: () => start({ name: 'дом', dir: '', extraDirs: [], provider: 'claude' }) },
+    ...projs.map((p) => ({ label: 'Проект ' + p.name + ' (' + provName(p.provider || defP) + ')', click: () => start(p) })),
+    { label: provShort(defP) + ' рядом · в домашней папке', click: () => start({ name: 'дом', dir: '', extraDirs: [], provider: defP }) },
   ]).catch(() => {});
 }
 
@@ -3082,7 +3092,23 @@ let titlesBusy = false;
 async function refreshTabTitles() {
   if (titlesBusy) return; titlesBusy = true; let changed = false;
   try {
-    for (const t of tabs.filter((x) => x.kind === 'claude' && x.alive && x.sessionId)) {
+    for (const t of tabs.filter((x) => x.kind === 'claude' && x.alive)) {
+      if (t.cli === 'agy' && !t.sessionId) { await detectAgySessionId(t); continue; }
+      if (!t.sessionId) continue;
+      if (t.cli === 'agy') {
+        const tp = AGY_DIR + '/brain/' + t.sessionId + '/.system_generated/logs/transcript.jsonl';
+        const st = await desktop.fs.stat(tp).catch(() => null); if (!st || (st.size || 0) > 60e6) continue;
+        const old = sessionsAll.find((v) => v.id === t.sessionId);
+        if (old && old.mtime === (st.mtimeMs || 0) && old.size === (st.size || 0)) continue;
+        const ann = await desktop.fs.readFile(AGY_DIR + '/annotations/' + t.sessionId + '.pbtxt', 'utf8').catch(() => '');
+        const text = await desktop.fs.readFile(tp, 'utf8').catch(() => '');
+        const x = S.parseAgySession(text, { id: t.sessionId, title: S.parseAgyAnnotationTitle(ann), size: st.size, mtimeMs: st.mtimeMs, knownCwd: t.projDir || '' });
+        if (!x) continue;
+        if (x.model && !t.model) { t.model = x.model; syncTabControls(); if (t.docked) syncDock(); }
+        state.ui.sessCache = state.ui.sessCache || {}; state.ui.sessCache['agy:' + x.id] = x;
+        if (old) { if (old.title !== x.title) changed = true; Object.assign(old, x); } else { sessionsAll.push(x); changed = true; }
+        continue;
+      }
       const p = await sessionPath(t.sessionId); if (!p) continue;
       const st = await desktop.fs.stat(p).catch(() => null); if (!st || (st.size || 0) > 60e6) continue;
       const old = sessionsAll.find((v) => v.id === t.sessionId);
@@ -3196,30 +3222,42 @@ async function resolveFix(tab) {
   if (h) openSsh(alias, { addr: v.trim() }); else note('Хоста «' + alias + '» нет в списке: адрес не сохранён.');
 }
 async function openClaude(providerId, opts, inWorktree) {
-  const label = provName(providerId);
-  const cwd = await dialog({ title: label + ': папка проекта' + (inWorktree ? ' (в отдельном worktree)' : ''), text: 'Рабочая папка для claude. Пусто, домашняя.', value: state.ui.lastCwd || '', browse: true, ok: 'Запустить' });
+  const pid = providerId || defaultProviderId();
+  const prov = providers()[pid] || providers().claude;
+  const label = provName(pid);
+  const cwd = await dialog({ title: label + ': папка проекта' + (inWorktree ? ' (в отдельном worktree)' : ''), text: 'Рабочая папка для ' + (PV.cliOf(prov) === 'agy' ? 'Antigravity CLI' : 'claude') + '. Пусто, домашняя.', value: state.ui.lastCwd || '', browse: true, ok: 'Запустить' });
   if (cwd === null) return;
   state.ui.lastCwd = cwd; save();
   let dir = cwd.trim() || undefined;
   const name = (dir || '~').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '~';
-  let spec; try { spec = await providerSpec(providerId); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+  const agyModel = opts && opts.model && PV.cliOf(prov) === 'agy' ? opts.model : undefined;
+  let spec; try { spec = await providerSpec(pid, agyModel ? { modelOverride: agyModel } : undefined); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
   let wt = null;
   if (dir && (inWorktree || cfg().worktreeAlways)) { wt = await createWorktree(dir); if (wt === false) return; if (wt) dir = wt.path; }
-  const sid = newSessionId(providerId);
-  const tab = runClaude(spec.command, [...spec.prefix, ...(sid ? ['--session-id', sid] : [])], dir, label + ' · ' + name + (wt ? ' · ' + wt.branch.replace(/^claude\//, '') : ''), opts);
+  const sid = newSessionId(pid);
+  const agyKnown = PV.cliOf(prov) === 'agy' ? await snapshotAgyIds() : null;
+  const args = [...spec.prefix, ...PV.cliArgs(prov, { sessionId: sid, model: agyModel ? undefined : (opts && opts.model) })];
+  const tab = runClaude(spec.command, args, dir, label + ' · ' + name + (wt ? ' · ' + wt.branch.replace(/^claude\//, '') : ''), opts);
   if (wt && tab) tab.worktree = wt;
-  if (tab) { tab.sessionId = sid || ''; tab.provider = providerId || 'claude'; }
+  markAiTab(tab, pid, sid || '', (opts && opts.model) || prov.model || '', agyKnown);
 }
 // A known session id for a new claude tab, so that the tab can be restored with its conversation after a restart.
-// Launchers run an arbitrary command that may not accept --session-id: they get none.
+// Launchers and Antigravity CLI do not accept --session-id: they get none.
 function newSessionId(providerId) {
-  const p = providers()[providerId || 'claude'] || providers().claude;
-  if (p && p.kind === 'launcher') return null;
+  const p = providers()[providerId || defaultProviderId()] || providers().claude;
+  if (!p || p.kind === 'launcher' || PV.cliOf(p) === 'agy') return null;
   try { return crypto.randomUUID(); } catch (e) { return null; }
 }
 function claudeMoreMenu() {
   const ps = Object.values(providers());
-  desktop.Menu.popup([...ps.map((p) => ({ label: 'Новый claude · ' + p.name, click: () => openClaude(p.id) })), { type: 'separator' }, ...ps.map((p) => ({ label: 'Новый claude в отдельном worktree · ' + p.name, click: () => openClaude(p.id, undefined, true) })), { type: 'separator' }, { label: 'Сессии и их статус…', click: () => sessionsOverview() }]).catch(() => {});
+  desktop.Menu.popup([
+    ...ps.map((p) => ({ label: 'Новый чат · ' + p.name, click: () => openClaude(p.id) })),
+    { type: 'separator' },
+    ...ps.map((p) => ({ label: 'В отдельном worktree · ' + p.name, click: () => openClaude(p.id, undefined, true) })),
+    { type: 'separator' },
+    { label: 'Сессии и их статус…', click: () => sessionsOverview() },
+    { label: 'Провайдеры (Claude и Antigravity)…', click: providersDialog },
+  ]).catch(() => {});
 }
 /* ---------- notifications, action journal, host diagnostics, notes, comparison ---------- */
 const notifyMem = { m: {} };
@@ -3247,8 +3285,10 @@ async function askClaudeAbout(title, body, hint) {
   await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {});
   const fp = await opsPath('handoff/' + hint + '-' + Date.now() + '.md');
   await desktop.fs.writeFile(fp, body, 'utf8');
-  let spec; try { spec = await providerSpec('claude'); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
-  runClaude(spec.command, [...(spec.prefix || []), 'Прочитай файл ' + fp + ' и разбери данные из него. Ничего не меняй и не подключайся к хостам: только анализ и предложения.'], undefined, title);
+  const pid = defaultProviderId(); const prov = providers()[pid];
+  let spec; try { spec = await providerSpec(pid); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+  const tb = runClaude(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt: 'Прочитай файл ' + fp + ' и разбери данные из него. Ничего не меняй и не подключайся к хостам: только анализ и предложения.' })], undefined, title);
+  markAiTab(tb, pid, '');
 }
 async function actionJournal() {
   let all = [];
@@ -3452,7 +3492,7 @@ async function sessionsOverview() {
           n++; const live = tabs.find((t) => t.worktree && t.worktree.path.replace(/\\/g, '/') === w.path.replace(/\\/g, '/') && t.alive);
           const r = el('div'); r.style.cssText = 'display:flex;gap:8px;align-items:center;background:var(--bg);border-radius:8px;padding:6px 8px';
           const ttl = el('div', '', w.branch + '  ·  ' + w.path); ttl.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:12px';
-          const ru = el('button', 'btn', 'claude здесь'); ru.onclick = async () => { let spec; try { spec = await providerSpec('claude'); } catch (e) { return note('Провайдер: ' + e.message, 12000); } close(null); const tb = runClaude(spec.command, spec.prefix, w.path, 'claude · ' + w.branch.replace(/^claude\//, '') + ' ⎇'); tb.worktree = { root, path: w.path, branch: w.branch, base: '' }; };
+          const ru = el('button', 'btn', 'AI здесь'); ru.onclick = async () => { const pid = defaultProviderId(); let spec; try { spec = await providerSpec(pid); } catch (e) { return note('Провайдер: ' + e.message, 12000); } close(null); const tb = runClaude(spec.command, spec.prefix, w.path, provShort(pid) + ' · ' + w.branch.replace(/^claude\//, '') + ' ⎇'); tb.worktree = { root, path: w.path, branch: w.branch, base: '' }; markAiTab(tb, pid, ''); };
           const rm = el('button', 'btn', 'Удалить…'); rm.disabled = !!live; rm.onclick = () => removeWorktree({ root, path: w.path, branch: w.branch, base: '' }, live);
           r.append(ttl, ru, rm); disk.appendChild(r);
         }
@@ -3529,6 +3569,8 @@ $('modal').onclick = (e) => { if (e.target === $('modal')) closePalette(); };
 let sessionsAll = [];
 let sessionQ = '';
 const CLAUDE_DIR = '~/.claude/projects';
+const AGY_DIR = '~/.gemini/antigravity-cli';
+const agyRun = (args, ms = 30000) => withTimeout(isWin ? runCmd('cmd.exe', ['/c', 'agy', ...args]) : runCmd('agy', args), ms, { out: '', err: 'нет ответа за ' + ms / 1000 + ' с', code: 124 });
 
 function setMode(mode, keepTab) {
   if (!DZ.MODES.some((m) => m.id === mode)) mode = 'hosts';
@@ -3541,7 +3583,7 @@ function setMode(mode, keepTab) {
   $('side').style.display = isPage && D().nav !== 'side' ? 'none' : '';
   if (mode === 'claude') { if (!sessionsAll.length) scanSessions(); else renderSessions(); }
   if (!keepTab && !isPage) pickVisible();
-  syncDock(); drawModes(); syncProd();
+  syncDock(); drawModes(); syncProd(); syncTabControls();
   if (isPage) Promise.resolve().then(PAGE_MODES[mode]).catch((e) => note('Ошибка: ' + e.message, 9000));
 }
 // Sections that open as a page in the work area (the same builders as the old windows, rendered by modal() into #page).
@@ -3566,6 +3608,7 @@ async function scanSessions() {
   $('scount').textContent = 'Читаю историю…';
   const found = [];
   state.ui.sessCache = state.ui.sessCache || {};
+  state.ui.agyCwd = state.ui.agyCwd || {};
   let fresh = 0;
   try {
     const dirs = await desktop.fs.readdir(CLAUDE_DIR).catch(() => []);
@@ -3579,15 +3622,49 @@ async function scanSessions() {
         const id = f.name.slice(0, -6);
         sessPaths[id] = p;
         const c = state.ui.sessCache[id];
-        if (c && c.mtime === (st.mtimeMs || 0) && c.size === (st.size || 0)) { found.push(c); continue; }
-        if ((st.size || 0) > 60e6) { found.push({ id, cwd: '', title: '(очень большой файл)', started: 0, size: st.size, mtime: st.mtimeMs || 0 }); continue; }
+        if (c && c.mtime === (st.mtimeMs || 0) && c.size === (st.size || 0)) { found.push({ cli: 'claude', ...c }); continue; }
+        if ((st.size || 0) > 60e6) { found.push({ id, cli: 'claude', cwd: '', title: '(очень большой файл)', started: 0, size: st.size, mtime: st.mtimeMs || 0 }); continue; }
         const text = await desktop.fs.readFile(p, 'utf8').catch(() => '');
         const s = S.parseSession(text, f.name, st.size, st.mtimeMs);
-        if (s) { found.push(s); state.ui.sessCache[id] = s; fresh++; }
+        if (s) { s.cli = 'claude'; found.push(s); state.ui.sessCache[id] = s; fresh++; }
         if (fresh % 5 === 0) $('scount').textContent = 'Читаю историю… ' + found.length;
       }
     }
-  } catch (e) { note('История недоступна: ' + e.message); }
+  } catch (e) { note('История Claude недоступна: ' + e.message); }
+  // Antigravity CLI sessions (~/.gemini/antigravity-cli/brain/<id>/ + `agy conversations list`)
+  try {
+    const agyMeta = new Map();
+    const lr = await agyRun(['conversations', 'list', '--limit', '200', '--sort', 'age'], 10000).catch(() => ({ out: '' }));
+    for (const row of S.parseAgyConversations(lr.out)) agyMeta.set(row.id, row);
+    const brainDirs = await desktop.fs.readdir(AGY_DIR + '/brain').catch(() => []);
+    for (const d of brainDirs) {
+      if (!d.isDirectory && d.isDirectory !== undefined) continue;
+      if (/^[0-9a-f-]{32,40}$/i.test(d.name) && !agyMeta.has(d.name)) agyMeta.set(d.name, { id: d.name, cli: 'agy', size: 0, mtime: 0, title: '' });
+    }
+    const histTxt = agyMeta.size ? await desktop.fs.readFile(AGY_DIR + '/history.jsonl', 'utf8').catch(() => '') : '';
+    const history = histTxt ? S.parseAgyHistory(histTxt) : [];
+    for (const [id, meta] of agyMeta.entries()) {
+      const tp = AGY_DIR + '/brain/' + id + '/.system_generated/logs/transcript.jsonl';
+      const st = await desktop.fs.stat(tp).catch(() => null);
+      if (st) sessPaths[id] = tp;
+      const mtime = (st && st.mtimeMs) || meta.mtime || 0;
+      const size = (st && st.size) || meta.size || 0;
+      const knownCwd = state.ui.agyCwd[id] || '';
+      const ck = 'agy:' + id;
+      const c = state.ui.sessCache[ck];
+      if (c && c.mtime === mtime && c.size === size && (!knownCwd || c.cwd === knownCwd) && (!meta.title || c.title === meta.title)) {
+        found.push(c); continue;
+      }
+      let title = meta.title || '';
+      if (!title) {
+        const ann = await desktop.fs.readFile(AGY_DIR + '/annotations/' + id + '.pbtxt', 'utf8').catch(() => '');
+        if (ann) title = S.parseAgyAnnotationTitle(ann);
+      }
+      const text = st && size <= 60e6 ? await desktop.fs.readFile(tp, 'utf8').catch(() => '') : '';
+      const s = S.parseAgySession(text, { id, title, size, mtimeMs: mtime, history, knownCwd });
+      if (s) { found.push(s); state.ui.sessCache[ck] = s; fresh++; }
+    }
+  } catch (e) { /* agy not installed or no conversations yet */ }
   sessionsAll = found; if (fresh) save(); renderSessions(); renderTabs();
 }
 
@@ -3624,6 +3701,15 @@ async function deleteSessions(list, title) {
   const abs = (p) => (p.startsWith('~') ? home + p.slice(1) : p).replace(/\//g, isWin ? '\\' : '/');
   let ok = 0; const errs = [];
   for (const s of todo) {
+    if (s.cli === 'agy') {
+      try {
+        const r = await agyRun(['conversations', 'clean', '--yes', s.id], 20000);
+        if (r.code) throw new Error(firstLine(r.err || r.out) || 'agy не удалил сессию');
+        ok++; delete sessPaths[s.id]; if (state.ui.sessCache) delete state.ui.sessCache['agy:' + s.id]; if (state.ui.agyCwd) delete state.ui.agyCwd[s.id]; if (state.pinned) delete state.pinned[s.id];
+        sessionsAll = sessionsAll.filter((x) => x.id !== s.id);
+      } catch (e) { errs.push(s.title + ': ' + e.message); }
+      continue;
+    }
     const f = sessPaths[s.id]; if (!f) { errs.push(s.title + ': файл не найден'); continue; }
     const dir = f.slice(0, -6);
     try {
@@ -3669,6 +3755,13 @@ async function moveSessions(list, toDir, toName) {
   const canTrash = !!(desktop.shell && desktop.shell.trash);
   let ok = 0; const errs = []; const srcDirs = new Set();
   for (const s of todo) {
+    if (s.cli === 'agy') {
+      state.ui.agyCwd = state.ui.agyCwd || {}; state.ui.agyCwd[s.id] = toDir;
+      const moved = Object.assign({}, s, { cwd: toDir });
+      if (state.ui.sessCache) state.ui.sessCache['agy:' + s.id] = moved;
+      sessionsAll = sessionsAll.map((x) => (x.id === s.id ? moved : x));
+      ok++; continue;
+    }
     const f = sessPaths[s.id]; if (!f) { errs.push(s.title + ': файл не найден'); continue; }
     srcDirs.add(f.slice(0, f.lastIndexOf('/')));
     const nf = destDir + '/' + s.id + '.jsonl';
@@ -3729,16 +3822,19 @@ function renderSessions() {
   for (const { s, v } of shown.slice(0, 200)) {
     const r = el('div', 'row host');
     const live = tabs.some((t) => t.sessionId === s.id && t.alive);
+    const isAgy = s.cli === 'agy';
     r.append(el('span', 'name', (state.pinned[s.id] ? '📌 ' : '') + s.title));
     if (live) r.appendChild(el('span', 'live', '●'));
+    r.appendChild(el('span', 'tag' + (isAgy ? ' agy' : ''), isAgy ? 'AGY' : 'Claude'));
     if (selProj === null) r.appendChild(el('span', 'tag', v.name));
     r.appendChild(el('span', 'n', ago(s.mtime)));
-    r.title = s.title + '\n' + s.cwd + '\n' + s.id + (s.ai ? '' : '\n(название по первому сообщению)');
+    r.title = s.title + '\n' + (isAgy ? 'Antigravity CLI' : 'Claude Code') + (s.model ? ' · ' + s.model : '') + '\n' + s.cwd + '\n' + s.id + (s.ai ? '' : '\n(название по первому сообщению)');
     r.ondblclick = () => resumeSession(s);
     r.oncontextmenu = (e) => { e.preventDefault(); desktop.Menu.popup([
-      { label: live ? 'Перейти к открытой вкладке' : 'Продолжить сессию', click: () => resumeSession(s) },
-      { label: state.pinned[s.id] ? 'Открепить' : 'Закрепить', click: () => { state.pinned[s.id] = !state.pinned[s.id]; save(); renderSessions(); } },
+      { label: live ? 'Перейти к открытой вкладке' : 'Продолжить сессию (' + (isAgy ? 'Antigravity' : 'Claude') + ')', click: () => resumeSession(s) },
+      { label: isAgy ? 'Продолжить в Claude (история и контекст)…' : 'Продолжить в Antigravity (история и контекст)…', icon: 'sparkle', click: () => continueInOpposite(s) },
       { label: 'Продолжить на другом провайдере…', click: () => continueElsewhere(s) },
+      { label: state.pinned[s.id] ? 'Открепить' : 'Закрепить', click: () => { state.pinned[s.id] = !state.pinned[s.id]; save(); renderSessions(); } },
       { label: 'Скопировать ссылку opsdeck://', click: () => copyLink({ type: 'session', id: s.id }) },
       { label: 'Отложить в очередь передачи…', click: () => queueForLater(s) },
       ...(s.cwd ? [{ label: 'Открыть папку сессии в VS Code', click: () => openFolderInCode(s.cwd) }] : []),
@@ -3750,7 +3846,7 @@ function renderSessions() {
     r.tabIndex = 0; r.onkeydown = (e) => { if (e.key === 'Delete' && !live) { e.preventDefault(); deleteSessions([s], 'Удалить сессию «' + s.title.slice(0, 60) + '»?'); } };
     box.appendChild(r);
   }
-  if (!shown.length) box.appendChild(el('div', '', 'Ничего нет. Запустите claude или создайте проект.')).style.cssText = 'color:var(--muted);padding:12px';
+  if (!shown.length) box.appendChild(el('div', '', 'Ничего нет. Запустите Claude, Antigravity или создайте проект.')).style.cssText = 'color:var(--muted);padding:12px';
 }
 
 // quoting for the line typed into the shell: cmd/PowerShell use double quotes, POSIX shells single quotes
@@ -3769,14 +3865,59 @@ function runClaude(command, args, dir, title, opts) {
   }, opts);
 }
 function providerCmd(p) {
-  return 'claude';
+  return PV.cliOf(p) === 'agy' ? 'agy' : 'claude';
 }
 /* ---------- providers ---------- */
 function providers() {
-  if (!state.providers || !state.providers.claude) state.providers = { ...PV.defaultProviders(), ...(state.providers || {}) };
+  const defs = PV.defaultProviders();
+  if (!state.providers) state.providers = { ...defs };
+  if (!state.providers.claude) state.providers.claude = { ...defs.claude };
+  if (!state.providers.agy && !state.ui.agyProviderRemoved) state.providers.agy = { ...defs.agy };
   return state.providers;
 }
+function defaultProviderId() {
+  const d = cfg().defaultProvider;
+  return d && providers()[d] ? d : 'claude';
+}
 const provName = (id) => (providers()[id] || { name: id }).name;
+const provShort = (id) => PV.cliOf(providers()[id]) === 'agy' ? 'agy' : 'claude';
+function markAiTab(tab, providerId, sessionId, model, agyKnown) {
+  if (!tab) return;
+  const pid = providerId || defaultProviderId();
+  const prov = providers()[pid] || providers().claude;
+  tab.provider = pid;
+  tab.cli = PV.cliOf(prov);
+  tab.sessionId = sessionId || '';
+  tab.model = model || prov.model || '';
+  if (agyKnown) tab.agyKnown = agyKnown;
+  syncTabControls();
+  if (tab.docked) syncDock();
+}
+async function snapshotAgyIds() {
+  const ids = new Set();
+  try {
+    const lr = await agyRun(['conversations', 'list', '--limit', '50', '--sort', 'age'], 6000);
+    for (const r of S.parseAgyConversations(lr.out)) ids.add(r.id);
+    for (const d of await desktop.fs.readdir(AGY_DIR + '/brain').catch(() => [])) if (/^[0-9a-f-]{32,40}$/i.test(d.name)) ids.add(d.name);
+  } catch (e) { /* agy not installed */ }
+  return ids;
+}
+async function detectAgySessionId(tab) {
+  if (!tab || tab.cli !== 'agy') return tab && tab.sessionId ? tab.sessionId : '';
+  if (tab.sessionId) return tab.sessionId;
+  try {
+    const lr = await agyRun(['conversations', 'list', '--limit', '30', '--sort', 'age'], 8000);
+    const rows = S.parseAgyConversations(lr.out);
+    const fresh = tab.agyKnown ? rows.find((r) => !tab.agyKnown.has(r.id)) : null;
+    const hit = fresh || rows.find((r) => r.status === 'active') || rows[0];
+    if (hit) {
+      tab.sessionId = hit.id;
+      if (tab.projDir) { state.ui.agyCwd = state.ui.agyCwd || {}; state.ui.agyCwd[hit.id] = tab.projDir; save(); }
+      return hit.id;
+    }
+  } catch (e) { /* ignore */ }
+  return '';
+}
 async function opsPath(rel) { const h = ((await resolveHome()) || '').replace(/[\\/]+$/, ''); const full = h + '/.ops-deck/' + rel; return isWin ? full.replace(/\//g, '\\') : full; }
 const secretFile = (id) => opsPath('secrets/' + id + (isWin ? '.dpapi' : '.token'));
 // Linux and macOS: tokens are encrypted by the OS store through Electron safeStorage (libsecret / KWallet / Keychain) into <id>.safe.
@@ -3844,25 +3985,36 @@ async function writeOnceToken(id) {
   await desktop.fs.writeFile(once, tok, 'utf8'); await runCmd('chmod', ['600', once]);
   setTimeout(() => { desktop.fs.rm(once, { force: true }).catch(() => {}); }, 60000); // not started: do not leave it lying around
 }
-async function writeScripts(p) {
+async function writeScripts(p, opts) {
   await desktop.fs.mkdir('~/.ops-deck/run', { recursive: true });
   const secretPath = await secretFile(p.id);
-  await writeOnceToken(p.id);
+  if (PV.needsToken(p)) await writeOnceToken(p.id);
+  const modelOverride = opts && opts.modelOverride !== undefined ? opts.modelOverride : undefined;
+  let settingsPath = '';
+  if (p.kind === 'agy-api') {
+    settingsPath = await opsPath('run/' + p.id + '.settings.json');
+    await desktop.fs.writeFile(settingsPath, PV.agySettings(p, { modelOverride }), 'utf8');
+  }
   const script = await opsPath('run/' + p.id + (isWin ? '.ps1' : '.sh'));
-  await desktop.fs.writeFile(script, PV.renderLauncher(p, { platform: isWin ? 'win32' : 'linux', secretPath }), 'utf8');
+  await desktop.fs.writeFile(script, PV.renderLauncher(p, { platform: isWin ? 'win32' : 'linux', secretPath, settingsPath, modelOverride }), 'utf8');
   return script;
 }
-// {command, prefix} for starting claude through provider `id`; endpoint providers go through a generated script.
-async function providerSpec(id) {
-  const p = providers()[id] || providers().claude;
-  if (p.kind === 'endpoint') {
+// {command, prefix} for starting claude or agy through provider `id`; token providers go through a generated script.
+async function providerSpec(id, opts) {
+  const p = providers()[id || defaultProviderId()] || providers().claude;
+  const modelOverride = opts && opts.modelOverride !== undefined ? opts.modelOverride : undefined;
+  if (PV.needsToken(p)) {
     if (!(await hasToken(p.id))) throw new Error('для «' + p.name + '» не сохранён токен, откройте «Провайдеры»');
-    return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p) });
+    return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p, { modelOverride }) });
   }
-  return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux' });
+  if (p.kind === 'agy' && Object.keys(p.extraEnv || {}).length) {
+    return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p, { modelOverride }) });
+  }
+  const pEff = p.kind === 'agy' && modelOverride !== undefined ? { ...p, model: modelOverride } : p;
+  return PV.launchSpec(pEff, { platform: isWin ? 'win32' : 'linux' });
 }
 async function testProvider(p) {
-  if (p.kind !== 'endpoint') return { ok: true, text: 'Для этого типа проверка не нужна, проверьте запуском.' };
+  if (!PV.needsToken(p)) return { ok: true, text: 'Для этого типа проверка не нужна, проверьте запуском.' };
   if (!(await hasToken(p.id))) return { ok: false, text: 'Токен не сохранён.' };
   const script = await opsPath('run/test-' + p.id + (isWin ? '.ps1' : '.sh'));
   await desktop.fs.mkdir('~/.ops-deck/run', { recursive: true });
@@ -3871,6 +4023,135 @@ async function testProvider(p) {
   const r = isWin ? await runCmd('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script]) : await runCmd('sh', [script]);
   await desktop.fs.rm(script).catch(() => {});
   return PV.interpretTest(r.out + '\n' + r.err);
+}
+
+/* ---------- native model switcher (Claude and Antigravity) ---------- */
+const modelCache = {};
+async function fetchProviderModels(p, force) {
+  if (!p) return PV.modelsForProvider(null, []);
+  const key = p.id + ':' + (p.kind || '') + ':' + (p.baseUrl || '');
+  const cached = modelCache[key];
+  if (!force && cached && Date.now() - cached.at < 300000) return cached.list;
+  let fetched = [];
+  const cli = PV.cliOf(p);
+  try {
+    if (p.kind === 'agy') {
+      const r = await agyRun(['models'], 15000);
+      fetched = PV.parseAgyModels(r.out);
+    } else if (PV.needsToken(p) && (await hasToken(p.id))) {
+      const script = await opsPath('run/models-' + p.id + (isWin ? '.ps1' : '.sh'));
+      await desktop.fs.mkdir('~/.ops-deck/run', { recursive: true });
+      await desktop.fs.writeFile(script, PV.renderModelsFetch(p, { platform: isWin ? 'win32' : 'linux', secretPath: await secretFile(p.id) }), 'utf8');
+      await writeOnceToken(p.id);
+      const r = isWin ? await runCmd('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script]) : await runCmd('sh', [script]);
+      await desktop.fs.rm(script).catch(() => {});
+      fetched = p.kind === 'agy-api' ? PV.parseGeminiModelsJson(r.out) : PV.parseEndpointModelsJson(r.out);
+    } else if (cli === 'claude') {
+      const st = CC.parseSettings((await readText((await claudeHome()) + '/settings.json')) || '');
+      if (st.ok && st.model) fetched.push({ id: st.model, label: st.model + ' (settings.json)' });
+    }
+  } catch (e) { /* fall back to configured/default presets */ }
+  const list = PV.modelsForProvider(p, fetched);
+  modelCache[key] = { at: Date.now(), list };
+  return list;
+}
+function shortModelLabel(tab) {
+  const p = tab ? (providers()[tab.provider || defaultProviderId()] || providers().claude) : null;
+  const m = (tab && tab.model) || (p && p.model) || '';
+  if (!m) return 'Модель';
+  return m.length > 26 ? m.slice(0, 24) + '…' : m;
+}
+function syncTabControls() {
+  const bm = $('b-model'), bh = $('b-handoff');
+  if (!bm || !bh) return;
+  const t = activeTab;
+  const show = !!(t && t.kind === 'claude' && !t.docked && !PAGE_MODES[state.ui.mode]);
+  bm.style.display = show ? '' : 'none';
+  bh.style.display = show ? '' : 'none';
+  if (!show) return;
+  const p = providers()[t.provider || defaultProviderId()] || providers().claude;
+  const isAgy = PV.cliOf(p) === 'agy';
+  bm.innerHTML = IC.svg('sparkle', 14) + '<span>' + esc(shortModelLabel(t)) + '</span>' + IC.svg('down', 12);
+  bm.title = 'Модель (' + (isAgy ? 'Antigravity' : 'Claude') + ' · ' + p.name + '). Нажмите для смены.';
+  bh.innerHTML = IC.svg('branch', 14) + '<span>' + (isAgy ? 'В Claude' : 'В Antigravity') + '</span>';
+  bh.title = 'Продолжить эту сессию в ' + (isAgy ? 'Claude' : 'Antigravity') + ' с историей и контекстом';
+}
+async function switchTabModel(tab, modelId, label) {
+  if (!tab) return;
+  const pid = tab.provider || defaultProviderId();
+  const p = providers()[pid] || providers().claude;
+  const cli = PV.cliOf(p);
+  if (cli === 'claude') {
+    if (!tab.alive || !tab.pty) return note('Вкладка завершена: откройте новую сессию с нужной моделью.');
+    tab.pty.write('/model ' + modelId + '\r').catch(() => {});
+    tab.model = modelId;
+    syncTabControls(); if (tab.docked) syncDock();
+    tab.term.focus();
+    note('Модель переключена: ' + (label || modelId), 4000);
+    return;
+  }
+  // Antigravity CLI: resume the exact conversation with `--model <modelId>` (or relaunch a fresh tab with `--model`).
+  const convId = await detectAgySessionId(tab);
+  const wasDocked = !!tab.docked;
+  const dir = tab.projDir || undefined;
+  const title = tab.title;
+  const wt = tab.worktree || null;
+  let spec;
+  try { spec = await providerSpec(pid, { modelOverride: modelId }); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+  const extraDirs = (Object.values(state.projects || {}).find((x) => x.dir === dir) || {}).extraDirs || [];
+  const args = [...spec.prefix, ...PV.cliArgs(p, { resumeId: convId || undefined, extraDirs })];
+  const agyKnown = convId ? null : await snapshotAgyIds();
+  closeTab(tab);
+  const next = runClaude(spec.command, args, dir, title, wasDocked ? { dock: true } : undefined);
+  if (wt && next) next.worktree = wt;
+  markAiTab(next, pid, convId || '', modelId, agyKnown);
+  note('Antigravity переключён на модель: ' + (label || modelId) + (convId ? ' (сессия продолжена)' : ''), 5000);
+}
+async function openModelMenu(tab) {
+  if (!tab) return;
+  const pid = tab.provider || defaultProviderId();
+  const p = providers()[pid] || providers().claude;
+  const cli = PV.cliOf(p);
+  const curModel = tab.model || p.model || '';
+  const list = await fetchProviderModels(p, false);
+  const items = [];
+  let lastGrp = '';
+  for (const m of list) {
+    if (m.group && m.group !== lastGrp) { items.push({ type: 'header', label: m.group }); lastGrp = m.group; }
+    const same = curModel && (curModel === m.id || curModel.toLowerCase() === m.label.toLowerCase());
+    items.push({
+      label: m.label,
+      hint: m.label !== m.id ? m.id : '',
+      type: 'checkbox',
+      checked: !!same,
+      click: () => switchTabModel(tab, m.id, m.label),
+    });
+  }
+  if (!items.length) items.push({ label: 'Список моделей пуст', enabled: false });
+  items.push({ type: 'separator' });
+  items.push({
+    label: 'Ввести ID модели вручную…',
+    click: async () => {
+      const v = await dialog({ title: 'Сменить модель (' + p.name + ')', text: 'Введите идентификатор модели (например sonnet, opus, gemini-2.5-pro, gemini-4-neon-high).', value: curModel, ok: 'Применить' });
+      if (v && v.trim()) switchTabModel(tab, v.trim(), v.trim());
+    },
+  });
+  if (tab.alive && tab.pty) {
+    items.push({
+      label: 'Открыть /model в терминале',
+      click: () => { tab.pty.write('/model\r').catch(() => {}); tab.term.focus(); },
+    });
+  }
+  items.push({
+    label: 'Обновить список моделей',
+    icon: 'refresh',
+    click: async () => {
+      note('Обновляю список моделей…', 4000);
+      await fetchProviderModels(p, true);
+      openModelMenu(tab);
+    },
+  });
+  desktop.Menu.popup(items).catch(() => {});
 }
 const fieldCss = 'width:100%';
 // A dialog opened with embed() renders into a pane (settings window) instead of an overlay. Only the first modal() call takes the pane.
@@ -3924,115 +4205,225 @@ function labeled(box, label, input, hint) {
   if (hint) l.appendChild(el('span', '', hint)).style.cssText = 'font-size:11px;color:var(--muted)';
   box.appendChild(l); return input;
 }
-async function pickProvider(title, current) {
+async function pickProvider(title, current, filterFn) {
+  const list = Object.values(providers()).filter((p) => !filterFn || filterFn(p));
+  if (!list.length) return null;
   return modal((box, close) => {
     box.appendChild(el('div', 'od-title', title));
-    for (const p of Object.values(providers())) {
-      const b = el('button', 'btn' + (p.id === current ? ' primary' : ''), p.name + (p.kind === 'endpoint' ? '  ·  ' + p.baseUrl.replace(/^https?:\/\//, '') : ''));
+    for (const p of list) {
+      const sub = p.kind === 'endpoint' ? '  ·  ' + p.baseUrl.replace(/^https?:\/\//, '') : p.kind === 'agy-api' ? '  ·  ' + (p.baseUrl ? p.baseUrl.replace(/^https?:\/\//, '') : 'Gemini API') : '';
+      const b = el('button', 'btn' + (p.id === current ? ' primary' : ''), p.name + sub);
       b.style.textAlign = 'left'; b.onclick = () => close(p.id); box.appendChild(b);
     }
     const c = el('button', 'btn', 'Отмена'); c.onclick = () => close(null); box.appendChild(c);
-  }, 460);
+  }, 480);
 }
-async function editProvider(existing) {
-  const p0 = existing || { kind: 'endpoint', authVar: 'ANTHROPIC_AUTH_TOKEN', extraEnv: {} };
+async function editProvider(existing, kind0) {
+  const kind = (existing && existing.kind) || kind0 || 'endpoint';
+  const p0 = existing || { kind, authVar: 'ANTHROPIC_AUTH_TOKEN', extraEnv: {} };
   return modal((box, close) => {
-    box.appendChild(el('div', 'od-title', existing ? 'Провайдер: ' + existing.name : 'Новый провайдер'));
-    box.appendChild(el('div', '', 'Любой Anthropic-совместимый endpoint (GLM, Kimi, свой прокси, LiteLLM, Ollama и т. п.). Настройки действуют только в вкладках, запущенных через этого провайдера.')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
-    const name = labeled(box, 'Название', el('input')); name.value = p0.name || '';
-    const url = labeled(box, 'Базовый URL', el('input'), 'Например https://open.bigmodel.cn/api/anthropic, без /v1/messages'); url.value = p0.baseUrl || '';
-    const tok = labeled(box, 'Токен', el('input'), existing && existing.hasToken ? 'Токен сохранён. Оставьте пустым, чтобы не менять.' : 'Хранится зашифрованно на этом компьютере, в state.json не попадает.'); tok.type = 'password'; tok.autocomplete = 'off';
-    const auth = labeled(box, 'Как передавать токен', el('select'));
-    for (const [v, l] of [['ANTHROPIC_AUTH_TOKEN', 'Authorization: Bearer (ANTHROPIC_AUTH_TOKEN)'], ['ANTHROPIC_API_KEY', 'x-api-key (ANTHROPIC_API_KEY)']]) { const o = el('option', '', l); o.value = v; auth.appendChild(o); } auth.value = p0.authVar || 'ANTHROPIC_AUTH_TOKEN';
-    const g = el('div'); g.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px';
-    const mk = (label, key) => { const i = labeled(g, label, el('input')); i.value = p0[key] || ''; return i; };
-    const model = mk('Основная модель', 'model'), small = mk('Быстрая модель (small)', 'small'), opus = mk('Вместо opus', 'opus'), sonnet = mk('Вместо sonnet', 'sonnet'), haiku = mk('Вместо haiku', 'haiku');
-    box.appendChild(g);
-    const extra = labeled(box, 'Доп. переменные окружения', el('textarea'), 'По одной в строке: ИМЯ=значение, например API_TIMEOUT_MS=3000000'); extra.rows = 3; extra.value = Object.entries(p0.extraEnv || {}).map(([k, v]) => k + '=' + v).join('\n');
+    const titleMap = { endpoint: 'Новый Claude endpoint', 'agy-api': 'Новый Antigravity (API-ключ)', agy: 'Antigravity (аккаунт)', launcher: 'Свой скрипт запуска' };
+    box.appendChild(el('div', 'od-title', existing ? 'Провайдер: ' + existing.name : (titleMap[kind] || 'Новый провайдер')));
+    const descMap = {
+      endpoint: 'Любой Anthropic-совместимый endpoint (GLM, Kimi, свой прокси, LiteLLM, Ollama и т. п.). Настройки действуют только во вкладках этого провайдера.',
+      'agy-api': 'Antigravity CLI (agy) с вашим GEMINI_API_KEY. Передаётся через --settings на одну вкладку, глобальный ~/.gemini/antigravity-cli/settings.json не меняется.',
+      agy: 'Antigravity CLI (agy) через вход в аккаунт Google (OAuth / keyring). Можно задать модель и уровень рассуждений по умолчанию.',
+      launcher: 'Свой скрипт запуска (.cmd, .ps1, .sh), который сам настраивает окружение и запускает CLI.',
+    };
+    box.appendChild(el('div', '', descMap[kind] || '')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
+    const name = labeled(box, 'Название', el('input')); name.value = p0.name || (kind === 'agy-api' ? 'Antigravity (Gemini API)' : '');
+    let url = null, tok = null, auth = null, model = null, small = null, opus = null, sonnet = null, haiku = null, effort = null, extraModels = null, cmd = null, cliSel = null, extra = null;
+    if (kind === 'endpoint') {
+      url = labeled(box, 'Базовый URL', el('input'), 'Например https://open.bigmodel.cn/api/anthropic, без /v1/messages'); url.value = p0.baseUrl || '';
+      tok = labeled(box, 'Токен', el('input'), existing && existing.hasToken ? 'Токен сохранён. Оставьте пустым, чтобы не менять.' : 'Хранится зашифрованно на этом компьютере, в state.json не попадает.'); tok.type = 'password'; tok.autocomplete = 'off';
+      auth = labeled(box, 'Как передавать токен', el('select'));
+      for (const [v, l] of [['ANTHROPIC_AUTH_TOKEN', 'Authorization: Bearer (ANTHROPIC_AUTH_TOKEN)'], ['ANTHROPIC_API_KEY', 'x-api-key (ANTHROPIC_API_KEY)']]) { const o = el('option', '', l); o.value = v; auth.appendChild(o); } auth.value = p0.authVar || 'ANTHROPIC_AUTH_TOKEN';
+      const g = el('div'); g.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px';
+      const mk = (label, key) => { const i = labeled(g, label, el('input')); i.value = p0[key] || ''; return i; };
+      model = mk('Основная модель', 'model'); small = mk('Быстрая модель (small)', 'small'); opus = mk('Вместо opus', 'opus'); sonnet = mk('Вместо sonnet', 'sonnet'); haiku = mk('Вместо haiku', 'haiku');
+      box.appendChild(g);
+    } else if (kind === 'agy-api' || kind === 'agy') {
+      if (kind === 'agy-api') {
+        tok = labeled(box, 'GEMINI_API_KEY', el('input'), existing && existing.hasToken ? 'Ключ сохранён. Оставьте пустым, чтобы не менять.' : 'Ключ из Google AI Studio. Хранится зашифрованно на этом компьютере.'); tok.type = 'password'; tok.autocomplete = 'off';
+        url = labeled(box, 'Базовый URL (необязательно)', el('input'), 'Пусто: официальный Gemini API. Для прокси: GOOGLE_GEMINI_BASE_URL (например https://proxy.example.com)'); url.value = p0.baseUrl || '';
+      }
+      const g = el('div'); g.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px';
+      model = labeled(g, 'Модель по умолчанию (необязательно)', el('input'), kind === 'agy-api' ? 'Например gemini-2.5-pro' : 'Например gemini-4-neon-high'); model.value = p0.model || '';
+      effort = labeled(g, 'Уровень рассуждений (effort)', el('select'));
+      for (const [v, l] of [['', 'По умолчанию'], ['low', 'low'], ['medium', 'medium'], ['high', 'high'], ['xhigh', 'xhigh'], ['max', 'max']]) { const o = el('option', '', l); o.value = v; effort.appendChild(o); }
+      effort.value = p0.effort || '';
+      box.appendChild(g);
+      if (kind === 'agy-api') {
+        extraModels = labeled(box, 'Доп. модели (необязательно)', el('input'), 'Через запятую: добавляются в customModelsConfig для /model'); extraModels.value = (p0.extraModels || []).join(', ');
+      }
+    } else if (kind === 'launcher') {
+      cmd = labeled(box, 'Путь к скрипту', el('input'), 'Например C:\\tools\\launch-ai.cmd или /usr/local/bin/my-cli'); cmd.value = p0.cmd || '';
+      cliSel = labeled(box, 'Тип CLI внутри скрипта', el('select'));
+      for (const [v, l] of [['claude', 'Claude Code (claude)'], ['agy', 'Antigravity CLI (agy)']]) { const o = el('option', '', l); o.value = v; cliSel.appendChild(o); }
+      cliSel.value = p0.cli || 'claude';
+    }
+    if (kind !== 'launcher') {
+      extra = labeled(box, 'Доп. переменные окружения', el('textarea'), 'По одной в строке: ИМЯ=значение'); extra.rows = 2; extra.value = Object.entries(p0.extraEnv || {}).map(([k, v]) => k + '=' + v).join('\n');
+    }
     const msg = el('div'); msg.style.cssText = 'min-height:18px;font-size:12px;line-height:1.4;white-space:pre-wrap'; box.appendChild(msg);
     const row = el('div'); row.classList.add('od-foot');
-    const no = el('button', 'btn', 'Отмена'); const test = el('button', 'btn', 'Проверить соединение'); const yes = el('button', 'btn primary', 'Сохранить');
-    row.append(no, test, yes); box.appendChild(row);
+    const no = el('button', 'btn', 'Отмена'); const yes = el('button', 'btn primary', 'Сохранить');
+    row.append(no);
+    if (kind === 'endpoint' || kind === 'agy-api') {
+      const test = el('button', 'btn', 'Проверить соединение');
+      test.onclick = async () => { const p = collect(); const s = await store(p); if (!s) return; msg.style.color = 'var(--muted)'; msg.textContent = 'Проверяю…'; const r = await testProvider(s); msg.style.color = r.ok ? 'var(--accent)' : 'var(--err)'; msg.textContent = r.text; };
+      row.append(test);
+    }
+    row.append(yes); box.appendChild(row);
     const collect = () => {
-      const extraEnv = {}; for (const ln of extra.value.split('\n')) { const m = /^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*)$/.exec(ln); if (m) extraEnv[m[1]] = m[2].trim(); }
-      return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind: 'endpoint', baseUrl: url.value, authVar: auth.value, model: model.value, small: small.value, opus: opus.value, sonnet: sonnet.value, haiku: haiku.value, extraEnv });
+      const extraEnv = {};
+      if (extra) for (const ln of extra.value.split('\n')) { const m = /^\s*([A-Z][A-Z0-9_]*)\s*=\s*(.*)$/.exec(ln); if (m) extraEnv[m[1]] = m[2].trim(); }
+      if (kind === 'endpoint') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, baseUrl: url.value, authVar: auth.value, model: model.value, small: small.value, opus: opus.value, sonnet: sonnet.value, haiku: haiku.value, extraEnv });
+      if (kind === 'agy-api') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, baseUrl: url.value, model: model.value, effort: effort.value, extraModels: extraModels.value.split(',').map((x) => x.trim()).filter(Boolean), extraEnv });
+      if (kind === 'agy') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, model: model.value, effort: effort.value, extraEnv });
+      return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind: 'launcher', cmd: cmd.value, cli: cliSel.value });
     };
     const store = async (p) => {
       const errs = PV.validate(p); if (errs.length) { msg.style.color = 'var(--err)'; msg.textContent = errs.join('; '); return false; }
       if (!existing) { let id = p.id, n = 1; while (providers()[id]) id = p.id + '-' + (++n); p.id = id; }
-      if (tok.value.trim()) { try { await saveToken(p.id, tok.value); } catch (e) { msg.style.color = 'var(--err)'; msg.textContent = e.message; return false; } tok.value = ''; }
-      providers()[p.id] = p; save(); return p;
+      if (tok && tok.value.trim()) { try { await saveToken(p.id, tok.value); } catch (e) { msg.style.color = 'var(--err)'; msg.textContent = e.message; return false; } tok.value = ''; }
+      providers()[p.id] = p;
+      delete modelCache[p.id + ':' + (p.kind || '') + ':' + (p.baseUrl || '')];
+      save(); return p;
     };
-    test.onclick = async () => { const p = collect(); const s = await store(p); if (!s) return; msg.style.color = 'var(--muted)'; msg.textContent = 'Проверяю…'; const r = await testProvider(s); msg.style.color = r.ok ? 'var(--accent)' : 'var(--err)'; msg.textContent = r.text; };
     yes.onclick = async () => { const s = await store(collect()); if (s) close(s.id); };
     no.onclick = () => close(null);
     name.focus();
-  }, 600);
+  }, 620);
 }
 async function providersDialog() {
   const render1 = async (box, close) => {
     box.textContent = '';
-    box.appendChild(el('div', 'od-title', 'Провайдеры'));
-    box.appendChild(el('div', '', 'Куда claude отправляет запросы. Провайдер выбирается для проекта или для отдельной сессии; окружение задаётся только для вкладки и не меняет остальные.')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
+    box.appendChild(el('div', 'od-title', 'Провайдеры (Claude и Antigravity)'));
+    box.appendChild(el('div', '', 'Куда Claude Code и Antigravity CLI отправляют запросы. Ключи хранятся зашифрованно и задаются только для своей вкладки, не меняя глобальные конфиги.')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
+    const defId = defaultProviderId();
+    const kindTag = { official: 'Claude', endpoint: 'Claude endpoint', agy: 'Antigravity', 'agy-api': 'Antigravity API', launcher: 'свой скрипт' };
     for (const p of Object.values(providers())) {
-      const r = el('div', 'row host');
-      r.append(el('span', 'name', p.name), el('span', 'tag', p.kind === 'official' ? 'официальный' : p.kind === 'launcher' ? 'свой скрипт' : 'endpoint'));
+      const r = el('div', 'row host'); r.style.flexWrap = 'wrap';
+      r.append(el('span', 'name', p.name), el('span', 'tag' + (PV.cliOf(p) === 'agy' ? ' agy' : ''), kindTag[p.kind] || p.kind));
+      if (p.id === defId) r.appendChild(el('span', 'tag', 'по умолчанию'));
       if (p.kind === 'endpoint') { r.appendChild(el('span', 'n mono', p.baseUrl.replace(/^https?:\/\//, ''))); r.appendChild(el('span', 'tag', (await hasToken(p.id)) ? 'токен есть' : 'нет токена')); }
+      if (p.kind === 'agy-api') { r.appendChild(el('span', 'n mono', p.baseUrl ? p.baseUrl.replace(/^https?:\/\//, '') : 'Gemini API')); r.appendChild(el('span', 'tag', (await hasToken(p.id)) ? 'ключ есть' : 'нет ключа')); }
+      if (p.kind === 'agy' && p.model) r.appendChild(el('span', 'n mono', p.model));
       if (p.kind === 'launcher') r.appendChild(el('span', 'n mono', p.cmd));
-      if (p.kind === 'endpoint') {
-        const e = el('button', 'btn', 'Изменить'); e.onclick = async () => { await editProvider({ ...p, hasToken: await hasToken(p.id) }); render1(box, close); };
-        const d = el('button', 'btn', 'Удалить'); d.onclick = async () => { if (await dialog({ title: 'Удалить провайдер «' + p.name + '»?', text: 'Сохранённый токен тоже будет удалён.', ok: 'Удалить', danger: true })) { delete providers()[p.id]; await deleteToken(p.id); save(); render1(box, close); } };
-        r.append(e, d);
+      if (p.id !== defId) {
+        const df = el('button', 'btn small', 'По умолчанию'); df.onclick = () => { cfg().defaultProvider = p.id; save(); chrome(); render1(box, close); };
+        r.appendChild(df);
+      }
+      if (p.kind !== 'official') {
+        const e = el('button', 'btn small', 'Изменить'); e.onclick = async () => { await editProvider({ ...p, hasToken: await hasToken(p.id) }); render1(box, close); };
+        r.appendChild(e);
+      }
+      if (p.kind !== 'official') {
+        const d = el('button', 'btn small', 'Удалить'); d.onclick = async () => { if (await dialog({ title: 'Удалить провайдер «' + p.name + '»?', text: 'Сохранённый токен тоже будет удалён.', ok: 'Удалить', danger: true })) { if (p.id === 'agy') state.ui.agyProviderRemoved = true; if (cfg().defaultProvider === p.id) cfg().defaultProvider = 'claude'; delete providers()[p.id]; await deleteToken(p.id); save(); chrome(); render1(box, close); } };
+        r.appendChild(d);
       }
       box.appendChild(r);
     }
-    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between;margin-top:6px';
-    const add = el('button', 'btn primary', '+ Добавить endpoint'); add.onclick = async () => { await editProvider(null); render1(box, close); };
+    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:6px';
+    const left = el('div'); left.classList.add('bar');
+    const addAgy = el('button', 'btn primary', '+ Antigravity (API-ключ)'); addAgy.onclick = async () => { await editProvider(null, 'agy-api'); render1(box, close); };
+    const addEp = el('button', 'btn', '+ Claude endpoint'); addEp.onclick = async () => { await editProvider(null, 'endpoint'); render1(box, close); };
+    const addScr = el('button', 'btn', '+ Свой скрипт'); addScr.onclick = async () => { await editProvider(null, 'launcher'); render1(box, close); };
+    left.append(addAgy, addEp, addScr);
+    if (!providers().agy) {
+      const addAgyAcc = el('button', 'btn', '+ Antigravity (аккаунт)'); addAgyAcc.onclick = () => { state.ui.agyProviderRemoved = false; providers().agy = { ...PV.defaultProviders().agy }; save(); render1(box, close); };
+      left.appendChild(addAgyAcc);
+    }
     const done = el('button', 'btn', 'Закрыть'); done.onclick = () => close();
-    row.append(add, done); box.appendChild(row);
+    row.append(left, done); box.appendChild(row);
   };
-  return modal((box, close) => { render1(box, close); }, 720);
+  return modal((box, close) => { render1(box, close); }, 820);
 }
-async function findSessionFile(id) {
-  const dirs = await desktop.fs.readdir(CLAUDE_DIR).catch(() => []);
-  for (const d of dirs) { const f = CLAUDE_DIR + '/' + d.name + '/' + id + '.jsonl'; if (await desktop.fs.exists(f).catch(() => false)) return f; }
+async function findSessionFile(id, cli) {
+  if (cli === 'agy' || !cli) {
+    const af = AGY_DIR + '/brain/' + id + '/.system_generated/logs/transcript.jsonl';
+    if (await desktop.fs.exists(af).catch(() => false)) return { path: af, cli: 'agy' };
+  }
+  if (cli !== 'agy') {
+    const dirs = await desktop.fs.readdir(CLAUDE_DIR).catch(() => []);
+    for (const d of dirs) { const f = CLAUDE_DIR + '/' + d.name + '/' + id + '.jsonl'; if (await desktop.fs.exists(f).catch(() => false)) return { path: f, cli: 'claude' }; }
+  }
   return null;
 }
-// Handoff: a brief of a session is written to ~/.ops-deck/handoff and tracked in a queue (pending → started → done).
+// Handoff: rich brief + full clean transcript are written to ~/.ops-deck/handoff and tracked in a queue (pending → started → done).
 async function makeBrief(s, to) {
-  const f = await findSessionFile(s.id);
-  if (!f) { note('Файл сессии не найден.'); return null; }
-  const text = await desktop.fs.readFile(f, 'utf8').catch(() => '');
-  const brief = PV.handoffBrief(text, { title: s.title });
+  const found = await findSessionFile(s.id, s.cli);
+  if (!found) { note('Файл истории сессии не найден.'); return null; }
+  const text = await desktop.fs.readFile(found.path, 'utf8').catch(() => '');
+  let branch = '';
+  if (s.cwd) { const br = await runCmd('git', ['-C', s.cwd, 'branch', '--show-current']).catch(() => ({ out: '' })); branch = (br.out || '').trim(); }
+  const artifacts = [];
+  if (found.cli === 'agy') {
+    const bdir = AGY_DIR + '/brain/' + s.id;
+    for (const e of await desktop.fs.readdir(bdir).catch(() => [])) if (e.isFile && /\.md$/i.test(e.name)) artifacts.push(bdir + '/' + e.name);
+  }
   await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true });
-  const bp = await opsPath('handoff/' + s.id.slice(0, 8) + '-' + to + '.md');
-  await desktop.fs.writeFile(bp, brief, 'utf8');
-  return { bp, brief };
+  const stamp = s.id.slice(0, 8) + '-' + to;
+  const bp = await opsPath('handoff/' + stamp + '.md');
+  const fp = await opsPath('handoff/' + stamp + '-full.md');
+  const bundle = PV.handoffBundle(text, { cli: found.cli, title: s.title, cwd: s.cwd, branch, sessionId: s.id, fullPath: fp, artifacts });
+  const safeBrief = maskLines(bundle.brief);
+  const safeFull = maskLines(bundle.full);
+  await desktop.fs.writeFile(bp, safeBrief, 'utf8');
+  if (bundle.turnsCount > 0) await desktop.fs.writeFile(fp, safeFull, 'utf8');
+  return { bp, fp: bundle.turnsCount > 0 ? fp : '', brief: safeBrief, turnsCount: bundle.turnsCount, filesCount: bundle.filesCount };
 }
 const handoffProject = (cwd) => Object.values(state.projects || {}).find((x) => x.dir === cwd) || { dir: cwd, extraDirs: [], name: String(cwd || '').replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'сессия' };
-function queueAdd(s, to, bp, status) {
+function queueAdd(s, to, bp, status, fp) {
   state.ui.handoffQueue = state.ui.handoffQueue || [];
-  const e = { id: s.id.slice(0, 8) + '-' + to + '-' + Date.now().toString(36), session: s.id, title: s.title, cwd: s.cwd, to, brief: bp, created: Date.now(), status };
+  const e = { id: s.id.slice(0, 8) + '-' + to + '-' + Date.now().toString(36), session: s.id, fromCli: s.cli || 'claude', title: s.title, cwd: s.cwd, to, brief: bp, full: fp || '', created: Date.now(), status };
   state.ui.handoffQueue.push(e); save(); return e;
 }
 async function startHandoff(e) {
   const p = handoffProject(e.cwd);
-  await launchProject({ ...p, provider: e.to }, null, false, 'Прочитай файл ' + e.brief + ': это выжимка предыдущей сессии. Продолжи работу с того места, где она остановилась; если что-то неясно, спроси.');
+  const fullHint = e.full ? ' Если понадобятся ранние детали, полная история лежит в ' + e.full + '.' : '';
+  await launchProject({ ...p, provider: e.to }, null, false, 'Прочитай файл ' + e.brief + ': это полная передача контекста и истории предыдущей сессии.' + fullHint + ' Продолжи работу с того места, где она остановилась; если что-то неясно, уточни у пользователя.');
   e.status = 'started'; e.started = Date.now(); save();
 }
-// New tab on another provider that starts from a brief of the old session.
+// One-click cross-CLI continuation: Claude -> Antigravity or Antigravity -> Claude.
+async function continueInOpposite(s) {
+  const wantCli = s.cli === 'agy' ? 'claude' : 'agy';
+  const cands = Object.values(providers()).filter((p) => PV.cliOf(p) === wantCli);
+  if (!cands.length) {
+    note('Нет провайдера для ' + (wantCli === 'agy' ? 'Antigravity' : 'Claude') + '. Добавьте его в окне «Провайдеры».', 9000);
+    return providersDialog();
+  }
+  const to = cands.length === 1 ? cands[0].id : await pickProvider('Продолжить «' + s.title + '» в ' + (wantCli === 'agy' ? 'Antigravity' : 'Claude') + ':', cands[0].id, (p) => PV.cliOf(p) === wantCli);
+  if (!to) return;
+  const r = await makeBrief(s, to); if (!r) return;
+  const e = queueAdd(s, to, r.bp, 'pending', r.fp);
+  await startHandoff(e);
+  note('Сессия передана в «' + provName(to) + '» (' + r.turnsCount + ' сообщений, файлов: ' + r.filesCount + '). Контекст: ' + r.bp, 10000);
+}
+// New tab on another provider that starts from full context & history of the old session.
 async function continueElsewhere(s) {
   const to = await pickProvider('Продолжить «' + s.title + '» на провайдере:', null); if (!to) return;
   const r = await makeBrief(s, to); if (!r) return;
-  const e = queueAdd(s, to, r.bp, 'pending');
+  const e = queueAdd(s, to, r.bp, 'pending', r.fp);
   await startHandoff(e);
-  note('Новая вкладка на «' + provName(to) + '». Выжимка: ' + r.bp, 10000);
+  note('Новая вкладка на «' + provName(to) + '» (' + r.turnsCount + ' сообщений). Контекст: ' + r.bp, 10000);
+}
+// Hand off a live AI tab directly to Claude or Antigravity.
+async function handoffActiveTab(tab) {
+  if (!tab || tab.kind !== 'claude') return;
+  const cli = tab.cli || PV.cliOf(providers()[tab.provider || defaultProviderId()]);
+  const sid = cli === 'agy' ? (await detectAgySessionId(tab)) : tab.sessionId;
+  if (!sid) return note('У этой вкладки ещё нет сохранённой истории (отправьте хотя бы одно сообщение).', 7000);
+  const existing = sessionsAll.find((x) => x.id === sid);
+  const s = existing || { id: sid, cli, cwd: tab.projDir || '', title: tabName(tab) };
+  return continueInOpposite(s);
 }
 // Put a session in the queue without starting it (to continue later, on another provider or after a limit resets).
 async function queueForLater(s) {
   const to = await pickProvider('Отложить «' + s.title + '». Продолжить на провайдере:', null); if (!to) return;
   const r = await makeBrief(s, to); if (!r) return;
-  queueAdd(s, to, r.bp, 'pending'); note('В очереди передачи. Открыть: Меню → Очередь передачи.', 8000);
+  queueAdd(s, to, r.bp, 'pending', r.fp); note('В очереди передачи. Открыть: Меню → Очередь передачи.', 8000);
 }
 async function handoffQueueDialog() {
   return modal((box, close) => {
@@ -4197,24 +4588,36 @@ async function launchProject(p, resumeId, withPrompt, customPrompt, opts) {
     const r = await runCmd('git', ['clone', '-c', 'core.autocrlf=input', p.repo, p.dir]);
     if (!(await desktop.fs.exists(p.dir).catch(() => false))) return note('Не удалось клонировать: ' + (firstLine(r.err) || 'git не найден'), 15000);
   }
+  const pid = p.provider || defaultProviderId();
+  const prov = providers()[pid] || providers().claude;
+  const agyModel = opts && opts.model && PV.cliOf(prov) === 'agy' ? opts.model : undefined;
   let spec;
-  try { spec = await providerSpec(p.provider || 'claude'); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+  try { spec = await providerSpec(pid, agyModel ? { modelOverride: agyModel } : undefined); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
   let wt = null;
   if (!resumeId && p.dir && cfg().worktreeAlways) { wt = await createWorktree(p.dir, customPrompt || p.name); if (wt === false) return; }
-  const args = [...spec.prefix, ...S.claudeArgs(p, resumeId)];
-  const sid = resumeId ? null : newSessionId(p.provider || 'claude'); if (sid) args.push('--session-id', sid);
-  if (customPrompt) args.push(customPrompt);
-  else if (withPrompt && p.promptFile) args.push('Прочитай файл ' + p.promptFile + ' и выполни описанную в нём задачу.');
-  const tab = runClaude(spec.command, args, (wt ? wt.path : p.dir) || undefined, provName(p.provider || 'claude') + ' · ' + p.name + (wt ? ' · ' + wt.branch.replace(/^claude\//, '') : ''), opts);
+  const sid = resumeId ? null : newSessionId(pid);
+  const prompt = customPrompt || (withPrompt && p.promptFile ? 'Прочитай файл ' + p.promptFile + ' и выполни описанную в нём задачу.' : '');
+  const agyKnown = !resumeId && PV.cliOf(prov) === 'agy' ? await snapshotAgyIds() : null;
+  const args = [...spec.prefix, ...PV.cliArgs(prov, { resumeId, extraDirs: p.extraDirs, sessionId: sid, prompt, model: agyModel ? undefined : (opts && opts.model) })];
+  const tab = runClaude(spec.command, args, (wt ? wt.path : p.dir) || undefined, provName(pid) + ' · ' + p.name + (wt ? ' · ' + wt.branch.replace(/^claude\//, '') : ''), opts);
   if (wt && tab) tab.worktree = wt;
-  if (tab) { tab.sessionId = resumeId || sid || ''; tab.provider = p.provider || 'claude'; }
+  markAiTab(tab, pid, resumeId || sid || '', (opts && opts.model) || prov.model || '', agyKnown);
   renderSessions();
+}
+function pickProviderForCli(wantCli, preferredId) {
+  if (preferredId && providers()[preferredId] && PV.cliOf(providers()[preferredId]) === wantCli) return preferredId;
+  const def = defaultProviderId();
+  if (PV.cliOf(providers()[def]) === wantCli) return def;
+  const hit = Object.values(providers()).find((p) => PV.cliOf(p) === wantCli);
+  return hit ? hit.id : (wantCli === 'agy' ? 'agy' : 'claude');
 }
 function resumeSession(s) {
   const open = tabs.find((t) => t.sessionId === s.id && t.alive);
   if (open) return activate(open);
-  const p = Object.values(state.projects || {}).find((x) => x.dir === s.cwd) || { dir: s.cwd, extraDirs: [], provider: 'claude', name: s.cwd.replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'сессия' };
-  launchProject(p, s.id);
+  const baseProj = Object.values(state.projects || {}).find((x) => x.dir === s.cwd) || { dir: s.cwd, extraDirs: [], provider: defaultProviderId(), name: (s.cwd || '~').replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'сессия' };
+  const wantCli = s.cli === 'agy' ? 'agy' : 'claude';
+  const pid = pickProviderForCli(wantCli, baseProj.provider);
+  launchProject({ ...baseProj, provider: pid }, s.id);
 }
 async function addProjectFrom(dir) {
   const name = await dialog({ title: 'Название проекта', value: (dir || '').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '', ok: 'Далее' });
@@ -4934,6 +5337,17 @@ async function installBroker() {
   const first = !state.ui.brokerOn; state.ui.brokerOn = true; save(); await publishGrants(); if (first) window.dispatchEvent(new Event('ops-broker-on'));
   note('Брокер включён. ' + (firstLine(r.out) || firstLine(r.err) || 'Перезапустите claude, чтобы он увидел инструменты.'), 12000);
 }
+async function installBrokerAgy() {
+  const ok = await dialog({ title: 'Подключить Antigravity CLI к брокеру?', text: 'Будет записан файл ~/.ops-deck/broker/mcp.js и выполнена команда «agy mcp add ops-deck-broker». Antigravity получит те же инструменты брокера (хосты, GitLab, Jira, GitHub, Docker, Ansible) по вашим правилам доступа и с подтверждением на prod.', ok: 'Подключить' });
+  if (!ok) return;
+  await desktop.fs.mkdir(BROKER, { recursive: true });
+  await desktop.fs.writeFile(BROKER + '/mcp.js', window.OpsCore.brokerMcpSource, 'utf8');
+  const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
+  const mcpPath = isWin ? home + '\\.ops-deck\\broker\\mcp.js' : home + '/.ops-deck/broker/mcp.js';
+  const r = await agyRun(['mcp', 'add', 'ops-deck-broker', '--', 'node', mcpPath], 20000);
+  const first = !state.ui.brokerOn; state.ui.brokerOn = true; state.ui.brokerAgyOn = true; save(); await publishGrants(); if (first) window.dispatchEvent(new Event('ops-broker-on'));
+  note('Брокер подключён к Antigravity. ' + (firstLine(r.out) || firstLine(r.err) || 'Перезапустите agy, чтобы он увидел инструменты.'), 12000);
+}
 function grantDialog(prefillPattern) {
   return new Promise((resolve) => {
     const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;justify-content:center;padding-top:60px;z-index:' + (++zTop) + '';
@@ -4958,10 +5372,13 @@ function grantDialog(prefillPattern) {
       const add = el('button', 'btn primary', 'Выдать');
       add.onclick = async () => { const p = host.value.trim(); if (!p) return; state.ui.grants = grants().filter((y) => y.pattern !== p); /* a new grant for the same host replaces the old one (ro -> rw and back), never two at once */ grants().push({ pattern: p, mode: mode.value, expires: +dur.value ? Date.now() + +dur.value : 0, confirmEach: false }); save(); await publishGrants(); journal(`GRANT ${p} ${mode.value}`); render1(); };
       form.append(host, mode, dur, add); box.appendChild(form);
-      const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between;margin-top:6px';
-      const inst = el('button', 'btn', state.ui.brokerOn ? 'Переустановить подключение к Claude' : 'Подключить Claude к брокеру'); inst.onclick = installBroker;
+      const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:6px';
+      const left = el('div'); left.classList.add('bar');
+      const inst = el('button', 'btn', state.ui.brokerOn ? 'Переустановить для Claude' : 'Подключить Claude'); inst.onclick = installBroker;
+      const instAgy = el('button', 'btn', state.ui.brokerAgyOn ? 'Переустановить для Antigravity' : 'Подключить Antigravity'); instAgy.onclick = installBrokerAgy;
+      left.append(inst, instAgy);
       const close = el('button', 'btn', 'Закрыть'); close.onclick = () => { wrap.remove(); resolve(); };
-      row.append(inst, close); box.appendChild(row);
+      row.append(left, close); box.appendChild(row);
     };
     render1(); wrap.appendChild(box); document.body.appendChild(wrap);
     wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') { wrap.remove(); resolve(); } });
@@ -5679,8 +6096,9 @@ async function settingsDialog(startSection) {
         pane.appendChild(el('div', '', 'Предпросмотр')).style.cssText = 'font-weight:600;margin-top:6px'; pane.appendChild(monoSample());
       } else if (key === 'claudeopt') {
         head('Запуск и сессии');
-        toggleRow(pane, 'Каждая новая сессия Claude в своём git worktree', 'Перед запуском создаётся новая локальная ветка claude/… и копия репозитория в ~/.ops-deck/worktrees. Основная папка и существующие ветки не затрагиваются, ничего не отправляется. Папки не из git запускаются как обычно.', () => !!cfg().worktreeAlways, (v) => { cfg().worktreeAlways = v; });
-        toggleRow(pane, 'Claude может читать Docker на этом компьютере', 'Список контейнеров, логи, статистика, inspect. Изменения всегда спрашивают. На хостах работают выданные вам доступы.', () => cfg().claudeLocalDocker !== false, (v) => { cfg().claudeLocalDocker = v; });
+        choice('Провайдер по умолчанию', Object.values(providers()).map((p) => [p.id, p.name, PV.cliOf(p) === 'agy' ? 'Antigravity CLI' : 'Claude Code']), defaultProviderId(), (v) => { cfg().defaultProvider = v; save(); chrome(); }, 'Используется кнопкой быстрого запуска, док-панелью, редактором, разбором конфликтов и диагностикой хостов.');
+        toggleRow(pane, 'Каждая новая сессия в своём git worktree', 'Перед запуском создаётся новая локальная ветка claude/… и копия репозитория в ~/.ops-deck/worktrees. Основная папка и существующие ветки не затрагиваются, ничего не отправляется. Папки не из git запускаются как обычно.', () => !!cfg().worktreeAlways, (v) => { cfg().worktreeAlways = v; });
+        toggleRow(pane, 'AI может читать Docker на этом компьютере', 'Список контейнеров, логи, статистика, inspect. Изменения всегда спрашивают. На хостах работают выданные вам доступы.', () => cfg().claudeLocalDocker !== false, (v) => { cfg().claudeLocalDocker = v; });
       } else if (key === 'security') {
         head('Защита данных');
         toggleRow(pane, 'Редактор: блокировать сохранение с секретами', 'По умолчанию только предупреждение с подтверждением. При включении файл с паролем или токеном не сохранится, пока вы не уберёте секрет (или не допишете «# noqa: secret» к ложному срабатыванию).', () => !!cfg().secretsBlock, (v) => { cfg().secretsBlock = v; });
@@ -5820,7 +6238,7 @@ function sessionSnapshot() {
   const claude = [], ssh = [];
   for (const t of tabs) {
     if (!t.alive) continue;
-    if (t.kind === 'claude') claude.push({ title: t.title, name: tabName(t), dir: t.projDir || '', sessionId: t.sessionId || '', provider: t.provider || 'claude', docked: !!t.docked });
+    if (t.kind === 'claude') claude.push({ title: t.title, name: tabName(t), dir: t.projDir || '', sessionId: t.sessionId || '', provider: t.provider || 'claude', model: t.model || '', docked: !!t.docked });
     else if (t.kind === 'ssh' && t.sshAlias) ssh.push({ alias: t.sshAlias, title: t.title });
   }
   let files = []; try { files = repoFilesNow ? repoFilesNow() : []; } catch (e) { files = []; }
@@ -5894,7 +6312,8 @@ async function offerRestore() {
     for (const c of cl) {
       const p = Object.values(state.projects || {}).find((x) => x.dir === c.dir) || { dir: c.dir, extraDirs: [], name: (c.dir || '~').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '~' };
       const known = c.sessionId && sessionsAll.some((s) => s.id === c.sessionId);
-      await launchProject({ ...p, provider: c.provider || p.provider || 'claude' }, known ? c.sessionId : null, false, null, c.docked ? { dock: true } : undefined);
+      const restoreOpts = { ...(c.docked ? { dock: true } : {}), ...(c.model ? { model: c.model } : {}) };
+      await launchProject({ ...p, provider: c.provider || p.provider || 'claude' }, known ? c.sessionId : null, false, null, Object.keys(restoreOpts).length ? restoreOpts : undefined);
     }
   }
   for (const p of picked.filter((x) => x.g === 'ssh')) await openSsh(p.it.alias);
@@ -6152,7 +6571,8 @@ let sessCount = 0;
 function setSessCount(n) { if (n === sessCount) return; sessCount = n; chrome(); }
 function chrome() {
   const set = (id, icon, label, extra) => { const b = $(id); if (!b) return; b.innerHTML = IC.svg(icon, 15) + (label ? '<span>' + esc(label) + '</span>' : '') + (extra || ''); };
-  set('b-claude', 'plus', 'Новый Claude'); $('b-claude').title = 'Запустить новую сессию Claude. Стрелка рядом: другой провайдер, проект или отдельный worktree'; $('b-dock').title = 'Показать или скрыть Claude рядом с текущим разделом. Сессия остаётся запущенной (Ctrl+Shift+D)'; set('b-claude-more', 'down', ''); set('b-shell', 'terminal', 'Терминал'); $('b-shell').title = 'Новый терминал на этом компьютере';
+  const defIsAgy = state && state.providers && PV.cliOf(providers()[defaultProviderId()]) === 'agy';
+  set('b-claude', 'plus', defIsAgy ? 'Новый Antigravity' : 'Новый Claude'); $('b-claude').title = 'Запустить новую AI-сессию. Стрелка рядом: другой провайдер, проект или отдельный worktree'; $('b-dock').title = 'Показать или скрыть AI рядом с текущим разделом. Сессия остаётся запущенной (Ctrl+Shift+D)'; set('b-claude-more', 'down', ''); set('b-shell', 'terminal', 'Терминал'); $('b-shell').title = 'Новый терминал на этом компьютере';
   set('b-sessions', 'list', 'Сессии', sessCount ? '<span class="count">' + sessCount + '</span>' : '');
   set('b-dock', 'sparkle', 'Claude рядом'); set('b-scripts', 'scroll', 'Скрипты'); set('b-menu', 'dots', 'Меню'); set('b-k', 'search', 'Поиск', '<kbd>Ctrl K</kbd>');
   set('b-settings', 'gear', ''); set('b-shot', 'camera', ''); set('b-file', 'clip', '');
@@ -6221,8 +6641,10 @@ async function main() {
   $('q').oninput = (e) => { filter.q = e.target.value; render(); };
   if (state.ui.brokerOn) { publishGrants(); setInterval(pollBroker, 800); }
   window.addEventListener('ops-broker-on', () => setInterval(pollBroker, 800), { once: true });
-  $('b-claude').onclick = () => openClaude('claude');
+  $('b-claude').onclick = () => openClaude(defaultProviderId());
   $('b-claude-more').onclick = claudeMoreMenu;
+  if ($('b-model')) $('b-model').onclick = () => openModelMenu(activeTab);
+  if ($('b-handoff')) $('b-handoff').onclick = () => handoffActiveTab(activeTab);
   $('b-sessions').onclick = () => sessionsOverview();
   setInterval(notifyTick, 1500);
   $('b-hostmenu').onclick = () => desktop.Menu.popup([

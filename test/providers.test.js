@@ -77,3 +77,85 @@ test('handoffBrief keeps task, files and last turns, drops noise', () => {
   assert.match(b, /осталось прогнать job/);
   assert.ok(!/шум/.test(b));
 });
+
+test('antigravity api provider: normalize, validate, agySettings, launcher and test script', () => {
+  const agyApi = P.normalize({
+    name: 'AGY Gemini',
+    kind: 'agy-api',
+    baseUrl: 'https://proxy.example.com/gemini/',
+    model: 'gemini-2.5-pro',
+    effort: 'high',
+    extraModels: ['gemini-2.5-pro', 'gemini-2.5-flash'],
+    extraEnv: { GEMINI_API_KEY: 'leak', GOOGLE_GEMINI_BASE_URL: 'x', CUSTOM_FLAG: '1' },
+  });
+  assert.strictEqual(P.cliOf(agyApi), 'agy');
+  assert.strictEqual(P.needsToken(agyApi), true);
+  assert.strictEqual(agyApi.baseUrl, 'https://proxy.example.com/gemini');
+  assert.deepStrictEqual(agyApi.extraEnv, { CUSTOM_FLAG: '1' });
+  assert.deepStrictEqual(P.validate(agyApi), []);
+  assert.deepStrictEqual(P.validate(P.normalize({ name: 'Official Gemini API', kind: 'agy-api' })), []);
+  assert.ok(P.validate(P.normalize({ name: 'Bad http', kind: 'agy-api', baseUrl: 'http://remote.example.com' })).length > 0);
+
+  const settings = JSON.parse(P.agySettings(agyApi));
+  assert.strictEqual(settings.modelProvider, 'gemini');
+  assert.strictEqual(settings.customModelsConfig.customModels.length, 2);
+
+  const winScript = P.renderLauncher(agyApi, { platform: 'win32', secretPath: 'C:\\u\\a.dpapi', settingsPath: 'C:\\u\\a.settings.json' });
+  assert.match(winScript, /\$env:GEMINI_API_KEY =/);
+  assert.match(winScript, /\$env:GOOGLE_GEMINI_BASE_URL = 'https:\/\/proxy\.example\.com\/gemini'/);
+  assert.match(winScript, /& 'agy' '--settings' 'C:\\u\\a\.settings\.json' '--model' 'gemini-2\.5-pro' '--effort' 'high' @args/);
+
+  const overrideScript = P.renderLauncher(agyApi, { platform: 'win32', secretPath: 'C:\\u\\a.dpapi', settingsPath: 'C:\\u\\a.settings.json', modelOverride: 'gemini-2.5-flash' });
+  assert.match(overrideScript, /'--model' 'gemini-2\.5-flash'/);
+  assert.ok(!overrideScript.includes('gemini-2.5-pro'));
+  const overrideSettings = JSON.parse(P.agySettings(agyApi, { modelOverride: 'gemini-2.5-flash-lite' }));
+  assert.ok(overrideSettings.customModelsConfig.customModels.some((m) => m.label === 'gemini-2.5-flash-lite'));
+
+  const shScript = P.renderLauncher(agyApi, { platform: 'linux', secretPath: '/h/.ops-deck/a.token', settingsPath: '/h/.ops-deck/a.settings.json' });
+  assert.match(shScript, /export GEMINI_API_KEY/);
+  assert.match(shScript, /exec 'agy' '--settings' '\/h\/\.ops-deck\/a\.settings\.json' '--model' 'gemini-2\.5-pro' '--effort' 'high' "\$@"/);
+
+  const testWin = P.renderTest(agyApi, { platform: 'win32', secretPath: 's' });
+  assert.match(testWin, /proxy\.example\.com\/gemini\/v1beta\/models/);
+  assert.match(testWin, /'x-goog-api-key' = \$tok/);
+  assert.match(P.interpretTest('HTTP 400\n{"error":{"status":"INVALID_ARGUMENT","message":"API key not valid"}}').text, /GEMINI_API_KEY/);
+});
+
+test('cliArgs builds right flags for claude vs agy', () => {
+  const cl = P.defaultProviders().claude;
+  const agy = P.defaultProviders().agy;
+  assert.deepStrictEqual(P.cliArgs(cl, { sessionId: 'u1', extraDirs: ['/a'], prompt: 'hi' }), ['--add-dir', '/a', '--session-id', 'u1', 'hi']);
+  assert.deepStrictEqual(P.cliArgs(agy, { sessionId: 'u1', extraDirs: ['/a'], prompt: 'hi', model: 'gemini-4-neon-high' }), ['--model', 'gemini-4-neon-high', '--add-dir', '/a', '-i', 'hi']);
+  assert.deepStrictEqual(P.cliArgs(agy, { prompt: 'commit msg', print: true }), ['-p', 'commit msg']);
+  assert.deepStrictEqual(P.cliArgs(agy, { resumeId: 'conv-1', model: 'gemini-4-carbon-high' }), ['--model', 'gemini-4-carbon-high', '--resume', 'conv-1']);
+});
+
+test('model parsers and merged modelsForProvider', () => {
+  const agyList = P.parseAgyModels('Fetching available models...\ngemini-4-neon-high\tGemini 4 Neon (High)\nclaude-opus-5-5-high\tClaude Opus 5.5 (High)\n');
+  assert.strictEqual(agyList.length, 2);
+  assert.deepStrictEqual(agyList[0], { id: 'gemini-4-neon-high', label: 'Gemini 4 Neon (High)' });
+
+  const gemJson = JSON.stringify({ models: [{ name: 'models/gemini-2.5-pro', displayName: 'Gemini 2.5 Pro', supportedGenerationMethods: ['generateContent'] }, { name: 'models/text-embedding-004', supportedGenerationMethods: ['embedContent'] }] });
+  assert.deepStrictEqual(P.parseGeminiModelsJson(gemJson), [{ id: 'gemini-2.5-pro', label: 'Gemini 2.5 Pro' }]);
+
+  const epModels = P.modelsForProvider(ep, [{ id: 'glm-4.6', label: 'GLM 4.6' }, { id: 'glm-4.7', label: 'GLM 4.7' }]);
+  assert.ok(epModels.some((m) => m.id === 'glm-4.6'));
+  assert.ok(epModels.some((m) => m.id === 'glm-4.7'));
+  assert.ok(epModels.some((m) => m.id === 'sonnet'));
+});
+
+test('handoffBundle supports both Claude and Antigravity transcripts with full history', () => {
+  const agyLog = [
+    JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-10T07:00:00Z', content: '<USER_REQUEST>\nДобавь поддержку AGY\n</USER_REQUEST>\n<ADDITIONAL_METADATA>meta</ADDITIONAL_METADATA>' }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', tool_calls: [{ name: 'edit_file', args: { Path: '"C:\\\\repo\\\\src\\\\providers.js"' } }] }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', content: 'Сделано в providers.js' }),
+  ].join('\n');
+  const b = P.handoffBundle(agyLog, { cli: 'agy', title: 'AGY integration', cwd: 'C:\\repo', branch: 'feat/agy', fullPath: 'C:\\h\\full.md' });
+  assert.match(b.brief, /Antigravity CLI/);
+  assert.match(b.brief, /Добавь поддержку AGY/);
+  assert.match(b.brief, /providers\.js/);
+  assert.match(b.brief, /Сделано в providers\.js/);
+  assert.match(b.full, /Полная история сессии/);
+  assert.strictEqual(b.turnsCount, 2);
+  assert.strictEqual(b.filesCount, 1);
+});

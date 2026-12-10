@@ -81,6 +81,7 @@ body[data-nav=side] #modebar{display:none}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--accent);flex:0 0 8px}
 .tag{font-size:10px;padding:1px 6px;border-radius:4px;color:var(--ok);background:var(--okbg);letter-spacing:.2px}
 .tag.prod{color:var(--prod);background:var(--prodbg)}
+.tag.agy{color:var(--accent);background:var(--sel)}
 .row.host .name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #work{flex:1;min-width:0;display:flex;flex-direction:column}
 #tabbar{display:flex;align-items:flex-end;background:var(--panel);border-bottom:1px solid var(--line);min-width:0}
@@ -258,7 +259,7 @@ input[type=radio]{accent-color:var(--accent)}
     <div id="slist" style="flex:1;overflow:auto;min-height:0"></div>
    </div>
   </div>
-  <div id="work"><div id="tabbar"><div id="tabs"></div><div id="tabpin"><button class="btn ghost icon" id="b-shot" title="Вставить скриншот из буфера (или Ctrl+V в терминале)" aria-label="Скриншот из буфера"></button><button class="btn ghost icon" id="b-file" title="Прикрепить файл (или перетащите в терминал)" aria-label="Прикрепить файл"></button></div></div><div id="stage"><div id="terms"><div id="empty"><div class="big">Откройте хост слева или запустите claude</div><div>Двойной клик по хосту открывает SSH. Ctrl+K ищет по всему.</div></div><div id="page"></div></div><div id="dock"><div id="dockbar"></div><div id="dockbody"></div></div></div></div>
+  <div id="work"><div id="tabbar"><div id="tabs"></div><div id="tabpin"><button class="btn small ghost" id="b-model" style="display:none" title="Сменить модель для текущей AI-вкладки"></button><button class="btn small ghost" id="b-handoff" style="display:none" title="Продолжить эту сессию в другом AI (Claude или Antigravity)"></button><button class="btn ghost icon" id="b-shot" title="Вставить скриншот из буфера (или Ctrl+V в терминале)" aria-label="Скриншот из буфера"></button><button class="btn ghost icon" id="b-file" title="Прикрепить файл (или перетащите в терминал)" aria-label="Прикрепить файл"></button></div></div><div id="stage"><div id="terms"><div id="empty"><div class="big">Откройте хост слева или запустите claude</div><div>Двойной клик по хосту открывает SSH. Ctrl+K ищет по всему.</div></div><div id="page"></div></div><div id="dock"><div id="dockbar"></div><div id="dockbody"></div></div></div></div>
  </div>
  <div id="status"><span id="st1"></span><span style="flex:1"></span><span id="st2">Ops Deck</span></div>
 </div>

@@ -32,6 +32,12 @@ test('mcpAddArgs', () => {
   assert.throws(() => C.mcpAddArgs({ name: 'bad name', target: 'x' }));
 });
 
+test('agyMcpAddArgs', () => {
+  assert.deepStrictEqual(C.agyMcpAddArgs({ name: 'ops-deck-broker', target: 'node mcp.js' }), ['mcp', 'add', 'ops-deck-broker', '--', 'node', 'mcp.js']);
+  assert.deepStrictEqual(C.agyMcpAddArgs({ name: 'api', transport: 'http', target: 'https://example.com/mcp', headers: { Authorization: 'Bearer t' } }), ['mcp', 'add', '--type', 'http', '-H', 'Authorization: Bearer t', 'api', 'https://example.com/mcp']);
+  assert.throws(() => C.agyMcpAddArgs({ name: 'bad name', target: 'x' }));
+});
+
 test('lineDiff and foldDiff', () => {
   const d = C.lineDiff('a\nb\nc\nd\ne\nf\ng\nh', 'a\nb\nX\nd\ne\nf\ng\nh');
   assert.strictEqual(d.added, 1); assert.strictEqual(d.removed, 1);

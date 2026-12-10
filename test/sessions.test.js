@@ -44,3 +44,26 @@ test('projectKey normalizes slashes, case, trailing slash', () => {
   assert.equal(S.projectKey('c:/Users/me/proj'), 'c:/users/me/proj');
   assert.equal(S.projectKey(''), '~');
 });
+
+test('parseAgyConversations, annotation title, history and parseAgySession', () => {
+  const listOut = 'Saved conversations: 1 (total 2.4 MB)\n\nID                                    SIZE    MODIFIED          STATUS  TITLE\n546c064e-cb9d-47a5-81da-ac8d6b427776  2.4 MB  2026-12-10 12:44  active  Integrating API Keys Into Project\n';
+  const rows = S.parseAgyConversations(listOut);
+  assert.equal(rows.length, 1);
+  assert.equal(rows[0].id, '546c064e-cb9d-47a5-81da-ac8d6b427776');
+  assert.equal(rows[0].cli, 'agy');
+  assert.equal(rows[0].title, 'Integrating API Keys Into Project');
+  assert.ok(rows[0].size > 2000000);
+
+  assert.equal(S.parseAgyAnnotationTitle('title:"My Session \\"Test\\""\n'), 'My Session "Test"');
+
+  const hist = S.parseAgyHistory(JSON.stringify({ display: 'Изучи проект и добавь ключ', timestamp: 12345, workspace: 'C:\\work\\ops-deck' }) + '\n');
+  const transcript = [
+    JSON.stringify({ type: 'USER_INPUT', created_at: '2026-12-10T07:37:39Z', content: '<USER_REQUEST>\nИзучи проект и добавь ключ\n</USER_REQUEST>' }),
+    JSON.stringify({ type: 'PLANNER_RESPONSE', model: 'gemini-4-neon-high', content: 'Готово' }),
+  ].join('\n');
+  const sess = S.parseAgySession(transcript, { id: rows[0].id, title: rows[0].title, size: 100, mtimeMs: 999, history: hist });
+  assert.equal(sess.cli, 'agy');
+  assert.equal(sess.cwd, 'C:\\work\\ops-deck');
+  assert.equal(sess.model, 'gemini-4-neon-high');
+  assert.equal(sess.title, 'Integrating API Keys Into Project');
+});

@@ -58,6 +58,19 @@ function mcpAddArgs({ name, transport = 'stdio', target, scope = 'user', env = {
   return a;
 }
 
+// `agy mcp add` arguments: flags must come before <name>. transport: stdio | http
+function agyMcpAddArgs({ name, transport = 'stdio', target, env = {}, headers = {} }) {
+  if (!/^[A-Za-z0-9_.-]+$/.test(name || '')) throw new Error('имя: только латиница, цифры, _ . -');
+  if (!target) throw new Error('нужна команда или URL');
+  const a = ['mcp', 'add'];
+  if (transport && transport !== 'stdio') a.push('--type', transport === 'sse' ? 'http' : transport);
+  for (const [k, v] of Object.entries(env)) a.push('-e', k + '=' + v);
+  for (const [k, v] of Object.entries(headers)) a.push('-H', k + ': ' + v);
+  a.push(name);
+  if (transport === 'stdio') { a.push('--'); a.push(...String(target).trim().split(/\s+/)); } else a.push(target);
+  return a;
+}
+
 // Line diff (LCS) -> [{t:' '|'+'|'-', s}], plus counts.
 function lineDiff(a, b) {
   const x = String(a).split('\n'), y = String(b).split('\n');
@@ -83,4 +96,4 @@ function foldDiff(d, ctx = 2) {
   return out;
 }
 
-module.exports = { parseMcpList, parseFrontmatter, skillInfo, parseSettings, setPluginEnabled, mcpAddArgs, lineDiff, foldDiff };
+module.exports = { parseMcpList, parseFrontmatter, skillInfo, parseSettings, setPluginEnabled, mcpAddArgs, agyMcpAddArgs, lineDiff, foldDiff };
