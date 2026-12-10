@@ -174,7 +174,8 @@ function shellLine(argv) { return argv.map((x) => (/^[\w@%+=:,./-]+$/.test(x) ? 
 const SSH_PREP = 'H="${HOME:-/root}"; mkdir -p "$H/.ssh" && chmod 700 "$H/.ssh" && cp /tmp/.opsdeck/id_key "$H/.ssh/id_rsa" && chmod 600 "$H/.ssh/id_rsa"; '
   + 'O="-i $H/.ssh/id_rsa -o IdentitiesOnly=yes"; '
   + 'if [ -f /tmp/.opsdeck/known_hosts ]; then cp /tmp/.opsdeck/known_hosts "$H/.ssh/known_hosts"; O="$O -o UserKnownHostsFile=$H/.ssh/known_hosts"; else O="$O -o StrictHostKeyChecking=accept-new"; fi; '
-  + 'export GIT_SSH_COMMAND="ssh $O" ANSIBLE_PRIVATE_KEY_FILE="$H/.ssh/id_rsa"; exec "$@"';
+  + 'export GIT_SSH_COMMAND="ssh $O" ANSIBLE_PRIVATE_KEY_FILE="$H/.ssh/id_rsa"; '
+  + 'case "$1" in ansible|ansible-playbook) set -- "$@" -e "ansible_ssh_private_key_file=$H/.ssh/id_rsa" -e "ansible_private_key_file=$H/.ssh/id_rsa" ;; esac; exec "$@"';
 // The vault password file: a folder mounted from Windows (Docker, WSL) shows every file as executable, and Ansible then
 // tries to run the password file as a script ("Exec format error"). It is copied to /tmp with mode 600 first. It is
 // handed over as ANSIBLE_VAULT_PASSWORD_FILE, which also replaces a `vault_password_file` from ansible.cfg that may not
@@ -271,6 +272,8 @@ function explainFailure(text) {
   if (/world writable directory/i.test(t)) out.push('Ansible игнорирует ansible.cfg, потому что папка доступна всем на запись. Ops Deck указывает конфиг явно; если предупреждение осталось, запустите из папки с правами 755.');
   if (/Could not read from remote repository|Permission denied \(publickey\)/i.test(t) && /git clone|git@|ssh:\/\//i.test(t)) out.push('Не удалось клонировать по SSH: ключ не попал в контейнер или у него нет доступа к репозиторию. Укажите SSH-ключ в «Запуск» (полный путь, лучше без ~), проверьте, что он без пароля и добавлен в GitLab.');
   else if (/Permission denied \(publickey|Host key verification failed/i.test(t)) out.push('Хост не пускает по ключу: ключ не передан или хост не в known_hosts. Проверьте SSH-ключ в настройках запуска.');
+  if ((m = /The role '([^']+)' was not found/i.exec(t))) out.push('Не найдена роль «' + m[1] + '»: установите роли через «galaxy install» (requirements.yml).');
+  if (/Data could not be sent to remote host/i.test(t)) out.push('Не удалось подключиться к хосту по SSH: проверьте SSH-ключ в настройках запуска (и что ключ в group_vars не зашифрован Ansible Vault) и доступность хоста.');
   if (/Could not match supplied host pattern|Specified inventory.*not found|No inventory was parsed/i.test(t)) out.push('Inventory не нашёл хосты: проверьте выбранный inventory и --limit.');
   if (/skipping:\s*no hosts matched/i.test(t)) out.push('Плейбук не нашёл ни одного подходящего хоста (no hosts matched): проверьте выбранный inventory, хосты/группы и переменную hosts в плейбуке.');
   if ((m = /vault password file (\S+?) was not found/i.exec(t))) out.push('В ansible.cfg указан файл пароля vault «' + m[1].split('/').pop() + '», а в папке репозитория его нет. Включите «Спросить пароль vault»: Ops Deck подставит пароль вместо этого файла.');

@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.5.3 (10.12)
+
+### Исправлено
+- Ansible (Docker): выбранный в настройках SSH-ключ теперь передаётся в `ansible` и `ansible-playbook` через `-e ansible_ssh_private_key_file=...` и `-e ansible_private_key_file=...`, чтобы перекрывать зашифрованный или локальный ключ из `group_vars/all.yml`.
+- Ansible: добавлены подсказки для ошибок отсутствующей роли (`The role ... was not found`) и срыва SSH-подключения (`Data could not be sent to remote host`).
+
 ## 1.5.2 (10.12)
 
 ### Исправлено

@@ -100,9 +100,11 @@ test('docker runner passes the ssh key aside and fixes its rights before the com
   const j = w.args.join(' ');
   assert.ok(j.includes('-v C:\\k\\id_rsa:/tmp/.opsdeck/id_key:ro') && j.includes('known_hosts:/tmp/.opsdeck/known_hosts:ro'));
   assert.ok(!j.includes('~'));
-  const i = w.args.indexOf('img'); assert.deepStrictEqual(w.args.slice(i + 1, i + 3), ['sh', '-c']); assert.ok(/chmod 600/.test(w.args[i + 3]) && /GIT_SSH_COMMAND/.test(w.args[i + 3]));
+  const i = w.args.indexOf('img'); assert.deepStrictEqual(w.args.slice(i + 1, i + 3), ['sh', '-c']); assert.ok(/chmod 600/.test(w.args[i + 3]) && /GIT_SSH_COMMAND/.test(w.args[i + 3]) && /ansible_ssh_private_key_file=/.test(w.args[i + 3]));
   assert.deepStrictEqual(w.args.slice(-4), ['ansible-galaxy', 'install', '-r', 'requirements.yml']); assert.strictEqual(w.args[i + 4], 'sh');
   assert.ok(A.explainFailure("fatal: Could not read from remote repository.\ncommand /usr/bin/git clone git@gitlab:x.git failed").some((h) => /SSH/.test(h)));
+  assert.ok(A.explainFailure("[ERROR]: The role 'proxy' was not found in: /app/roles").some((h) => /galaxy install/.test(h)));
+  assert.ok(A.explainFailure('Task failed: Data could not be sent to remote host "h". Make sure this host can be reached over ssh:').some((h) => /SSH-ключ/.test(h)));
 });
 
 test('no inventory found: prod in --limit is still detected', () => {
