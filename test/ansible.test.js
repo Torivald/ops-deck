@@ -160,3 +160,14 @@ test('vault password file: copied with mode 600 for docker/wsl, env for local', 
   assert.strictEqual(l.env.ANSIBLE_VAULT_PASSWORD_FILE, '/r/.opsdeck-vault-ab12');
   assert.ok(A.explainFailure('[ERROR]: The vault password file /app/.vault was not found')[0].includes('«.vault»'));
 });
+test('hostsVar scopes runPolicy without --limit and no-hosts-matched is explained', () => {
+  assert.deepStrictEqual(A.runPolicy({ playbook: 'p', mode: 'run', hostsVar: 'hosts_target', extraVars: { hosts_target: 'proxy.infra.it.vm' } }, [], null).needs, []);
+  assert.deepStrictEqual(A.runPolicy({ playbook: 'p', mode: 'run', hostsVar: 'hosts_target', extraVars: {} }, [], null).needs, ['nolimit']);
+  assert.deepStrictEqual(A.runPolicy({ playbook: 'p', mode: 'run', hostsVar: 'hosts_target', extraVars: { hosts_target: 'all' } }, [], null).needs, ['nolimit']);
+  const prod = [{ name: 'proxy-prod', tags: ['prod'] }];
+  const p = { playbook: 'p', mode: 'run', hostsVar: 'hosts_target', extraVars: { hosts_target: 'proxy-prod' } };
+  assert.deepStrictEqual(A.runPolicy(p, prod, null).needs, ['check-or-type-prod']);
+  const chk = { params: Object.assign({}, p, { mode: 'check' }), ok: true, at: 1000 };
+  assert.deepStrictEqual(A.runPolicy(p, prod, chk, 2000).needs, []);
+  assert.ok(A.explainFailure('PLAY [Proxy]\nskipping: no hosts matched\n').some((h) => /no hosts matched/.test(h)));
+});

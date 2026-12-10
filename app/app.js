@@ -943,7 +943,11 @@ async function ansibleDialog(pre) {
     async function rescan() { left.textContent = 'Читаю репозиторий…'; if (!repo) { left.textContent = 'Добавьте репозиторий с плейбуками.'; drawRight(); return; } scan = await ansibleScan(repo.path); invSel = (memo()[repo.path] || []).filter((r) => scan.invs.some((i) => i.rel === r)); await loadInv(); if (pb) pb = scan.playbooks.find((x) => x.rel === pb.rel) || null; drawLeft(); drawRight(); }
     async function parseInv(rel) { if (invCache[rel] !== undefined) return invCache[rel]; const i = scan.invs.find((x) => x.rel === rel); try { invCache[rel] = AN.parseInventory(await desktop.fs.readFile(i.full, 'utf8')); } catch (e) { invCache[rel] = null; } return invCache[rel]; }
     async function loadInv() { const list = []; for (const r of invSel) list.push(await parseInv(r)); invData = invSel.length ? AN.mergeInventories(list) : null; }
-    const setInv = async (list) => { invSel = list; memo()[repo.path] = list; save(); await loadInv(); const known = new Set(invData ? [...Object.keys(invData.groups), ...Object.keys(invData.hostVars)] : []); if (P.limit && invData) { const keep = P.limit.split(',').filter((t) => known.has(t.replace(/^[!&]/, '')) || /[*?\[]/.test(t)); P.limit = keep.join(','); } drawRight(); };
+    const hostVar = () => (pb && pb.need && pb.need.length ? pb.need[0] : '');
+    const getTarget = () => { const hv = hostVar(); return hv ? (P.extraVars[hv] || '') : P.limit; };
+    const setTarget = (val) => { const hv = hostVar(); if (hv) P.extraVars[hv] = val; else P.limit = val; };
+    const filterKnown = (val, known) => val.split(',').filter((t) => known.has(t.replace(/^[!&]/, '')) || /[*?\[]/.test(t)).join(',');
+    const setInv = async (list) => { invSel = list; memo()[repo.path] = list; save(); await loadInv(); const known = new Set(invData ? [...Object.keys(invData.groups), ...Object.keys(invData.hostVars)] : []); if (invData) { if (P.limit) P.limit = filterKnown(P.limit, known); const hv = hostVar(); if (hv && P.extraVars[hv]) P.extraVars[hv] = filterKnown(P.extraVars[hv], known); } drawRight(); };
     function drawLeft() {
       left.textContent = ''; const f = el('input'); f.placeholder = 'Поиск плейбука'; left.appendChild(f); const lst = el('div'); lst.style.cssText = 'display:flex;flex-direction:column;gap:2px'; left.appendChild(lst);
       const closed = (ansibleClosed = ansibleClosed || new Set());
@@ -954,13 +958,18 @@ async function ansibleDialog(pre) {
           const shut = !q && closed.has(dir);
           const h = el('div', '', (shut ? '▸ ' : '▾ ') + dir + '  ' + items.length); h.style.cssText = 'padding:5px 6px;margin-top:4px;font-size:12px;color:var(--muted);cursor:pointer;user-select:none;position:sticky;top:0;background:var(--bg);word-break:break-all'; h.onclick = () => { if (closed.has(dir)) closed.delete(dir); else closed.add(dir); paint(); }; lst.appendChild(h);
           if (shut) continue;
-          for (const p of items) { const r = el('div'); r.title = p.rel; r.style.cssText = 'display:flex;gap:6px;align-items:center;padding:4px 6px 4px 16px;border-radius:6px;cursor:pointer;font-size:13px;line-height:1.35;word-break:break-all;' + (pb && pb.rel === p.rel ? 'background:var(--raise)' : ''); r.appendChild(el('span', '', p.rel.slice(p.rel.lastIndexOf('/') + 1))).style.flex = '1'; if (p.local) { const t = el('span', 'tag', 'локально'); t.title = 'hosts: localhost'; r.appendChild(t); } r.onclick = () => { pb = p; P.tags = []; P.skipTags = []; P.extraVars = {}; extraTags = []; showLocalInv = false; for (const v of p.need) P.extraVars[v] = ''; paint(); drawRight(); }; lst.appendChild(r); }
+          for (const p of items) { const r = el('div'); r.title = p.rel; r.style.cssText = 'display:flex;gap:6px;align-items:center;padding:4px 6px 4px 16px;border-radius:6px;cursor:pointer;font-size:13px;line-height:1.35;word-break:break-all;' + (pb && pb.rel === p.rel ? 'background:var(--raise)' : ''); r.appendChild(el('span', '', p.rel.slice(p.rel.lastIndexOf('/') + 1))).style.flex = '1'; if (p.local) { const t = el('span', 'tag', 'локально'); t.title = 'hosts: localhost'; r.appendChild(t); } r.onclick = () => { const prevTarget = getTarget(); pb = p; P.tags = []; P.skipTags = []; P.extraVars = {}; P.limit = ''; extraTags = []; showLocalInv = false; for (const v of p.need) P.extraVars[v] = ''; if (prevTarget) setTarget(prevTarget); paint(); drawRight(); }; lst.appendChild(r); }
         }
         if (!scan.playbooks.length) lst.appendChild(el('div', 'n', 'Плейбуки не найдены (ищу playbook*.yml и playbooks/).')); else if (!list.length) lst.appendChild(el('div', 'n', 'Ничего не найдено.'));
       };
       f.oninput = paint; paint();
     }
-    const params = () => ({ playbook: pb.rel, inventory: invSel.slice(), limit: pb.local && !showLocalInv ? '' : P.limit, tags: P.tags, skipTags: P.skipTags, mode: P.mode, verbosity: P.verbosity, extraVars: Object.fromEntries(Object.entries(P.extraVars).filter(([, v]) => v !== '')), startAt: P.startAt, step: P.step, forks: P.forks, become: P.become, localOnly: !!pb.local });
+    const params = () => {
+      const hv = hostVar();
+      const extraVars = Object.fromEntries(Object.entries(P.extraVars).filter(([, v]) => v !== ''));
+      const limit = pb.local && !showLocalInv ? '' : P.limit;
+      return { playbook: pb.rel, inventory: invSel.slice(), limit, tags: P.tags, skipTags: P.skipTags, mode: P.mode, verbosity: P.verbosity, extraVars, startAt: P.startAt, step: P.step, forks: P.forks, become: P.become, localOnly: !!pb.local, ...(hv ? { hostsVar: hv } : {}) };
+    };
     const argvNow = () => AN.buildArgv(params());
     const card = (n, title, sum) => { const c = el('div', 'card'); const t = el('div', 'ct'); t.append(el('span', 'num', String(n)), el('span', '', title)); if (sum) t.appendChild(el('span', 'sum', sum)); c.appendChild(t); right.appendChild(c); return c; };
     const line = (c, label, content, btns) => { const r = el('div'); r.style.cssText = 'display:grid;grid-template-columns:130px minmax(0,1fr) auto;gap:10px;align-items:center'; r.appendChild(el('span', 'n', label)).style.cssText = 'font-size:12px;color:var(--muted)'; r.appendChild(content); const b = el('div', 'bar'); b.style.flexWrap = 'nowrap'; for (const x of btns || []) if (x) b.appendChild(x); r.appendChild(b); c.appendChild(r); return r; };
@@ -972,7 +981,9 @@ async function ansibleDialog(pre) {
       const ed = el('button', 'btn small ghost', '::note Открыть файл'); ed.onclick = () => editPlaybook(); const sp2 = el('span'); sp2.style.flex = '1'; hd.append(sp2, ed); right.appendChild(hd);
       if (scan.crlf && !a.crlfSeen) { const w = el('div', 'card'); w.style.borderColor = 'var(--warn)'; w.appendChild(el('div', '', 'В этой папке git отдаёт файлы с концами строк Windows (CRLF, core.autocrlf=true), а Ansible копирует шаблоны и скрипты на Linux-хосты как есть: «/bin/bash^M» и лишние \\r в конфигах. В git файлы лежат с LF, поэтому достаточно перевыгрузить рабочую копию с LF. В терминале в папке репозитория, когда нет несохранённых правок:')).style.cssText = 'font-size:13px;line-height:1.5'; const cmd = el('pre', 'od-code', 'git config core.autocrlf input\ngit rm --cached -r -q .\ngit reset --hard'); cmd.style.margin = '0'; const r = el('div', 'bar'); const cp = el('button', 'btn small', '::copy Скопировать команды'); cp.onclick = () => copyText(cmd.textContent).then(() => note('Скопировано.', 3000)); const hide = el('button', 'btn small ghost', 'Скрыть'); hide.onclick = () => { a.crlfSeen = true; save(); w.remove(); }; r.append(cp, hide); w.append(cmd, r); right.appendChild(w); }
       // 1. where
-      const where = pb.local && !showLocalInv ? 'этот компьютер' : (invSel.length ? invSel.map(invLabel).join(', ') : (scan.cfgInv ? 'из ansible.cfg' : 'не выбран')) + ' · ' + (P.limit ? P.limit.split(',').length + ' выбрано' : 'все хосты');
+      const hv = hostVar();
+      const targetVal = getTarget();
+      const where = pb.local && !showLocalInv ? 'этот компьютер' : (invSel.length ? invSel.map(invLabel).join(', ') : (scan.cfgInv ? 'из ansible.cfg' : 'не выбран')) + ' · ' + (targetVal ? targetVal.split(',').filter(Boolean).length + ' выбрано' : (hv ? 'не выбрано (' + hv + ')' : 'все хосты')) + (hv && P.limit ? ' · --limit' : '');
       const c1 = card(1, 'Где выполнять', where);
       if (pb.local && !showLocalInv) {
         const r = el('div', 'bar'); r.appendChild(muted('Плейбук выполняется на этом компьютере (hosts: localhost): inventory и хосты выбирать не нужно.')); const b = el('button', 'btn small ghost', 'Всё равно выбрать inventory'); b.onclick = () => { showLocalInv = true; drawRight(); }; r.appendChild(b); c1.appendChild(r);
@@ -980,14 +991,15 @@ async function ansibleDialog(pre) {
         const invB = el('button', 'btn small', invSel.length ? 'Изменить' : 'Выбрать'); invB.onclick = () => pickInventories();
         const clrI = invSel.length ? el('button', 'btn small ghost', '::x') : null; if (clrI) { clrI.title = 'Не передавать -i'; clrI.onclick = () => setInv([]); }
         line(c1, 'Inventory', invSel.length ? chips(invSel.map((r) => [invLabel(r), '', r])) : muted(scan.cfgInv ? 'не выбран: возьмётся из ansible.cfg (' + scan.cfgInv + ')' : 'не выбран'), [invB, clrI]);
-        const toks = P.limit ? P.limit.split(',').filter(Boolean) : [];
+        const toks = targetVal ? targetVal.split(',').filter(Boolean) : [];
         const hB = el('button', 'btn small', toks.length ? 'Изменить' : 'Выбрать'); hB.onclick = () => pickHosts();
-        const clrH = toks.length ? el('button', 'btn small ghost', '::x') : null; if (clrH) { clrH.title = 'Все хосты (без --limit)'; clrH.onclick = () => { P.limit = ''; drawRight(); }; }
+        const clrH = toks.length ? el('button', 'btn small ghost', '::x') : null; if (clrH) { clrH.title = hv ? 'Очистить ' + hv : 'Все хосты (без --limit)'; clrH.onclick = () => { setTarget(''); drawRight(); }; }
         const groupsAll = invData ? invData.groups : {};
-        line(c1, 'Хосты и группы', toks.length ? chips(toks.slice(0, 24).map((t) => [t + (groupsAll[t] ? '  ·  ' + AN.groupHosts(invData, t).length : ''), groupsAll[t] ? '' : 'prod', groupsAll[t] ? 'группа' : 'хост'])) : muted(pb.local ? 'localhost' : 'все хосты inventory (без --limit)', !pb.local), [hB, clrH]);
+        line(c1, 'Хосты и группы', toks.length ? chips(toks.slice(0, 24).map((t) => [t + (groupsAll[t] ? '  ·  ' + AN.groupHosts(invData, t).length : ''), groupsAll[t] ? '' : 'prod', groupsAll[t] ? 'группа' : 'хост'])) : muted(pb.local ? 'localhost' : (hv ? 'не выбрано (передаётся в -e ' + hv + '=…)' : 'все хосты inventory (без --limit)'), !pb.local), [hB, clrH]);
         if (toks.length > 24) c1.appendChild(muted('… и ещё ' + (toks.length - 24)));
       }
-      for (const v of pb.need) { const i = el('input'); i.value = P.extraVars[v] || ''; i.placeholder = 'значение для -e ' + v + '=…'; i.oninput = () => { P.extraVars[v] = i.value.trim(); prev(); }; line(c1, v, i, []).title = 'Плейбук берёт список хостов из этой переменной'; }
+      for (const v of pb.need) { const i = el('input'); i.value = P.extraVars[v] || ''; i.placeholder = 'значение для -e ' + v + '=…'; i.oninput = () => { P.extraVars[v] = i.value.trim(); prev(); }; line(c1, v, i, []).title = 'Плейбук берёт список хостов из этой переменной (выбирается кнопкой «Хосты и группы» выше)'; }
+      if (hv && !(pb.local && !showLocalInv)) { const li = el('input'); li.value = P.limit || ''; li.placeholder = 'необязательно: дополнительный --limit (например web1,!web2)'; li.oninput = () => { P.limit = li.value.trim(); prev(); }; line(c1, '--limit', li, []).title = 'Дополнительное ограничение --limit (можно оставить пустым)'; }
       // 2. what
       const allTags = [...new Set([...pb.tags, ...extraTags])];
       const c2 = card(2, 'Что выполнять', P.tags.length || P.skipTags.length ? (P.tags.length ? 'только ' + P.tags.length : '') + (P.tags.length && P.skipTags.length ? ', ' : '') + (P.skipTags.length ? 'пропустить ' + P.skipTags.length : '') : 'все задачи');
@@ -1037,14 +1049,17 @@ async function ansibleDialog(pre) {
         q.oninput = draw; draw(); setTimeout(() => q.focus(), 0);
       }, 640);
       if (!res) return; await setInv(scan.invs.map((i) => i.rel).filter((r) => res.includes(r)));
-      if (res.length && !P.limit && !pb.local) pickHosts();
+      if (res.length && !getTarget() && !pb.local) pickHosts();
     }
     async function pickHosts() {
       if (!invData) {
-        const v = await dialog({ title: 'Хосты и группы (--limit)', text: 'Inventory не выбран, поэтому список показать не из чего. Введите имена или шаблон через запятую, например web*,!web3. Чтобы выбирать галочками, сначала отметьте inventory.', value: P.limit, ok: 'Готово' });
-        if (v !== null) { P.limit = v.split(',').map((x) => x.trim()).filter(Boolean).join(','); drawRight(); } return;
+        const hv = hostVar();
+        const v = await dialog({ title: hv ? 'Хосты и группы (-e ' + hv + '=…)' : 'Хосты и группы (--limit)', text: 'Inventory не выбран, поэтому список показать не из чего. Введите имена или шаблон через запятую, например web*,!web3. Чтобы выбирать галочками, сначала отметьте inventory.', value: getTarget(), ok: 'Готово' });
+        if (v !== null) { setTarget(v.split(',').map((x) => x.trim()).filter(Boolean).join(',')); drawRight(); } return;
       }
-      const sel = new Set(P.limit ? P.limit.split(',').filter(Boolean) : []); const open = new Set(); const markers = acfg().prodMarkers;
+      const hv = hostVar();
+      const curTarget = getTarget();
+      const sel = new Set(curTarget ? curTarget.split(',').filter(Boolean) : []); const open = new Set(); const markers = acfg().prodMarkers;
       const res = await modal((b2, c2) => {
         b2.style.cssText += ';min-height:60vh';
         b2.appendChild(el('div', 'od-title', 'Хосты и группы'));
@@ -1084,17 +1099,17 @@ async function ansibleDialog(pre) {
             for (const h of loose) lst.appendChild(chkRow(h, 'без группы', hostSt(h, inv), (v) => { toggleHost(h, inv, v); draw(); }));
           }
           if (!lst.children.length) lst.appendChild(el('div', 'od-sub', 'Ничего не найдено'));
-          selRow.textContent = ''; if (!sel.size) selRow.appendChild(el('span', 'n', 'Ничего не отмечено: плейбук пойдёт на все хосты inventory.')).style.cssText = 'font-size:12px;color:var(--warn)';
+          selRow.textContent = ''; if (!sel.size) selRow.appendChild(el('span', 'n', hv ? 'Ничего не отмечено: переменная ' + hv + ' останется пустой.' : 'Ничего не отмечено: плейбук пойдёт на все хосты inventory.')).style.cssText = 'font-size:12px;color:var(--warn)';
           for (const t of sel) { const s = el('button', 'btn small', t + '  ×'); s.title = 'Убрать'; s.onclick = () => { sel.delete(t); draw(); }; selRow.appendChild(s); }
           const total = new Set([...sel].flatMap((t) => (invData.groups[t] ? AN.groupHosts(invData, t) : [t]))).size; cnt.textContent = sel.size ? 'Хостов: ' + total : '';
         };
         const ft = el('div', 'od-foot'); const cnt = el('span', 'n'); cnt.style.cssText = 'margin-right:auto;color:var(--muted);align-self:center';
         const man = el('button', 'btn', 'Ввести шаблон…'); man.title = 'Шаблон --limit вручную, например web*,!web3'; man.onclick = async () => { const v = await dialog({ title: 'Шаблон --limit', text: 'Имена, группы и шаблоны через запятую: web*, db:&prod, !web3.', value: [...sel].join(','), ok: 'Готово' }); if (v === null) return; sel.clear(); for (const t of v.split(',').map((x) => x.trim()).filter(Boolean)) sel.add(t); draw(); };
-        const none = el('button', 'btn', 'Все хосты'); none.title = 'Снять отметки: без --limit'; none.onclick = () => { sel.clear(); draw(); };
+        const none = el('button', 'btn', hv ? 'Снять все' : 'Все хосты'); none.title = hv ? 'Очистить ' + hv : 'Снять отметки: без --limit'; none.onclick = () => { sel.clear(); draw(); };
         const c = el('button', 'btn', 'Отмена'); c.onclick = () => c2(null); const ok = el('button', 'btn primary', 'Готово'); ok.onclick = () => c2([...sel]); ft.append(cnt, man, none, c, ok); b2.appendChild(ft);
         q.oninput = draw; draw(); setTimeout(() => q.focus(), 0);
       }, 760);
-      if (res) { P.limit = res.join(','); drawRight(); }
+      if (res) { setTarget(res.join(',')); drawRight(); }
     }
     async function pickTags() {
       const res = await modal((b2, c2) => {
@@ -1120,7 +1135,7 @@ async function ansibleDialog(pre) {
       }, 680);
       if (res) { P.tags = res.tags; P.skipTags = res.skip; drawRight(); }
     }
-    function hostsForPolicy() { if (pb && pb.local && !showLocalInv) return []; return AN.hostsForPolicy(invData, P.limit, (n) => (n && (state.hosts[n] || Object.values(state.hosts).find((h) => h.hostName === n))) || null, acfg().prodMarkers); }
+    function hostsForPolicy() { if (pb && pb.local && !showLocalInv) return []; const hv = hostVar(); return AN.hostsForPolicy(invData, P.limit || (hv ? P.extraVars[hv] : ''), (n) => (n && (state.hosts[n] || Object.values(state.hosts).find((h) => h.hostName === n))) || null, acfg().prodMarkers); }
     function showRaw(t) { t = AN.stripTerminal(t); lastOut = t; const o = right.querySelector('#an-out') || right; o.textContent = ''; const hints = AN.explainFailure(t); if (hints.length) { const hb = el('div'); hb.style.cssText = 'border:1px solid var(--warn);border-radius:8px;padding:8px;line-height:1.5;font-size:13px;margin-bottom:6px'; hb.appendChild(el('b', '', 'Что это значит')); for (const x of hints) hb.appendChild(el('div', '', x)); o.appendChild(hb); } const pre = el('pre'); pre.style.cssText = 'background:var(--term);border-radius:8px;padding:8px;margin:0;font-size:12px;max-height:36vh;overflow:auto;white-space:pre-wrap'; pre.textContent = t || 'Пусто.'; o.appendChild(pre); }
     function showResult(t) {
       t = AN.stripTerminal(t); lastOut = t; const o = right.querySelector('#an-out') || right; o.textContent = ''; const r = AN.parseOutput(t); const hints = AN.explainFailure(t); if (hints.length) { const hb = el('div'); hb.style.cssText = 'border:1px solid var(--warn);border-radius:8px;padding:8px;line-height:1.5;font-size:13px'; hb.appendChild(el('b', '', 'Что это значит')); for (const x of hints) hb.appendChild(el('div', '', x)); o.appendChild(hb); } const tabs = el('div', 'seg2'); tabs.style.alignSelf = 'flex-start'; const area = el('div'); o.append(tabs, area);
@@ -1134,7 +1149,7 @@ async function ansibleDialog(pre) {
     }
     async function editPlaybook() { if (!pb) return; const file = joinP(repo.path, ...pb.rel.split('/')); let t; try { t = await desktop.fs.readFile(file, 'utf8'); } catch (e) { return note('Файл не читается: ' + e.message, 8000); } await editTextDialog({ title: 'Правка: ' + pb.rel, text: t, name: pb.rel, hint: 'Изменения видны в git: откат делает git.', blame: () => localGitBlame(file), extraCheck: async () => [], save: async (val) => { await desktop.fs.writeFile(file, val, 'utf8'); const r = await ansibleExec(AN.syntaxArgv({ playbook: pb.rel, inventory: invSel, extraVars: Object.fromEntries(Object.entries(P.extraVars).filter(([, v]) => v !== '')) })); const bad = /ERROR|error/i.test(r.out + r.err) && !/playbook: /.test(r.out); note(bad ? 'Сохранено, но ansible --syntax-check ругается: ' + firstLine(r.out + r.err) : 'Сохранено. Синтаксис ansible: ок', 12000); return true; } }); scan = await ansibleScan(repo.path); pb = scan.playbooks.find((x) => x.rel === pb.rel) || pb; drawRight(); }
     async function tool(kind) {
-      if (!pb) return; const o = right.querySelector('#an-out'); o.textContent = 'Выполняю…'; const p = { playbook: pb.rel, inventory: invSel, limit: P.limit, extraVars: Object.fromEntries(Object.entries(P.extraVars).filter(([, v]) => v !== '')) };
+      if (!pb) return; const o = right.querySelector('#an-out'); o.textContent = 'Выполняю…'; const prm = params(); const p = { playbook: prm.playbook, inventory: prm.inventory, limit: prm.limit, extraVars: prm.extraVars };
       if (kind === 'graph') { if (!invData) return showRaw('Не выбран inventory.'); return showRaw(AN.graph(invData)); }
       const argv = kind === 'syntax' ? AN.syntaxArgv(p) : kind === 'lint' ? AN.lintArgv(p) : kind === 'tags' ? AN.listTagsArgv(p) : AN.listHostsArgv(p); const r = await ansibleExec(argv); const text = (r.out + r.err).trim(); if (kind === 'tags') { const got = AN.parseListTags(text); if (got.length) { extraTags = [...new Set([...extraTags, ...got])]; } } showRaw(text);
     }
@@ -1160,7 +1175,7 @@ async function ansibleDialog(pre) {
     }
     async function replay(e, asCheck) {
       pb = scan.playbooks.find((x) => x.rel === e.params.playbook) || pb; if (!pb) return note('Плейбука «' + e.params.playbook + '» больше нет.', 7000);
-      const rp = AN.replayParams(e.params); const inv = [].concat(rp.inventory || []).filter((r) => scan.invs.some((i) => i.rel === r)); delete rp.inventory; delete rp.localOnly; delete rp.playbook;
+      const rp = AN.replayParams(e.params); const inv = [].concat(rp.inventory || []).filter((r) => scan.invs.some((i) => i.rel === r)); delete rp.inventory; delete rp.localOnly; delete rp.playbook; delete rp.hostsVar;
       Object.assign(P, rp, asCheck ? { mode: 'check' } : {}); P.limit = [].concat(P.limit || []).join(','); await setInv(inv); drawLeft();
     }
     async function historyView() {
@@ -1176,7 +1191,9 @@ async function ansibleDialog(pre) {
           const r = el('div'); r.style.cssText = 'display:flex;gap:8px;align-items:center;font-size:12px;flex-wrap:wrap;padding:4px 6px;border-radius:6px;border:1px solid var(--line)';
           const st = el('span', '', (e.failed ? 'ОШИБКА' : 'ok')); st.style.cssText = 'min-width:56px;color:' + (e.failed ? 'var(--err)' : 'var(--accent)');
           const lim = [].concat(e.params.limit || []).join(',');
-          r.append(st, el('span', '', new Date(e.at).toLocaleString() + '  ' + e.params.playbook + '  [' + e.params.mode + ']  changed=' + e.changed + '  хостов: ' + (e.hosts || []).length + (lim ? '  --limit ' + lim : '') + '  · ' + (e.by || 'вы')));
+          const hv = e.params.hostsVar; const hvVal = hv && e.params.extraVars ? e.params.extraVars[hv] : '';
+          const scope = (hvVal ? '  -e ' + hv + '=' + hvVal : '') + (lim ? '  --limit ' + lim : '');
+          r.append(st, el('span', '', new Date(e.at).toLocaleString() + '  ' + e.params.playbook + '  [' + e.params.mode + ']  changed=' + e.changed + '  хостов: ' + (e.hosts || []).length + scope + '  · ' + (e.by || 'вы')));
           const sp4 = el('span'); sp4.style.flex = '1'; r.appendChild(sp4);
           const b = el('button', 'btn small', 'Лог'); b.onclick = () => showResult(e.log);
           const c = el('button', 'btn small', 'Повторить'); c.title = 'Подставить параметры (значения скрытых переменных придётся ввести заново)'; c.onclick = () => replay(e, false);
@@ -1189,7 +1206,7 @@ async function ansibleDialog(pre) {
       };
       q.oninput = draw; ef.onchange = draw; by.onchange = draw; draw();
     }
-    rescan().then(() => { if (!(pre && pre.playbook)) return; const p = scan.playbooks.find((x) => x.rel === pre.playbook); if (!p) { right.textContent = ''; right.appendChild(el('div', 'n', 'Файл «' + pre.playbook + '» не похож на плейбук верхнего уровня (ищу playbook*.yml и playbooks/). Выберите плейбук слева.')); return; } pb = p; P.tags = []; P.extraVars = {}; for (const v of p.need) P.extraVars[v] = ''; drawLeft(); drawRight(); if (pre.autoCheck && !p.need.length) { P.mode = 'checkdiff'; drawRight(); go(); } else if (pre.autoCheck) note('Плейбуку нужны переменные (' + p.need.join(', ') + '): заполните и нажмите «Проверить».', 9000); });
+    rescan().then(() => { if (!(pre && pre.playbook)) return; const p = scan.playbooks.find((x) => x.rel === pre.playbook); if (!p) { right.textContent = ''; right.appendChild(el('div', 'n', 'Файл «' + pre.playbook + '» не похож на плейбук верхнего уровня (ищу playbook*.yml и playbooks/). Выберите плейбук слева.')); return; } pb = p; P.tags = []; P.extraVars = {}; for (const v of p.need) P.extraVars[v] = ''; if (p.need.length && P.limit) P.extraVars[p.need[0]] = P.limit; drawLeft(); drawRight(); if (pre.autoCheck && !p.need.length) { P.mode = 'checkdiff'; drawRight(); go(); } else if (pre.autoCheck) note('Плейбуку нужны переменные (' + p.need.join(', ') + '): заполните и нажмите «Проверить».', 9000); });
   }, 1180);
 }
 

@@ -236,7 +236,9 @@ function runPolicy(p, hosts, lastCheck, now) {
   const prod = (hosts || []).filter((h) => (h.tags || []).includes('prod')).map((h) => h.name);
   const out = { needs: [], prod, real };
   if (!real) return out;
-  if (!p.limit && !p.localOnly) out.needs.push('nolimit');
+  const hvVal = p.hostsVar && p.extraVars ? String(p.extraVars[p.hostsVar] || '').trim() : '';
+  const scoped = !!(p.limit || (hvVal && hvVal !== 'all' && hvVal !== '*'));
+  if (!scoped && !p.localOnly) out.needs.push('nolimit');
   if (prod.length) {
     const fresh = lastCheck && lastCheck.ok && sameParams(lastCheck.params, p) && (now || Date.now()) - lastCheck.at < 3600e3;
     if (!fresh) out.needs.push('check-or-type-prod'); else out.checked = true;
@@ -270,6 +272,7 @@ function explainFailure(text) {
   if (/Could not read from remote repository|Permission denied \(publickey\)/i.test(t) && /git clone|git@|ssh:\/\//i.test(t)) out.push('Не удалось клонировать по SSH: ключ не попал в контейнер или у него нет доступа к репозиторию. Укажите SSH-ключ в «Запуск» (полный путь, лучше без ~), проверьте, что он без пароля и добавлен в GitLab.');
   else if (/Permission denied \(publickey|Host key verification failed/i.test(t)) out.push('Хост не пускает по ключу: ключ не передан или хост не в known_hosts. Проверьте SSH-ключ в настройках запуска.');
   if (/Could not match supplied host pattern|Specified inventory.*not found|No inventory was parsed/i.test(t)) out.push('Inventory не нашёл хосты: проверьте выбранный inventory и --limit.');
+  if (/skipping:\s*no hosts matched/i.test(t)) out.push('Плейбук не нашёл ни одного подходящего хоста (no hosts matched): проверьте выбранный inventory, хосты/группы и переменную hosts в плейбуке.');
   if ((m = /vault password file (\S+?) was not found/i.exec(t))) out.push('В ansible.cfg указан файл пароля vault «' + m[1].split('/').pop() + '», а в папке репозитория его нет. Включите «Спросить пароль vault»: Ops Deck подставит пароль вместо этого файла.');
   else if (/Problem running vault password script[\s\S]{0,200}Exec format error/i.test(t)) out.push('Файл пароля vault запустился как скрипт (папка с Windows выглядит исполняемой). Обновите Ops Deck: теперь файл копируется с правами 600 перед запуском.');
   else if (/vault.*(password|secret).*(not found|incorrect|wrong)|Decryption failed/i.test(t)) out.push('Пароль Ansible Vault не подошёл или не задан.');
