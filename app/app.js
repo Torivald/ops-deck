@@ -287,6 +287,7 @@ async function newFolder(parentId) {
 function folderMenu(r) {
   if (r.virtual) return emptyMenu(true);
   desktop.Menu.popup([
+    { label: 'Новый хост…', click: () => addHostDialog(r.id) },
     { label: 'Новый подсписок…', click: () => newFolder(r.id) },
     { label: 'Переименовать…', click: async () => { const n = await dialog({ title: 'Переименовать', value: r.name, ok: 'Сохранить' }); if (n) { T.renameFolder(state, r.id, n); save(); render(); } } },
     { type: 'separator' },
@@ -305,6 +306,7 @@ function emptyMenu(loose) {
       { label: 'Удалить все хосты без списка (' + lc + ')', enabled: lc > 0, click: async () => { if (await dialog({ title: 'Удалить ' + lc + ' хост(ов) без списка?', text: 'Хосты исчезнут из Ops Deck. Файлы ~/.ssh/config, ansible и SecureCRT не меняются; повторный импорт вернёт их.', ok: 'Удалить всё', danger: true })) { T.deleteHosts(state, T.looseHosts(state)); save(); render(); note('Удалено хостов: ' + lc); } } },
       { type: 'separator' },
     ] : []),
+    { label: 'Новый хост…', click: () => addHostDialog(null) },
     { label: 'Новая папка…', click: () => newFolder(null) },
     { label: 'Свернуть всё', click: () => { T.setAllCollapsed(state, true); save(); render(); } },
     { label: 'Развернуть всё', click: () => { T.setAllCollapsed(state, false); save(); render(); } },
@@ -322,6 +324,7 @@ function hostMenu(r) {
   const tagItem = (t) => ({ label: 'Тег: ' + t, type: 'checkbox', checked: h.tags.includes(t), click: () => { h.tags = h.tags.includes(t) ? h.tags.filter((x) => x !== t) : [...h.tags, t]; save(); render(); } });
   const items = [
     { label: 'Открыть SSH', click: () => openSsh(r.alias) },
+    { label: 'Настройки подключения…', click: () => editHostDialog(r.alias) },
     { label: 'Открыть в VS Code (Remote-SSH)…', click: () => openHostInCode(r.alias) },
     { label: 'Дать Claude доступ…', click: () => grantDialog(r.alias) },
     { label: 'Диагностика хоста…', click: () => diagnoseHost(r.alias) },
@@ -3381,36 +3384,280 @@ async function sshConfigFile() {
   return sshCfgPath;
 }
 async function sshF() { const p = await sshConfigFile(); return p ? ['-F', p] : []; }
+async function listSshKeys() {
+  try {
+    const names = await desktop.fs.readdir('~/.ssh');
+    const home = String((await resolveHome()) || '').replace(/[\\/]+$/, '');
+    const sep = isWin ? '\\' : '/';
+    return (names || [])
+      .filter((n) => n && !/\.(pub|bak|old|tmp|ppk)$/i.test(n) && !/^(config|known_hosts|authorized_keys|environment|rc|knock-proxy)/i.test(n) && !n.startsWith('.'))
+      .sort()
+      .map((n) => ({ name: n, path: home ? home + sep + '.ssh' + sep + n : '~/.ssh/' + n }));
+  } catch (e) { return []; }
+}
+function folderOptions() {
+  const out = [{ id: '', label: 'Без списка' }];
+  const walk = (ids, depth) => {
+    for (const id of ids || []) {
+      const f = state.folders[id]; if (!f) continue;
+      out.push({ id, label: '\u00a0\u00a0'.repeat(depth) + f.name });
+      walk(f.items.filter((i) => i.t === 'f').map((i) => i.id), depth + 1);
+    }
+  };
+  walk(state.root, 0);
+  return out;
+}
+async function hostFormDialog({ mode, alias = '', host = {}, folderId = null, info = {} }) {
+  const keys = await listSshKeys();
+  const hasSavedPw = alias ? await hasToken(hostSecretId(alias)).catch(() => false) : false;
+  const initAuth = host.authMode === 'password' || (hasSavedPw && !host.keyFile) ? 'password' : 'key';
+  return modal((box, close) => {
+    const isAdd = mode === 'add';
+    const isConnect = mode === 'connect';
+    box.appendChild(el('div', 'od-title', isAdd ? 'Новый хост' : isConnect ? 'Подключение к «' + alias + '»' : 'Настройки подключения: ' + alias));
+    if (isConnect) {
+      box.appendChild(el('div', 'od-sub', 'Для этого хоста нет записи в ~/.ssh/config и SSH-правилах. Выберите логин и способ входа (ключ или пароль).'));
+    }
+    const grid = el('div'); grid.style.cssText = 'display:grid;grid-template-columns:130px minmax(0,1fr);gap:8px 10px;align-items:center';
+    const row = (lbl, ctrl) => { const l = el('span', 'n', lbl); l.style.cssText = 'font-size:12px;color:var(--muted)'; grid.append(l, ctrl); };
+
+    const aliasIn = el('input'); aliasIn.placeholder = 'например web-01 (если пусто, возьмётся адрес)'; aliasIn.value = alias || '';
+    if (isAdd) row('Имя (алиас)', aliasIn);
+
+    const addrIn = el('input'); addrIn.placeholder = 'IP или домен, например 10.0.0.5'; addrIn.value = info.hostName || host.hostName || (!isAdd ? alias : '');
+    row('Адрес', addrIn);
+
+    const userIn = el('input'); userIn.placeholder = 'логин SSH (пусто: локальный пользователь)'; userIn.value = info.user || host.user || (alias && (state.ui.sshUsers || {})[alias]) || state.ui.lastUser || '';
+    row('Логин', userIn);
+
+    const portIn = el('input'); portIn.placeholder = '22'; portIn.value = host.port || info.port || ''; portIn.style.maxWidth = '110px';
+    row('Порт', portIn);
+
+    const jumpIn = el('input'); jumpIn.placeholder = 'необязательно: jump-хост (ProxyJump)'; jumpIn.value = host.proxyJump || info.proxyJump || '';
+    if (!isConnect) row('Jump-хост', jumpIn);
+
+    const folderSel = el('select');
+    if (isAdd) {
+      for (const f of folderOptions()) { const o = el('option', '', f.label); o.value = f.id; folderSel.appendChild(o); }
+      folderSel.value = folderId || '';
+      row('Папка', folderSel);
+    }
+
+    // Auth mode toggle: SSH key vs Password
+    let authMode = initAuth;
+    const seg = el('div', 'seg2');
+    const bKey = el('button', authMode === 'key' ? 'on' : '', 'Ключ SSH');
+    const bPw = el('button', authMode === 'password' ? 'on' : '', 'Пароль');
+    bKey.type = 'button'; bPw.type = 'button';
+    seg.append(bKey, bPw);
+    row('Способ входа', seg);
+
+    const keyWrap = el('div'); keyWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+    const keySel = el('select');
+    const addKeyOpt = (val, lbl) => { const o = el('option', '', lbl); o.value = val; keySel.appendChild(o); };
+    addKeyOpt('', 'По умолчанию (ssh-agent / ~/.ssh)');
+    for (const k of keys) addKeyOpt(k.path, k.name + '  (' + k.path + ')');
+    addKeyOpt('__custom__', 'Указать свой файл ключа…');
+    const keyCustomRow = el('div', 'bar');
+    const keyIn = el('input'); keyIn.placeholder = 'Полный путь к файлу ключа'; keyIn.style.flex = '1'; keyIn.value = host.keyFile || info.keyFile || '';
+    const keyBrowse = el('button', 'btn small', '::files Обзор…'); keyBrowse.type = 'button';
+    keyBrowse.onclick = () => {
+      const fi = document.createElement('input'); fi.type = 'file';
+      fi.onchange = () => { const f = fi.files && fi.files[0]; if (f && f.path) { keyIn.value = f.path; keySel.value = '__custom__'; syncAuthUi(); } };
+      fi.click();
+    };
+    keyCustomRow.append(keyIn, keyBrowse);
+    if (keyIn.value) {
+      const match = keys.find((k) => k.path.toLowerCase() === keyIn.value.toLowerCase());
+      keySel.value = match ? match.path : '__custom__';
+    }
+    keySel.onchange = () => { if (keySel.value !== '__custom__') keyIn.value = keySel.value; syncAuthUi(); };
+    keyWrap.append(keySel, keyCustomRow);
+
+    const pwWrap = el('div'); pwWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+    const pwIn = el('input'); pwIn.type = 'password'; pwIn.autocomplete = 'off';
+    pwIn.placeholder = hasSavedPw ? 'пароль уже сохранён (введите новый, чтобы заменить)' : 'введите пароль (или оставьте пустым для ввода в терминале)';
+    const savePwLb = el('label'); savePwLb.style.cssText = 'display:inline-flex;align-items:center;font-size:12px;color:var(--muted);cursor:pointer';
+    const savePwCb = el('input'); savePwCb.type = 'checkbox'; savePwCb.checked = !isConnect || hasSavedPw;
+    savePwLb.append(savePwCb, document.createTextNode('Запомнить пароль (зашифрованно на этом компьютере)'));
+    pwWrap.append(pwIn, savePwLb);
+
+    const authLabel = el('span', 'n', 'Ключ'); authLabel.style.cssText = 'font-size:12px;color:var(--muted)';
+    const authSlot = el('div'); authSlot.append(keyWrap, pwWrap);
+    grid.append(authLabel, authSlot);
+
+    const tags = new Set(host.tags || []);
+    if (!isConnect) {
+      const tw = el('div'); tw.style.cssText = 'display:flex;gap:14px;flex-wrap:wrap;font-size:13px';
+      for (const t of ['prod', 'dev', 'личное']) {
+        const lb = el('label'); lb.style.cssText = 'display:inline-flex;align-items:center;cursor:pointer';
+        const c = el('input'); c.type = 'checkbox'; c.checked = tags.has(t); c.onchange = () => { if (c.checked) tags.add(t); else tags.delete(t); };
+        lb.append(c, document.createTextNode(t)); tw.appendChild(lb);
+      }
+      row('Теги', tw);
+    }
+
+    const rememberLb = el('label'); rememberLb.style.cssText = 'display:inline-flex;align-items:center;font-size:12.5px;color:var(--muted);cursor:pointer;margin-top:4px';
+    const rememberCb = el('input'); rememberCb.type = 'checkbox'; rememberCb.checked = true;
+    rememberLb.append(rememberCb, document.createTextNode('Запомнить параметры для этого хоста'));
+
+    const syncAuthUi = () => {
+      bKey.classList.toggle('on', authMode === 'key');
+      bPw.classList.toggle('on', authMode === 'password');
+      authLabel.textContent = authMode === 'key' ? 'Ключ' : 'Пароль';
+      keyWrap.style.display = authMode === 'key' ? 'flex' : 'none';
+      pwWrap.style.display = authMode === 'password' ? 'flex' : 'none';
+      keyCustomRow.style.display = keySel.value === '__custom__' ? 'flex' : 'none';
+    };
+    bKey.onclick = () => { authMode = 'key'; syncAuthUi(); };
+    bPw.onclick = () => { authMode = 'password'; syncAuthUi(); pwIn.focus(); };
+    syncAuthUi();
+
+    box.appendChild(grid);
+    if (isConnect) box.appendChild(rememberLb);
+
+    const collect = (connectNow) => {
+      const addr = addrIn.value.trim();
+      const name = isAdd ? (aliasIn.value.trim() || addr) : alias;
+      if (isAdd && !name) { note('Укажите имя или адрес хоста.', 5000); aliasIn.focus(); return; }
+      if (isAdd && state.hosts[name]) { note('Хост «' + name + '» уже есть в списке.', 6000); aliasIn.focus(); return; }
+      const port = portIn.value.replace(/\D/g, '');
+      const keyFile = authMode === 'key' ? (keySel.value === '__custom__' ? keyIn.value.trim() : keySel.value) : '';
+      close({
+        alias: name,
+        hostName: addr,
+        user: userIn.value.trim(),
+        port: port && port !== '22' ? Number(port) : undefined,
+        proxyJump: isConnect ? (host.proxyJump || '') : jumpIn.value.trim(),
+        folderId: isAdd ? folderSel.value : undefined,
+        authMode,
+        keyFile,
+        password: authMode === 'password' ? pwIn.value : '',
+        savePassword: authMode === 'password' && savePwCb.checked,
+        remember: isConnect ? rememberCb.checked : true,
+        tags: [...tags],
+        connectNow: !!connectNow,
+      });
+    };
+
+    const foot = el('div', 'od-foot');
+    const cancel = el('button', 'btn', 'Отмена'); cancel.onclick = () => close(null);
+    if (isAdd) {
+      const saveOnly = el('button', 'btn', 'Сохранить'); saveOnly.onclick = () => collect(false);
+      const saveGo = el('button', 'btn primary', 'Сохранить и подключиться'); saveGo.onclick = () => collect(true);
+      foot.append(cancel, saveOnly, saveGo);
+    } else {
+      const ok = el('button', 'btn primary', isConnect ? 'Подключиться' : 'Сохранить'); ok.onclick = () => collect(isConnect);
+      foot.append(cancel, ok);
+    }
+    box.appendChild(foot);
+    setTimeout(() => (isAdd ? aliasIn : (!userIn.value ? userIn : (!addrIn.value ? addrIn : (authMode === 'password' ? pwIn : userIn)))).focus(), 0);
+  }, 580);
+}
+async function addHostDialog(folderId) {
+  const res = await hostFormDialog({ mode: 'add', folderId });
+  if (!res) return;
+  T.addHost(state, {
+    alias: res.alias,
+    hostName: res.hostName || res.alias,
+    user: res.user || undefined,
+    port: res.port,
+    proxyJump: res.proxyJump || undefined,
+    keyFile: res.keyFile || undefined,
+    authMode: res.authMode,
+    authChosen: true,
+    tags: res.tags,
+    source: 'manual',
+  });
+  if (res.user) state.ui.lastUser = res.user;
+  if (res.folderId) T.addHostRef(state, res.alias, res.folderId);
+  if (res.password && res.savePassword) await saveToken(hostSecretId(res.alias), res.password).catch((e) => note('Пароль не сохранён: ' + e.message, 9000));
+  save(); render();
+  note('Хост «' + res.alias + '» добавлен.', 4000);
+  if (res.connectNow) openSsh(res.alias, { skipAuth: true, oncePw: (!res.savePassword && res.password) ? res.password : '' });
+}
+async function editHostDialog(alias) {
+  const h = state.hosts[alias]; if (!h) return;
+  const info = await sshInfo(alias).catch(() => ({}));
+  const res = await hostFormDialog({ mode: 'edit', alias, host: h, info });
+  if (!res) return;
+  h.hostName = res.hostName || h.hostName;
+  h.user = res.user || undefined;
+  h.port = res.port;
+  h.proxyJump = res.proxyJump || undefined;
+  h.authMode = res.authMode;
+  h.keyFile = res.authMode === 'key' ? (res.keyFile || undefined) : undefined;
+  h.authChosen = true;
+  h.tags = res.tags;
+  if (res.user) state.ui.lastUser = res.user;
+  if (res.password && res.savePassword) await saveToken(hostSecretId(alias), res.password).catch((e) => note('Пароль не сохранён: ' + e.message, 9000));
+  save(); render();
+  note('Настройки «' + alias + '» сохранены.', 4000);
+}
 async function openSsh(alias, force, forward) {
   if (state.hosts[alias]) rememberHost(alias);
   const h = state.hosts[alias] || {};
   const info = await sshInfo(alias).catch(() => ({ covered: false }));
   const known = state.hosts[alias] ? h : null;
-  // Whatever is still unknown (no config entry, no inventory/SecureCRT data) is asked once and remembered.
   let user = info.user || h.user || (state.ui.sshUsers || {})[alias];
-  if (!user) {
-    const v = await dialog({ title: 'Пользователь для «' + alias + '»', text: 'Не нашёл логин ни в ~/.ssh/config, ни в inventory/SecureCRT. Введите, запомню для этого хоста. Пусто, подключиться с локальным именем.', value: state.ui.lastUser || '', ok: 'Подключиться' });
-    if (v === null) return;
-    if (v.trim()) { user = v.trim(); state.ui.lastUser = user; if (known) h.user = user; else (state.ui.sshUsers = state.ui.sshUsers || {})[alias] = user; save(); }
-  }
   let addr = (force && force.addr) || info.hostName || h.hostName;
-  if (!info.covered && !addr) {
-    const v = await dialog({ title: 'Адрес для «' + alias + '»', text: 'Имя не разрешится: нет записи в ~/.ssh/config и адреса в inventory/SecureCRT. Введите IP или FQDN. Пусто, пробовать как есть.', value: '', ok: 'Дальше' });
-    if (v === null) return;
-    if (v.trim()) { addr = v.trim(); if (known) { h.hostName = addr; save(); } }
+  let port = h.port || info.port;
+  let keyFile = h.keyFile || '';
+  let authMode = h.authMode || '';
+  let oncePw = (force && force.oncePw) || '';
+  let proxyJump = h.proxyJump || '';
+
+  const hasSavedPw = await hasToken(hostSecretId(alias)).catch(() => false);
+  const needAuthPrompt = !info.covered && !(force && force.skipAuth) && !h.authChosen && !keyFile && !hasSavedPw;
+  if (needAuthPrompt) {
+    const res = await hostFormDialog({ mode: 'connect', alias, host: h, info });
+    if (!res) return;
+    user = res.user;
+    addr = res.hostName || addr;
+    port = res.port;
+    keyFile = res.keyFile;
+    authMode = res.authMode;
+    if (res.user) state.ui.lastUser = res.user;
+    if (res.password) {
+      if (res.savePassword) await saveToken(hostSecretId(alias), res.password).catch((e) => note('Пароль не сохранён: ' + e.message, 9000));
+      else oncePw = res.password;
+    }
+    if (res.remember) {
+      if (known) {
+        if (user) h.user = user;
+        if (addr) h.hostName = addr;
+        h.port = port;
+        h.authMode = authMode;
+        h.keyFile = authMode === 'key' ? (keyFile || undefined) : undefined;
+        h.authChosen = true;
+      } else if (user) {
+        (state.ui.sshUsers = state.ui.sshUsers || {})[alias] = user;
+      }
+      save(); render();
+    }
+  } else {
+    if (!user) {
+      const v = await dialog({ title: 'Пользователь для «' + alias + '»', text: 'Не нашёл логин ни в ~/.ssh/config, ни в inventory/SecureCRT. Введите, запомню для этого хоста. Пусто, подключиться с локальным именем.', value: state.ui.lastUser || '', ok: 'Подключиться' });
+      if (v === null) return;
+      if (v.trim()) { user = v.trim(); state.ui.lastUser = user; if (known) h.user = user; else (state.ui.sshUsers = state.ui.sshUsers || {})[alias] = user; save(); }
+    }
+    if (!info.covered && !addr) {
+      const v = await dialog({ title: 'Адрес для «' + alias + '»', text: 'Имя не разрешится: нет записи в ~/.ssh/config и адреса в inventory/SecureCRT. Введите IP или FQDN. Пусто, пробовать как есть.', value: '', ok: 'Дальше' });
+      if (v === null) return;
+      if (v.trim()) { addr = v.trim(); if (known) { h.hostName = addr; save(); } }
+    }
   }
-  if (/\.ppk$/i.test(h.keyFile || '')) note('Ключ «' + h.keyFile + '» в формате PuTTY (.ppk): OpenSSH его не читает. Конвертируйте в PuTTYgen: Conversions → Export OpenSSH key.', 12000);
+  if (/\.ppk$/i.test(keyFile || '')) note('Ключ «' + keyFile + '» в формате PuTTY (.ppk): OpenSSH его не читает. Конвертируйте в PuTTYgen: Conversions → Export OpenSSH key.', 12000);
   let line; const F = await sshF();
   if (info.covered) {
-    const a = ['ssh', ...F]; if (user && !info.user) a.push('-l', user); if (addr && (!info.hostName || (force && force.addr)) && addr !== alias) a.push('-o', 'HostName=' + addr); if (h.keyFile && !(info.keyFile)) a.push('-i', h.keyFile); a.push(alias); line = a.map(q).join(' ');
+    const a = ['ssh', ...F]; if (user && !info.user) a.push('-l', user); if (addr && (!info.hostName || (force && force.addr)) && addr !== alias) a.push('-o', 'HostName=' + addr); if (keyFile && !(info.keyFile)) a.push('-i', keyFile, '-o', 'IdentitiesOnly=yes'); if (authMode === 'password') a.push('-o', 'PubkeyAuthentication=no'); a.push(alias); line = a.map(q).join(' ');
   } else {
-    const a = ['ssh', ...F]; if (h.proxyJump) a.push('-J', h.proxyJump); if (h.port) a.push('-p', String(h.port)); if (h.keyFile) a.push('-i', h.keyFile);
+    const a = ['ssh', ...F]; if (proxyJump) a.push('-J', proxyJump); if (port) a.push('-p', String(port)); if (keyFile) a.push('-i', keyFile, '-o', 'IdentitiesOnly=yes'); if (authMode === 'password') a.push('-o', 'PubkeyAuthentication=no');
     a.push((user ? user + '@' : '') + (addr || alias)); line = a.map(q).join(' ');
-    note('В ~/.ssh/config нет записи для «' + alias + '», подключаюсь по данным inventory' + (h.linked ? ' (' + h.linked + ')' : '') + '. Чтобы работали knock и ключи, запишите конфиг: меню «Хосты» → «SSH-правила».', 12000);
   }
   if (forward) line = line.replace(/^ssh\b/, 'ssh -N -o ExitOnForwardFailure=yes -L ' + forward.spec);
   journal('USER-SSH ' + alias + (forward ? ' tunnel ' + forward.spec : '') + (state.hosts[alias] && state.hosts[alias].tags.includes('prod') ? ' [prod]' : ''));
-  const tb = addTab((forward ? 'tunnel · ' : 'ssh · ') + alias + (forward ? ' :' + forward.local : ''), forward ? 'tunnel' : 'ssh', shellCandidates(), undefined, () => line); tb.sshAlias = forward ? null : alias; tb.forced = !!force;
+  const tb = addTab((forward ? 'tunnel · ' : 'ssh · ') + alias + (forward ? ' :' + forward.local : ''), forward ? 'tunnel' : 'ssh', shellCandidates(), undefined, () => line); tb.sshAlias = forward ? null : alias; tb.forced = !!force; if (oncePw) tb.oncePw = oncePw;
 }
 // ssh could not resolve the name: ask for the real address (suggesting similar hosts that have one), remember it and reconnect.
 async function resolveFix(tab) {
@@ -4445,7 +4692,9 @@ async function readToken(id) {
 const hostSecretId = (alias) => 'host-' + Array.from(new TextEncoder().encode(String(alias).toLowerCase())).map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 80);
 async function answerPasswordPrompt(tab) {
   const alias = tab.sshAlias; const h = state.hosts[alias] || {};
-  let pw = await readToken(hostSecretId(alias)).catch(() => null);
+  let pw = tab.oncePw || null;
+  if (pw) tab.oncePw = null;
+  else pw = await readToken(hostSecretId(alias)).catch(() => null);
   if (!pw) {
     const who = (h.user ? h.user + '@' : '') + (h.hostName || alias);
     pw = await dialog({ title: 'Пароль для ' + who, text: 'Ввести в ssh и запомнить на этом компьютере в зашифрованном виде. Отмена, введёте в терминале сами. Лучше ключи; пароль нужен хостам без ключа.', value: '', ok: 'Ввести и запомнить', secret: true });
@@ -7134,7 +7383,9 @@ async function main() {
   if ($('b-handoff')) $('b-handoff').onclick = () => handoffActiveTab(activeTab);
   $('b-sessions').onclick = () => sessionsOverview();
   setInterval(notifyTick, 1500);
+  $('b-newhost').onclick = () => addHostDialog(null);
   $('b-hostmenu').onclick = () => desktop.Menu.popup([
+    { label: 'Новый хост…', click: () => addHostDialog(null) },
     { label: 'Новая папка', click: () => newFolder(null) },
     { label: 'Импорт из ~/.ssh/config', click: importSsh },
     { label: 'Обновить из ansible inventory…', click: updateFromAnsible },
@@ -7160,6 +7411,9 @@ async function main() {
   ]);
   // Menu by topic: SSH work, sections (tools), Claude, integrations. Saved commands and scripts have their own button.
   const sshMenuItems = () => ([
+    { label: 'Новый хост…', icon: 'plus', click: () => addHostDialog(null) },
+    { label: 'SSH-правила (knock, маски, конфиг)…', icon: 'gear', click: sshRules },
+    { type: 'separator' },
     { label: 'Отправить команду во все SSH-вкладки…', icon: 'terminal', click: () => broadcastDialog() },
     { label: 'SSH-туннель (проброс порта)…', icon: 'link', click: tunnelDialog },
     { label: 'Копировать файлы (scp, rsync)…', icon: 'copy', click: copyFileDialog },
