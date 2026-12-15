@@ -1,87 +1,99 @@
 # Ops Deck
 
-**🇷🇺 Русский** · [🇬🇧 English](#-english)
+**🇷🇺 Русский** · [🇬🇧 English](#-english) · [Пошаговая настройка (SETUP.md)](docs/SETUP.md) · [Скачать релиз](https://github.com/Torivald/ops-deck/releases/latest) · [История изменений](CHANGELOG.md)
+
+---
 
 ## 🇷🇺 Русский
 
-**Ops Deck** это центр управления для тех, кто каждый день работает с серверами и Claude: терминалы, SSH-хосты, сессии Claude, Docker, Ansible, правка конфигов и интеграции с Jira, GitLab и GitHub в одном окне. Приложение ничего не подменяет: внутри настоящие `claude` и системный `ssh`, а ключи, токены и пароли остаются на вашем компьютере. Работает на Windows и Linux, интерфейс на русском.
+**Ops Deck** это рабочее место для DevOps, SRE и системных администраторов, где SSH-хосты, диагностика серверов, AI-агенты (Claude Code, Antigravity и кастомные провайдеры), Docker, Ansible, редактор конфигов, SFTP и интеграции с Jira/GitLab/GitHub объединены в одном приложении.
 
-[![Хосты и терминалы](docs/screenshots/hosts.png)](docs/screenshots/hosts.png)
+Приложение ничего не подменяет и никуда не отправляет ваши ключи: внутри работают настоящие системный `ssh`, `claude`, `agy`, `docker` и `ansible`, а все токены и пароли остаются на вашем компьютере (DPAPI на Windows, системная связка ключей или права `600` на Linux).
+
+### Живой обзор возможностей
+
+![Возможности Ops Deck: защита prod, диагностика, AI, Docker, Ansible](docs/screenshots/workflows-showcase.gif)
+
+### 14 тем оформления и кастомизация как в Telegram и Discord (новинка v2.0)
+
+Выбирайте готовую тему (стандартная спокойная тёмная/светлая остаётся по умолчанию) или собирайте свой внешний вид: **14 скинов** (Cyberpunk 2077 / Edgerunners, macOS Liquid Glass, VS Code Dark Modern, Telegram Night, Discord Ash, D&D Tabletop, Матрица, Ретро-янтарь, Catppuccin Mocha, Nothing OLED, Blueprint CAD, Сакура), **10 акцентных цветов** с автопроверкой контраста WCAG 4.5:1, **4 формы кнопок и углов**, **6 текстур фона**, **свои обои** с регулировкой прозрачности панелей и **12 консольных палитр**.
+
+![Темы оформления Ops Deck v2.0](docs/screenshots/themes-showcase.gif)
+
+---
+
+### Чем Ops Deck отличается от обычных SSH-клиентов и IDE (наши уникальные фишки)
+
+- **Управляемый доступ AI к реальным серверам (MCP-брокер).** AI-агент может сам диагностировать серверы, но только в рамках выданных вами прав (только чтение или запись на конкретные хосты/маски, с ограничением по времени). Любая команда на `prod` всегда требует вашего подтверждения.
+- **Передача контекста между AI (Handoff).** Начали разбор инцидента в Claude Code и хотите продолжить в Antigravity или другом провайдере? Передавайте полную историю сессии между агентами без потери контекста.
+- **Изолированные `git worktree` для каждой AI-сессии.** Агент правит код в отдельной локальной ветке и папке (`~/.ops-deck/worktrees`), не трогая вашу текущую рабочую директорию и незакоммиченные изменения.
+- **Быстрая диагностика хоста с детекцией OOM и критичных логов.** За один запуск собирает CPU/RAM/Swap/диски, проверяет EOL операционной системы, необходимость перезагрузки ядра, NTP, сессии, топ процессов по памяти, перезапуски Docker по OOM (`OOMKilled`, `RestartCount`) и критичные записи из `journalctl`/`dmesg` (автоматически применяя `sudo -n`, если есть права без пароля).
+- **Умная защита продакшна на всех уровнях.** Хосты с меткой `prod` получают красную полосу на вкладке и красную рамку вокруг консоли; Ansible требует отдельного подтверждения для `prod` и не сохраняет vault/sudo пароли на диск; force-push в Git запрещён всегда.
+- **Вставка по ПКМ без лишнего шума.** Правый клик в терминале сразу вставляет текст из буфера и сохраняет фокус ввода (печатать и нажимать Enter можно сразу); контекстное меню открывается при пустом буфере или через `Shift+ПКМ`.
+- **Единый SSH-ключ по умолчанию + вход по ключу или паролю для любого хоста.** Задайте основной ключ один раз в настройках или мастере запуска, а для нестандартных серверов из inventory переопределяйте ключ или пароль прямо в диалоге подключения.
+- **Автоматическая маскировка секретов.** Пароли и токены скрываются в журналах SSH-сессий, а встроенный редактор предупреждает о секретах в коде ещё до сохранения.
+- **Сводка рабочего дня (Worklog).** Черновик списания времени в Jira по вашей реальной активности за день с предпросмотром и откатом. Публикует только ваша кнопка.
+
+---
+
+### Полный список возможностей
+
+| Раздел | Что умеет |
+|---|---|
+| **Хосты и SSH** | Дерево хостов с папками, тегами и заметками, быстрый поиск (`/` и `Ctrl+K`), вкладки SSH и локального терминала, дефолтный SSH-ключ, ручное добавление хостов, вход по ключу или паролю, туннели, port knocking, маски в `~/.ssh/config`, импорт из SecureCRT, PuTTY и Ansible inventory. |
+| **Диагностика хоста** | 4 KPI-карточки (CPU, RAM, Swap, Uptime), таблица дисков с полосами заполнения, проверка EOL ОС, виртуализация, проверка обновления ядра, сеть/NTP, активные сессии, топ-5 процессов по RAM, OOM-проверка Docker и критичные ошибки `journalctl`/`dmesg`. |
+| **AI-агенты** | Claude Code, Antigravity CLI, кастомные провайдеры (свои endpoint и скрипты запуска), локальные модели (Ollama / LM Studio), запуск из меню проекта любым подключённым агентом, док-панель AI рядом с терминалом (`Ctrl+Shift+D`), менеджер MCP/Skills/Plugins, Handoff, git worktree, статистика использования. |
+| **Docker** | Управление контейнерами, compose-проектами, образами, томами, сетями, событиями, логами и графиками нагрузки локально и на удалённых хостах по SSH. Если локальный Docker не запущен, доступна кнопка запуска прямо в интерфейсе. |
+| **Ansible** | Проверка (`--check`) и запуск плейбуков локально или внутри Docker-контейнера, автоматическая подстановка `hosts_target` без дублирующего `--limit`, отдельный ручной `--limit`, структурный разбор по хостам и задачам, объяснение частых ошибок, одноразовые vault/sudo пароли. |
+| **Файлы и редактор** | Двухпанельный файловый менеджер (компьютер и хост рядом), встроенный редактор Monaco со схемами и подсказками (Ansible, GitLab CI, docker-compose, GitHub Actions, Prometheus), поиск секретов, работа с Git-ветками и разбор merge-конфликтов. |
+| **Интеграции** | Jira, GitLab, GitHub (свои серверы и личные токены), расширение-компаньон для VS Code, сводка времени за день, системные уведомления о завершении задач AI. |
+| **Внешний вид** | 14 тем оформления (тёмная Ops Deck по умолчанию), 10 акцентных цветов, 4 формы углов, 6 текстур, пользовательские обои с прозрачностью панелей, 12 консольных палитр с контрастом WCAG 4.5:1, масштаб отдельно для каждого монитора (FullHD / 2K / 4K), 3 варианта навигации. |
 
 | | |
 |---|---|
-| [![Docker](docs/screenshots/docker.png)](docs/screenshots/docker.png)<br>**Docker: контейнеры, compose-проекты, образы, тома, сети** | [![Ansible](docs/screenshots/ansible.png)](docs/screenshots/ansible.png)<br>**Ansible: проверка и запуск плейбуков** |
-| [![Файлы](docs/screenshots/files.png)](docs/screenshots/files.png)<br>**Файлы: этот компьютер и хост рядом** | [![Настройки](docs/screenshots/settings.png)](docs/screenshots/settings.png)<br>**Настройки: тема, масштаб, плотность, светлая тема** |
+| [![Хосты и терминалы](docs/screenshots/hosts.png)](docs/screenshots/hosts.png)<br>**Хосты и терминалы** | [![Docker](docs/screenshots/docker.png)](docs/screenshots/docker.png)<br>**Docker: контейнеры, compose, логи, метрики** |
+| [![Ansible](docs/screenshots/ansible.png)](docs/screenshots/ansible.png)<br>**Ansible: --check, запуск и разбор задач** | [![Файлы](docs/screenshots/files.png)](docs/screenshots/files.png)<br>**Файлы: компьютер и хост рядом** |
 
-### Возможности
+---
 
-- **Хосты и терминалы.** Дерево хостов с группами и метками, быстрый поиск, вкладки SSH и локальных терминалов, туннели, port knocking, маски в `~/.ssh/config`. Импорт из SecureCRT, PuTTY и ansible-инвентарей.
-- **Защита продакшна.** Хосты с меткой `prod` видны сразу: красная точка, красная полоса на вкладке, тонкая красная рамка консоли. Опасные действия просят подтверждение.
-- **Claude.** Сессии `claude` по проектам и хостам, отдельные worktree для веток, несколько провайдеров (официальный и свои endpoint или скрипты запуска), менеджер MCP, плагинов и навыков, очередь передачи задач, статистика использования.
-- **Доступ Claude к хостам только по вашему разрешению.** Режим чтения или записи на выбранные хосты, можно отозвать. Команды на `prod` каждый раз спрашивают.
-- **Docker.** Контейнеры как в Docker Desktop: запуск, остановка, логи, терминал внутри, группировка по compose-проектам, образы, тома, сети, события, графики нагрузки. Локально и на хостах по SSH.
-- **Ansible.** Проверка (`--check`) и запуск плейбуков локально или в Docker, структурный разбор результата по хостам и задачам, пароли vault и sudo хранятся только на время запуска, `prod` защищён отдельным подтверждением.
-- **Файлы и правка.** Двухпанельный обмен файлами с хостом, встроенный редактор с подсказками и схемами (Ansible, GitLab CI, docker-compose, GitHub Actions, Prometheus), поиск секретов при вводе и сохранении, проверка всего репозитория.
-- **Jira, GitLab, GitHub.** Свои серверы и личные токены, ваши ключи проектов. Claude читает задачи, MR и пайплайны, создаёт ветки и MR. Пуш в существующую ветку, слияние и запуск пайплайна только с вашего разрешения. Force-push запрещён всегда.
-- **Журналы SSH-сессий.** Файл на сессию по проектам («проект-хост-ГГММДД-ччмм.log»), своя папка, ротация по сроку (по умолчанию полгода) и размеру, просмотр и поиск в приложении, пароли и токены скрываются.
-- **Сводка времени.** Черновик ворклогов по активности за день: предпросмотр, журнал, откат. Публикует только ваша кнопка.
-- **Внешний вид.** Тёмная и светлая темы, масштаб отдельно для каждого монитора (FullHD, 2K, 4K), две плотности, три варианта расположения разделов, палитры консоли с проверенным контрастом, встроенные шрифты Inter и JetBrains Mono.
-- **Расширение для VS Code**, уведомления, проверка обновлений по релизам GitHub.
+### Быстрый старт и установка
 
-### Скачать
-
-Установщики Windows (`OpsDeck-Setup-x.y.z.exe` и портативный exe) и Linux (`OpsDeck-Debian-Ubuntu-x.y.z.deb` для Debian 10+ и Ubuntu 22.04+, `OpsDeck-Fedora-RHEL-openSUSE-x.y.z.rpm` для Fedora, RHEL/Alma/Rocky 8+ и openSUSE, `OpsDeck-Linux-x.y.z.AppImage` для остальных, например Arch) лежат в [Releases](https://github.com/Torivald/ops-deck/releases). Приложение также ставится как артефакт Claude («Установить как приложение»). Подробности: [docs/DESKTOP.md](docs/DESKTOP.md). Установщик Windows не подписан, SmartScreen покажет «неизвестный издатель».
-
-На Linux проверьте окружение скриптом `scripts/linux-check.sh`: нужны `bash`, `ssh`, `git`, `node` и `claude`. Токены лежат в `~/.ops-deck/secrets` с правами 600, на Windows они шифруются через DPAPI.
+1. Скачайте актуальный установщик из [Releases](https://github.com/Torivald/ops-deck/releases/latest):
+   - **Windows:** `OpsDeck-Setup-x.y.z.exe` (установщик) или `OpsDeck-Portable-x.y.z.exe` (портативная версия). Установщик не подписан коммерческим сертификатом, поэтому SmartScreen покажет «неизвестный издатель».
+   - **Linux:** `.deb` (Debian 10+, Ubuntu 22.04+), `.rpm` (Fedora, RHEL/Alma/Rocky 8+, openSUSE) или `.AppImage` (Arch и остальные дистрибутивы). Для проверки зависимостей (`bash`, `ssh`, `git`, `node`, `claude`) запустите `scripts/linux-check.sh`.
+2. При первом запуске откроется **Мастер настройки** из 5 шагов: выбор темы и масштаба, шрифта консоли, нужных разделов, источников хостов + SSH-ключа по умолчанию и AI-провайдера.
+3. Подробная пошаговая инструкция под все сценарии (SSH, ключи, AI, Docker, Ansible, Jira/GitLab/GitHub, темы и безопасность): **[docs/SETUP.md](docs/SETUP.md)**.
 
 ### Документация
 
-[Интеграции](docs/INTEGRATIONS.md) · [Брокер доступа Claude](docs/BROKER.md) · [Провайдеры](docs/PROVIDERS.md) · [Менеджер Claude](docs/MANAGER.md) · [Локальные модели](docs/LOCAL.md) · [VS Code](docs/VSCODE.md) · [Настольная версия](docs/DESKTOP.md) · [План проверки](docs/TESTPLAN.md) · [История изменений](CHANGELOG.md)
-
-### Статус
-
-Версия 1.0.0. Основные сценарии проверены автоматическими тестами и на тестовых стендах. На реальных Windows с масштабом 125 и 150%, на нескольких мониторах и с рабочими Jira и GitLab проверка продолжается, сообщения об ошибках приветствуются.
+[Пошаговая настройка](docs/SETUP.md) · [Интеграции](docs/INTEGRATIONS.md) · [Брокер доступа AI](docs/BROKER.md) · [Провайдеры AI](docs/PROVIDERS.md) · [Менеджер Claude](docs/MANAGER.md) · [Локальные модели](docs/LOCAL.md) · [VS Code](docs/VSCODE.md) · [Настольная версия](docs/DESKTOP.md) · [План проверки](docs/TESTPLAN.md) · [История изменений](CHANGELOG.md)
 
 ---
 
 ## 🇬🇧 English
 
-**Ops Deck** is a control center for people who work with servers and Claude every day: terminals, SSH hosts, Claude sessions, Docker, Ansible, config editing and Jira, GitLab and GitHub integrations in one window. It replaces nothing: the real `claude` CLI and your system `ssh` run inside, and keys, tokens and passwords stay on your computer. Windows and Linux. The interface is in Russian.
+**Ops Deck** is a unified desktop workspace for DevOps, SRE and systems engineers combining SSH hosts, one-click host diagnostics, multi-provider AI agents (Claude Code, Antigravity CLI, custom endpoints and local Ollama models), Docker, Ansible, a schema-aware config editor, two-pane SFTP and Jira/GitLab/GitHub integrations in one window.
 
-[![Hosts and terminals](docs/screenshots/hosts.png)](docs/screenshots/hosts.png)
+Nothing is proxied to third-party clouds: the real system `ssh`, `claude`, `agy`, `docker` and `ansible` binaries run locally, and all keys, tokens and passwords remain on your machine (Windows DPAPI or Linux keyring / mode `600`). The UI is currently in Russian.
 
-| | |
-|---|---|
-| [![Docker](docs/screenshots/docker.png)](docs/screenshots/docker.png)<br>**Docker: containers, compose projects, images, volumes, networks** | [![Ansible](docs/screenshots/ansible.png)](docs/screenshots/ansible.png)<br>**Ansible: check and run playbooks** |
-| [![Files](docs/screenshots/files.png)](docs/screenshots/files.png)<br>**Files: this computer and a host side by side** | [![Settings](docs/screenshots/settings.png)](docs/screenshots/settings.png)<br>**Settings: theme, scale, density, light theme** |
+### Themes & Customization (New in v2.0)
 
-### Features
+Choose from **14 built-in themes** (default Ops Deck Dark/Light, Cyberpunk 2077 / Edgerunners, macOS Liquid Glass, VS Code Dark Modern, Telegram Night, Discord Ash, D&D Tabletop, Matrix, Retro Amber, Catppuccin Mocha, Nothing OLED, Blueprint CAD, Sakura Light), **10 contrast-checked accent colors**, **4 button/corner shapes**, **6 background textures**, **custom wallpapers with translucent panels** and **12 WCAG-verified terminal palettes**.
 
-- **Hosts and terminals.** A host tree with groups and tags, quick search, SSH and local terminal tabs, tunnels, port knocking, host masks in `~/.ssh/config`. Import from SecureCRT, PuTTY and Ansible inventories.
-- **Production safety.** Hosts tagged `prod` stand out: a red dot, a red stripe on the tab and a thin red frame around the console. Risky actions ask for confirmation.
-- **Claude.** `claude` sessions per project and host, separate worktrees for branches, several providers (official, your own endpoints or launch scripts), an MCP, plugin and skill manager, a handoff queue, usage statistics.
-- **Claude reaches hosts only with your permission.** Read-only or read-write on chosen hosts, revocable. Commands on `prod` ask every time.
-- **Docker.** Containers like in Docker Desktop: start, stop, logs, a terminal inside, grouping by compose project, images, volumes, networks, events, load charts. Locally and on hosts over SSH.
-- **Ansible.** `--check` and run for playbooks locally or in Docker, a structured per host and per task result, vault and sudo passwords kept only for the duration of a run, `prod` guarded by a separate confirmation.
-- **Files and editing.** A two-pane file exchange with a host, a built-in editor with completion and schemas (Ansible, GitLab CI, docker-compose, GitHub Actions, Prometheus), secret detection while typing and on save, a whole-repository check.
-- **Jira, GitLab, GitHub.** Your own servers and personal tokens, your project keys. Claude reads issues, merge requests and pipelines and creates branches and merge requests. Pushing to an existing branch, merging and running a pipeline need your approval. Force push is always blocked.
-- **Time summary.** A worklog draft from the day's activity with preview, a journal and rollback. Only your own button publishes.
-- **Appearance.** Dark and light themes, scale remembered per monitor (FullHD, 2K, 4K), two densities, three navigation layouts, console palettes with verified contrast, bundled Inter and JetBrains Mono fonts.
-- **A VS Code companion extension**, notifications, update checks against GitHub releases.
+### Key Highlights
 
-### Download
+- **Permissioned AI access to real servers (MCP Broker):** Grant read-only or read-write access per host or mask with expiry. Commands targeting `prod` always require explicit approval.
+- **Cross-agent Handoff & Git Worktrees:** Hand off full session context between Claude Code and Antigravity, and run each AI coding session in an isolated `git worktree` without touching your working tree.
+- **Deep Host Diagnostics:** 4 KPI cards (CPU, RAM, Swap, Uptime), disk table, OS EOL check, kernel reboot detection, NTP/network, top memory processes, Docker OOM detection (`OOMKilled` / `RestartCount`) and critical `journalctl`/`dmesg` errors (using passwordless `sudo -n` when available).
+- **Production Safety Everywhere:** Visual `prod` badges and red terminal frame, mandatory `prod` confirmation in Ansible, ephemeral vault/sudo passwords, secret masking in SSH logs and permanent force-push blocking.
+- **Docker & Ansible Built In:** Manage local and remote SSH Docker daemons (with a button to start local Docker when stopped) and run Ansible playbooks locally or inside Docker with `--check`, structured recap and failure hints.
+- **Per-Monitor Scaling & Multi-Layout Navigation:** Independent zoom per display (FullHD, 2K, 4K), compact/spacious density and top/rail/sidebar navigation.
 
-Windows installers (`OpsDeck-Setup-x.y.z.exe` and a portable exe) and Linux (`OpsDeck-Debian-Ubuntu-x.y.z.deb` for Debian 10+ and Ubuntu 22.04+, `OpsDeck-Fedora-RHEL-openSUSE-x.y.z.rpm` for Fedora, RHEL/Alma/Rocky 8+ and openSUSE, `OpsDeck-Linux-x.y.z.AppImage` for the rest, such as Arch) are in [Releases](https://github.com/Torivald/ops-deck/releases). The app can also be installed as a Claude artifact ("Install as app"). Details: [docs/DESKTOP.md](docs/DESKTOP.md). The Windows installer is not code-signed, so SmartScreen shows "unknown publisher".
+### Download & Docs
 
-On Linux run `scripts/linux-check.sh` to check your environment: `bash`, `ssh`, `git`, `node` and `claude` are required. Tokens are stored in `~/.ops-deck/secrets` with mode 600; on Windows they are encrypted with DPAPI.
+Grab installers for Windows (`.exe` / portable) and Linux (`.deb`, `.rpm`, `.AppImage`) from [Releases](https://github.com/Torivald/ops-deck/releases/latest).
 
-### Documentation
-
-The documents are in Russian: [Integrations](docs/INTEGRATIONS.md) · [Claude access broker](docs/BROKER.md) · [Providers](docs/PROVIDERS.md) · [Claude manager](docs/MANAGER.md) · [Local models](docs/LOCAL.md) · [VS Code](docs/VSCODE.md) · [Desktop build](docs/DESKTOP.md) · [Test plan](docs/TESTPLAN.md) · [Changelog](CHANGELOG.md)
-
-### Status
-
-Version 1.0.0. The main flows are covered by automated tests and test setups. Checks on real Windows with 125 and 150% scaling, on several monitors and against production Jira and GitLab are still in progress; bug reports are welcome.
+Documentation (in Russian): [Step-by-Step Setup](docs/SETUP.md) · [Integrations](docs/INTEGRATIONS.md) · [AI Access Broker](docs/BROKER.md) · [Providers](docs/PROVIDERS.md) · [Claude Manager](docs/MANAGER.md) · [Local Models](docs/LOCAL.md) · [VS Code](docs/VSCODE.md) · [Desktop Build](docs/DESKTOP.md) · [Changelog](CHANGELOG.md)
 
 ---
 

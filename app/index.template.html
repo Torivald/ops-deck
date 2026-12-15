@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Ops Deck</title>
-<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Cinzel:wght@600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&family=Rajdhani:wght@600;700&display=swap" rel="stylesheet">
 <script type="application/json" id="claude-artifacts-manifest">{"permissions":["full-access","notifications"]}</script>
 <style>
 /*THEME*/
@@ -259,9 +259,115 @@ input[type=radio]{accent-color:var(--accent)}
 .dg-body{display:flex;flex-direction:column;gap:8px;overflow:auto;min-height:180px;padding-right:4px}
 .dg-body>*{flex-shrink:0}
 .dg-note{margin-left:auto;font-size:11px;color:var(--faint);white-space:normal;text-align:right;max-width:100%}
+/* background wallpaper & effects layer */
+#bg-wall{position:fixed;inset:0;z-index:0;pointer-events:none;background-size:cover;background-position:center;background-repeat:no-repeat;opacity:0;transition:opacity 200ms ease}
+#app{position:relative;z-index:1}
+body[data-wall=on] #bg-wall{opacity:1}
+body[data-wall=on] #top,body[data-wall=on] #side,body[data-wall=on] #rail,body[data-wall=on] #tabbar,body[data-wall=on] #status,body[data-wall=on] #dock{background:color-mix(in srgb,var(--panel) var(--panel-alpha,84%),transparent);backdrop-filter:blur(var(--panel-blur,18px)) saturate(145%)}
+body[data-wall=on] #page,body[data-wall=on] #empty{background:color-mix(in srgb,var(--bg) var(--panel-alpha,84%),transparent);backdrop-filter:blur(var(--panel-blur,14px))}
+body[data-wall=on] #terms,body[data-wall=on] #dockbody,body[data-wall=on] .xterm .xterm-viewport{background:color-mix(in srgb,var(--term) var(--term-alpha,90%),transparent)}
+/* settings appearance pickers */
+.theme-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(170px,1fr));gap:8px}
+.theme-card{border:1px solid var(--line2);background:var(--ctl);border-radius:var(--r);padding:9px 10px;text-align:left;display:flex;flex-direction:column;gap:5px;transition:border-color var(--t),background var(--t)}
+.theme-card:hover{border-color:var(--line3)}
+.theme-card.on{border-color:var(--accent);background:var(--sel);box-shadow:0 0 0 1px var(--accent)}
+.theme-card .tn{font-weight:600;font-size:13px}
+.theme-card .th{color:var(--muted);font-size:11.5px;line-height:1.3}
+.theme-bar{display:flex;height:18px;border-radius:5px;overflow:hidden;border:1px solid rgba(128,128,128,.25);margin-top:2px}
+.theme-bar i{flex:1;display:block}
+.acc-row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.acc-dot{width:26px;height:26px;border-radius:50%;border:2px solid var(--line2);padding:0;cursor:pointer;position:relative;transition:transform var(--t),border-color var(--t)}
+.acc-dot:hover{transform:scale(1.1)}
+.acc-dot.on{border-color:var(--text);box-shadow:0 0 0 2px var(--bg),0 0 0 4px var(--accent)}
+/* theme skin: Cyberpunk 2077 / Edgerunners */
+body[data-theme=cp2077]{--r:2px;--r-s:2px;--r-l:4px}
+body[data-theme=cp2077] #top{position:relative;border-bottom:2px solid var(--accent);background:linear-gradient(90deg,#1c0e20 0%,#130e1a 55%,#1c0e20 100%)}
+body[data-theme=cp2077] #top::before{content:'';position:absolute;left:0;right:0;top:0;height:3px;background:repeating-linear-gradient(-55deg,var(--accent) 0 10px,#0b0910 10px 18px);opacity:.9;pointer-events:none}
+body[data-theme=cp2077] .logo{font-family:'Rajdhani',var(--ui-font);font-size:17px;font-weight:700;text-transform:uppercase;letter-spacing:.1em;color:var(--accent);text-shadow:1.5px 0 0 rgba(255,42,109,.85),-1px 0 0 rgba(0,240,255,.7)}
+body[data-theme=cp2077] .btn,body[data-theme=cp2077] .dg-kpi,body[data-theme=cp2077] .card{clip-path:polygon(0 0,calc(100% - 8px) 0,100% 8px,100% 100%,8px 100%,0 calc(100% - 8px))}
+body[data-theme=cp2077] .btn.primary{filter:drop-shadow(0 0 6px rgba(252,238,10,.35))}
+body[data-theme=cp2077] .seg{border-radius:2px;border-color:var(--line3)}
+body[data-theme=cp2077] .seg button{font-family:'Rajdhani',var(--ui-font);font-weight:700;text-transform:uppercase;letter-spacing:.06em;border-radius:0;clip-path:polygon(6px 0,100% 0,calc(100% - 6px) 100%,0 100%)}
+body[data-theme=cp2077] .seg button.on{background:var(--accent);color:var(--ink);box-shadow:none}
+body[data-theme=cp2077] .seg button.on .ic{color:var(--ink)}
+body[data-theme=cp2077] .dg-kpi{border-top:2px solid var(--line3)}
+body[data-theme=cp2077] .dg-bar{border-radius:0}
+body[data-theme=cp2077] .dg-bar i{border-radius:0;background:repeating-linear-gradient(-60deg,var(--accent) 0 6px,color-mix(in srgb,var(--accent) 72%,#000) 6px 8px)}
+body[data-theme=cp2077] .dg-bar.err i{background:repeating-linear-gradient(-60deg,var(--err) 0 6px,color-mix(in srgb,var(--err) 70%,#000) 6px 8px)}
+body[data-theme=cp2077] #status{background:var(--accent);color:var(--ink);font-weight:600;border-top:0}
+body[data-theme=cp2077] #status #st1.prod-st{color:#5e0822}
+body[data-theme=cp2077]::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:9998;background:repeating-linear-gradient(to bottom,rgba(255,255,255,.018) 0 1px,transparent 1px 3px)}
+/* theme skin: macOS Liquid Glass */
+body[data-theme=liquid-glass]{--r:12px;--r-s:9px;--r-l:18px}
+body[data-theme=liquid-glass] #bg-wall{opacity:1;background:radial-gradient(circle at 18% 22%,rgba(59,91,253,.48),transparent 46%),radial-gradient(circle at 82% 28%,rgba(14,165,233,.42),transparent 44%),radial-gradient(circle at 52% 86%,rgba(139,92,246,.42),transparent 48%),linear-gradient(135deg,#090f24 0%,#101d3f 50%,#181036 100%)}
+body[data-theme=liquid-glass] #top,body[data-theme=liquid-glass] #side,body[data-theme=liquid-glass] #rail,body[data-theme=liquid-glass] #tabbar,body[data-theme=liquid-glass] #status,body[data-theme=liquid-glass] #dock{background:color-mix(in srgb,var(--panel) var(--panel-alpha,72%),transparent);backdrop-filter:blur(var(--panel-blur,26px)) saturate(175%);box-shadow:inset 0 1px 0 rgba(255,255,255,.14)}
+body[data-theme=liquid-glass] #terms,body[data-theme=liquid-glass] #dockbody,body[data-theme=liquid-glass] .xterm .xterm-viewport{background:color-mix(in srgb,var(--term) var(--term-alpha,84%),transparent)}
+body[data-theme=liquid-glass] #page,body[data-theme=liquid-glass] #empty{background:color-mix(in srgb,var(--bg) var(--panel-alpha,74%),transparent);backdrop-filter:blur(var(--panel-blur,20px))}
+body[data-theme=liquid-glass] .seg{border-radius:999px;padding:3px;background:rgba(255,255,255,.07);border-color:rgba(255,255,255,.2)}
+body[data-theme=liquid-glass] .seg button{border-radius:999px}
+body[data-theme=liquid-glass] .seg button.on{background:linear-gradient(180deg,rgba(255,255,255,.28),rgba(255,255,255,.14));box-shadow:inset 0 1px 0 rgba(255,255,255,.45)}
+body[data-theme=liquid-glass] .btn{border-radius:999px;box-shadow:inset 0 1px 0 rgba(255,255,255,.16)}
+body[data-theme=liquid-glass] .od-box,body[data-theme=liquid-glass] .set-win,body[data-theme=liquid-glass] .od-menu{backdrop-filter:blur(28px) saturate(170%);background:color-mix(in srgb,var(--box) 86%,transparent);box-shadow:0 24px 64px var(--shadow),inset 0 1px 0 rgba(255,255,255,.22)}
+/* theme skin: VS Code Dark Modern */
+body[data-theme=vscode]{--r:4px;--r-s:4px;--r-l:8px}
+body[data-theme=vscode] #status{background:#0078d4;color:#ffffff;border-top:0}
+body[data-theme=vscode] #status #st1.prod-st{color:#ffe082;font-weight:600}
+body[data-theme=vscode] .seg{border-radius:4px}
+body[data-theme=vscode] .seg button{border-radius:3px}
+body[data-theme=vscode] .seg button.on{background:transparent;box-shadow:inset 0 -2px 0 var(--accent)}
+/* theme skin: Telegram Night */
+body[data-theme=telegram]{--r:12px;--r-s:9px;--r-l:16px}
+body[data-theme=telegram] .seg{border-radius:999px}
+body[data-theme=telegram] .seg button{border-radius:999px}
+body[data-theme=telegram] #empty,body[data-theme=telegram] #page{background-image:radial-gradient(rgba(104,170,232,.12) 1px,transparent 1px);background-size:20px 20px}
+/* theme skin: Discord Ash */
+body[data-theme=discord]{--r:8px;--r-s:6px;--r-l:12px}
+body[data-theme=discord] #rail button{border-radius:50%;width:42px;height:42px;margin:0 auto;justify-content:center;padding:0;background:var(--bg)}
+body[data-theme=discord] #rail button span{display:none}
+body[data-theme=discord] #rail button.on{border-radius:14px;background:var(--accent);color:var(--ink);box-shadow:none}
+body[data-theme=discord] #rail button.on .ic{color:var(--ink)}
+/* theme skin: D&D Tabletop */
+body[data-theme=dnd]{--r:6px;--r-s:4px;--r-l:10px}
+body[data-theme=dnd] #top{background:linear-gradient(180deg,#3d1a18 0%,#261612 100%);border-bottom:2px solid var(--accent)}
+body[data-theme=dnd] .logo,body[data-theme=dnd] .od-title,body[data-theme=dnd] .set-pane h2{font-family:'Cinzel',Georgia,serif;letter-spacing:.03em}
+body[data-theme=dnd] .seg button.on{background:linear-gradient(180deg,#8f2024,#631316);color:#f7e7c8;box-shadow:0 0 0 1px var(--accent)}
+body[data-theme=dnd] .dg-kpi,body[data-theme=dnd] .card{border-color:var(--line2)}
+/* theme skin: Matrix */
+body[data-theme=matrix]{--r:2px;--r-s:2px;--r-l:4px;--ui-font:var(--mono-font)}
+body[data-theme=matrix]::after{content:'';position:fixed;inset:0;pointer-events:none;z-index:9998;background:repeating-linear-gradient(to bottom,rgba(0,255,65,.025) 0 1px,transparent 1px 3px)}
+/* theme skin: Retro Amber */
+body[data-theme=amber]{--r:4px;--r-s:3px;--r-l:6px}
+body[data-theme=amber] .dg-bar i{background:repeating-linear-gradient(90deg,var(--accent) 0 5px,transparent 5px 7px)}
+/* theme skin: Catppuccin & Sakura */
+body[data-theme=catppuccin],body[data-theme=sakura]{--r:11px;--r-s:8px;--r-l:15px}
+/* theme skin: Nothing OLED */
+body[data-theme=nothing]{--r:14px;--r-s:10px;--r-l:18px}
+body[data-theme=nothing] .logo{font-family:var(--mono-font);letter-spacing:.16em;text-transform:uppercase}
+body[data-theme=nothing] #top{background-image:radial-gradient(rgba(255,255,255,.12) 1px,transparent 1px);background-size:8px 8px}
+body[data-theme=nothing] .btn,body[data-theme=nothing] .seg,body[data-theme=nothing] .seg button{border-radius:999px}
+/* theme skin: Blueprint CAD */
+body[data-theme=blueprint]{--r:2px;--r-s:2px;--r-l:4px}
+body[data-theme=blueprint] #side,body[data-theme=blueprint] #empty,body[data-theme=blueprint] #page{background-image:linear-gradient(rgba(92,200,255,.08) 1px,transparent 1px),linear-gradient(90deg,rgba(92,200,255,.08) 1px,transparent 1px);background-size:24px 24px}
+/* shape overrides */
+body[data-shape=sharp]{--r:2px;--r-s:2px;--r-l:4px}
+body[data-shape=sharp] .btn,body[data-shape=sharp] .seg,body[data-shape=sharp] .seg button{border-radius:2px}
+body[data-shape=soft]{--r:12px;--r-s:9px;--r-l:16px}
+body[data-shape=soft] .btn,body[data-shape=soft] .seg,body[data-shape=soft] .seg button{border-radius:10px}
+body[data-shape=pill]{--r:18px;--r-s:12px;--r-l:22px}
+body[data-shape=pill] .btn,body[data-shape=pill] .seg,body[data-shape=pill] .seg button{border-radius:999px}
+body[data-shape=soft] .btn,body[data-shape=soft] .seg button,body[data-shape=soft] .dg-kpi,body[data-shape=soft] .card,body[data-shape=pill] .btn,body[data-shape=pill] .seg button,body[data-shape=pill] .dg-kpi,body[data-shape=pill] .card{clip-path:none!important}
+/* background texture overrides */
+body[data-bgfx=solid]::after{display:none!important}
+body[data-bgfx=solid] #side,body[data-bgfx=solid] #empty,body[data-bgfx=solid] #page,body[data-bgfx=solid] #top{background-image:none!important}
+body[data-bgfx=grid] #side,body[data-bgfx=grid] #empty,body[data-bgfx=grid] #page{background-image:linear-gradient(color-mix(in srgb,var(--accent) 10%,transparent) 1px,transparent 1px),linear-gradient(90deg,color-mix(in srgb,var(--accent) 10%,transparent) 1px,transparent 1px)!important;background-size:24px 24px!important}
+body[data-bgfx=dots] #side,body[data-bgfx=dots] #empty,body[data-bgfx=dots] #page{background-image:radial-gradient(color-mix(in srgb,var(--accent) 18%,transparent) 1px,transparent 1px)!important;background-size:18px 18px!important}
+body[data-bgfx=aurora] #bg-wall{opacity:1;background:radial-gradient(circle at 20% 25%,color-mix(in srgb,var(--accent) 32%,transparent),transparent 48%),radial-gradient(circle at 80% 75%,color-mix(in srgb,var(--ok) 26%,transparent),transparent 48%),var(--bg)}
+body[data-bgfx=aurora] #top,body[data-bgfx=aurora] #side,body[data-bgfx=aurora] #rail,body[data-bgfx=aurora] #tabbar,body[data-bgfx=aurora] #status,body[data-bgfx=aurora] #dock{background:color-mix(in srgb,var(--panel) var(--panel-alpha,80%),transparent);backdrop-filter:blur(var(--panel-blur,18px))}
+body[data-bgfx=scanlines]::after{content:'';display:block!important;position:fixed;inset:0;pointer-events:none;z-index:9998;background:repeating-linear-gradient(to bottom,rgba(255,255,255,.025) 0 1px,transparent 1px 3px)}
 </style>
 </head>
 <body data-nav="top" data-density="compact" data-theme="dark">
+<div id="bg-wall" aria-hidden="true"></div>
 <div id="app">
  <div id="top">
   <div class="logo"><svg width="22" height="22" viewBox="0 0 22 22" aria-hidden="true"><rect x="1" y="1" width="20" height="20" rx="5" fill="var(--accent)"/><path d="M6 8l4 3-4 3M12 15h4" stroke="var(--ink)" stroke-width="2" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>Ops Deck</div>

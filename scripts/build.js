@@ -10,7 +10,7 @@ const core = [wrap('sshconfig', 'src/core/sshconfig.js'), wrap('tree', 'src/core
 const app = fs.readFileSync(path.join(root, 'app/app.js'), 'utf8');
 let html = fs.readFileSync(path.join(root, 'app/index.template.html'), 'utf8');
 const DZ = require('../src/core/design.js');
-const themeCss = ':root{' + Object.entries(DZ.THEMES.dark).map(([k, v]) => k + ':' + v).join(';') + ';color-scheme:dark}\n[data-theme=light]{' + Object.entries(DZ.THEMES.light).map(([k, v]) => k + ':' + v).join(';') + ';color-scheme:light}';
+const themeCss = ':root{' + Object.entries(DZ.THEMES.dark).map(([k, v]) => k + ':' + v).join(';') + ';color-scheme:dark}\n' + Object.entries(DZ.THEMES).map(([id, vars]) => `[data-theme="${id}"]{` + Object.entries(vars).map(([k, v]) => k + ':' + v).join(';') + ';color-scheme:' + (DZ.isThemeDark(id) ? 'dark' : 'light') + '}').join('\n');
 html = html.replace('/*THEME*/', () => themeCss);
 html = html.replace('/*CORE*/', () => core.replace(/<\/script/gi, '<\\/script')).replace('/*APP*/', () => app.replace(/<\/script/gi, '<\\/script'));
 fs.mkdirSync(path.join(root, 'dist'), { recursive: true });

@@ -23,11 +23,32 @@ test('every console palette keeps all 16 colours readable on its background (4.5
   assert.ok(Object.keys(D.PALETTES).length >= 5);
 });
 test('application themes keep text, accent, status colours readable', () => {
-  assert.deepStrictEqual(D.themeIssues('dark'), []); assert.deepStrictEqual(D.themeIssues('light'), []);
-  assert.deepStrictEqual(Object.keys(D.THEMES.dark).sort(), Object.keys(D.THEMES.light).sort());
+  const baseKeys = Object.keys(D.THEMES.dark).sort();
+  assert.ok(Object.keys(D.THEMES).length >= 14);
+  for (const id of Object.keys(D.THEMES)) {
+    assert.deepStrictEqual(D.themeIssues(id), [], id);
+    assert.deepStrictEqual(Object.keys(D.THEMES[id]).sort(), baseKeys, id + ' keys');
+  }
+  assert.strictEqual(D.isThemeDark('dark'), true);
+  assert.strictEqual(D.isThemeDark('light'), false);
+  assert.strictEqual(D.isThemeDark('sakura'), false);
+  assert.strictEqual(D.isThemeDark('cp2077'), true);
 });
-test('theme preference resolves, auto follows the system', () => {
+test('theme preference resolves, auto follows the system, custom themes pass through', () => {
   assert.strictEqual(D.resolveTheme('dark', false), 'dark'); assert.strictEqual(D.resolveTheme('light', true), 'light'); assert.strictEqual(D.resolveTheme('auto', false), 'light'); assert.strictEqual(D.resolveTheme('auto', true), 'dark'); assert.strictEqual(D.resolveTheme(undefined, undefined), 'dark');
+  assert.strictEqual(D.resolveTheme('cp2077', false), 'cp2077');
+  assert.strictEqual(D.resolveTheme('liquid-glass', true), 'liquid-glass');
+  assert.strictEqual(D.resolveTheme('nonexistent', true), 'dark');
+});
+test('accent overrides keep contrast readable on both dark and light themes', () => {
+  assert.strictEqual(D.accentVars('theme', 'dark'), null);
+  for (const tid of ['dark', 'light', 'cp2077', 'sakura']) {
+    for (const a of D.ACCENTS.filter((x) => x.color)) {
+      const av = D.accentVars(a.id, tid);
+      assert.ok(D.contrast(av['--accent'], D.THEMES[tid]['--panel']) >= 4.5, tid + '/' + a.id);
+      assert.ok(D.contrast(av['--ink'], av['--accent']) >= 4.5, tid + '/' + a.id + ' ink');
+    }
+  }
 });
 test('palette for auto follows the theme', () => {
   assert.strictEqual(D.paletteFor('opslight').id, 'opslight'); assert.strictEqual(D.paletteFor('zzz', false).id, 'opslight'); assert.strictEqual(D.paletteFor('zzz', true).id, 'opsdark');

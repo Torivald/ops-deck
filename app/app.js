@@ -6822,7 +6822,7 @@ function toggleRow(box, label, hint, get, set) {
 async function settingsDialog(startSection) {
   // [category, icon, [[key, title, search words], ...]]: one entry in a category means the category name is the item
   const SECTIONS = [
-    ['Внешний вид', 'sun', [['look', 'Тема, масштаб и плотность', 'тема светлая тёмная масштаб размер плотность монитор 4k шрифт интерфейса расположение меню слева']]],
+    ['Внешний вид', 'sun', [['look', 'Тема, скины и оформление', 'тема скин светлая тёмная киберпанк cyberpunk dnd матрица liquid glass vscode telegram discord акцент цвет кнопки углы обои фон масштаб плотность монитор 4k шрифт']]],
     ['Разделы', 'layout', [['modes', 'Разделы и расположение', 'разделы режимы docker ansible репозитории файлы журнал переключатель сверху слева']]],
     ['Терминал и шрифты', 'type', [['term', 'Шрифты консоли и редактора', 'шрифт консоль терминал редактор размер палитра цвета jetbrains cascadia fira контраст']]],
     ['Claude', 'sparkle', [['claudeopt', 'Запуск и сессии', 'worktree ветка сессия docker локально'], ['providers', 'Провайдеры', 'провайдер токен api endpoint'], ['manager', 'Менеджер Claude', 'mcp skills плагины claude.md'], ['local', 'Локальные модели', 'ollama модель gpu']]],
@@ -6859,8 +6859,64 @@ async function settingsDialog(startSection) {
       cur = key; state.ui.settingsSection = key; for (const [k, b] of Object.entries(items)) b.classList.toggle('on', k === key);
       pane.textContent = ''; pane.__reopen = null;
       if (key === 'look') {
-        head('Тема, масштаб и плотность', 'Тёмная тема по умолчанию. Масштаб запоминается отдельно для каждого монитора: переставьте окно на другой экран, и размер вернётся к тому, что вы выбрали для него.');
-        choice('Тема', [['dark', 'Тёмная', 'спокойная, один акцент'], ['light', 'Светлая', 'для яркого освещения'], ['auto', 'Как в системе', 'следует за Windows или Linux']], D().theme, (v) => setD({ theme: v }));
+        head('Тема, скины и оформление', 'Тёмная тема Ops Deck стоит по умолчанию. Выберите готовый скин или настройте акцентный цвет, форму кнопок, текстуру и обои как в Telegram и Discord. Масштаб запоминается отдельно для каждого монитора.');
+        const renderThemes = (parent) => {
+          parent.appendChild(el('div', '', 'Тема оформления')).style.cssText = 'font-weight:600;margin-top:6px';
+          const g = el('div', 'theme-grid');
+          const curT = D().theme;
+          const addCard = (id, name, hint, colors) => {
+            const b = el('button', 'theme-card' + (curT === id ? ' on' : ''));
+            b.appendChild(el('span', 'tn', name));
+            if (hint) b.appendChild(el('span', 'th', hint));
+            const bar = el('span', 'theme-bar');
+            for (const c of colors) { const i = el('i'); i.style.background = c; bar.appendChild(i); }
+            b.appendChild(bar);
+            b.onclick = () => { setD({ theme: id }); show(cur); };
+            g.appendChild(b);
+          };
+          addCard('auto', 'Как в системе', 'следует за Windows или Linux', [DZ.THEMES.dark['--bg'], DZ.THEMES.dark['--accent'], DZ.THEMES.light['--bg'], DZ.THEMES.light['--accent']]);
+          for (const tm of DZ.THEME_LIST) {
+            const v = DZ.THEMES[tm.id];
+            addCard(tm.id, tm.name, tm.hint, [v['--bg'], v['--panel'], v['--accent'], v['--ok']]);
+          }
+          parent.appendChild(g);
+        };
+        renderThemes(pane);
+        pane.appendChild(el('div', '', 'Акцентный цвет')).style.cssText = 'font-weight:600;margin-top:8px';
+        pane.appendChild(el('div', 'sub', 'Перекрывает основной цвет кнопок, вкладок и выделения с автоматической проверкой контраста.'));
+        {
+          const row = el('div', 'acc-row');
+          const curA = D().accent || 'theme';
+          for (const a of DZ.ACCENTS) {
+            const b = el('button', 'acc-dot' + (curA === a.id ? ' on' : ''));
+            b.title = a.name; b.setAttribute('aria-label', a.name);
+            b.style.background = a.color || 'conic-gradient(#4cc9b0,#fcee0a,#ff2a6d,#6b7cff,#4cc9b0)';
+            b.onclick = () => { setD({ accent: a.id }); show(cur); };
+            row.appendChild(b);
+          }
+          pane.appendChild(row);
+        }
+        choice('Форма кнопок и углов', DZ.SHAPES.map((s) => [s.id, s.name, s.hint]), D().shape || 'theme', (v) => setD({ shape: v }));
+        choice('Фон и текстура', DZ.BACKGROUNDS.map((b) => [b.id, b.name, b.hint]), D().bgfx || 'theme', (v) => setD({ bgfx: v }));
+        {
+          pane.appendChild(el('div', '', 'Обои и прозрачность панелей')).style.cssText = 'font-weight:600;margin-top:6px';
+          const wr = el('div', 'bar');
+          const wi = el('input'); wi.style.flex = '1'; wi.placeholder = 'путь к картинке (png, jpg, webp) или пусто'; wi.value = D().bgImage || '';
+          wi.onchange = () => { setD({ bgImage: wi.value.trim() }); show(cur); };
+          const wb = el('button', 'btn', '::files Выбрать обои…');
+          wb.onclick = async () => { const f = await pickFile({ title: 'Обои для Ops Deck', filters: [{ name: 'Изображения', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] }); if (!f) return; setD({ bgImage: f }); show(cur); };
+          const wc = el('button', 'btn', 'Убрать');
+          wc.onclick = () => { setD({ bgImage: '' }); show(cur); };
+          wr.append(wi, wb, wc); pane.appendChild(wr);
+          const pr = el('div', 'bar'); pr.style.marginTop = '4px';
+          const curOp = Number(D().panelOpacity ?? 84);
+          pr.appendChild(el('span', 'sub', 'Плотность панелей: ' + curOp + '%'));
+          const sl = el('input'); sl.type = 'range'; sl.min = '55'; sl.max = '98'; sl.value = String(curOp); sl.style.cssText = 'flex:1;max-width:240px;min-height:auto;padding:0;border:0;background:transparent';
+          sl.oninput = () => { setD({ panelOpacity: Number(sl.value) }); pr.firstChild.textContent = 'Плотность панелей: ' + sl.value + '%'; };
+          const rst = el('button', 'btn small ghost', 'Сбросить оформление');
+          rst.onclick = () => { setD({ theme: 'dark', accent: 'theme', shape: 'theme', bgfx: 'theme', bgImage: '', panelOpacity: 84 }); show(cur); };
+          pr.append(sl, rst); pane.appendChild(pr);
+        }
         choice('Масштаб интерфейса', DZ.SCALES.map((v) => [v, v + '%', v === DZ.suggestScale(display.width) ? 'предложено' : '']), curScale(), (v) => setScale(v), 'Для монитора ' + display.id + ': ' + display.width + ' на ' + display.height + ' логических пикселей, масштаб системы ' + Math.round((display.factor || 1) * 100) + '%. Горячие клавиши: Ctrl+Плюс, Ctrl+Минус, Ctrl+0.');
         choice('Плотность', [['auto', 'Авто', 'компактная до FullHD, просторная выше'], ['compact', 'Компактная', 'больше строк на экране'], ['spacious', 'Просторная', 'крупнее отступы']], D().density, (v) => setD({ density: v }));
         choice('Расположение разделов', [['top', 'Сверху', 'переключатель в верхней панели'], ['rail', 'Колонка слева', 'значки как в VS Code'], ['side', 'В боковой панели', 'Хосты и Claude, остальное в меню']], D().nav, (v) => setD({ nav: v }));
@@ -7286,8 +7342,23 @@ async function wizard() {
       dots.textContent = ''; STEPS.forEach((t, i) => { const d = el('span', '', (i + 1) + '. ' + t); d.style.cssText = 'padding:2px 8px;border-radius:999px;' + (i === step ? 'background:var(--raise);color:var(--text)' : ''); dots.appendChild(d); });
       body.textContent = ''; back.style.visibility = step ? 'visible' : 'hidden'; next.textContent = step === STEPS.length - 1 ? 'Готово' : 'Дальше';
       if (step === 0) {
-        body.appendChild(el('div', 'od-sub', 'Всё меняется сразу, так что видно, как будет выглядеть. Позже это же лежит в «Настройки», раздел «Внешний вид».'));
-        opts('Тема', [['dark', 'Тёмная', ''], ['light', 'Светлая', ''], ['auto', 'Как в системе', '']], D().theme, (v) => setD({ theme: v }));
+        body.appendChild(el('div', 'od-sub', 'Всё меняется сразу, так что видно, как будет выглядеть. Позже это же и тонкая настройка цветов, кнопок и обоев лежат в «Настройки», раздел «Внешний вид».'));
+        body.appendChild(el('div', 'od-title', 'Тема оформления'));
+        const tg = el('div', 'theme-grid'); tg.style.maxHeight = '210px'; tg.style.overflow = 'auto';
+        const curT = D().theme;
+        const addWCard = (id, name, hint, colors) => {
+          const b = el('button', 'theme-card' + (curT === id ? ' on' : ''));
+          b.appendChild(el('span', 'tn', name));
+          if (hint) b.appendChild(el('span', 'th', hint));
+          const bar = el('span', 'theme-bar');
+          for (const c of colors) { const i = el('i'); i.style.background = c; bar.appendChild(i); }
+          b.appendChild(bar);
+          b.onclick = () => { setD({ theme: id }); draw(); };
+          tg.appendChild(b);
+        };
+        addWCard('auto', 'Как в системе', 'следует за системой', [DZ.THEMES.dark['--bg'], DZ.THEMES.dark['--accent'], DZ.THEMES.light['--bg'], DZ.THEMES.light['--accent']]);
+        for (const tm of DZ.THEME_LIST) { const v = DZ.THEMES[tm.id]; addWCard(tm.id, tm.name, tm.hint, [v['--bg'], v['--panel'], v['--accent'], v['--ok']]); }
+        body.appendChild(tg);
         opts('Масштаб интерфейса', DZ.SCALES.map((v) => [v, v + '%', v === DZ.suggestScale(display.width) ? 'предложено' : '']), curScale(), (v) => setScale(v));
         body.appendChild(el('div', 'od-sub', 'Экран: ' + display.width + ' на ' + display.height + ' логических пикселей. Если мелко, возьмите на ступень больше; масштаб запоминается отдельно для каждого монитора.'));
       } else if (step === 1) {
@@ -7373,17 +7444,17 @@ function icon() {
 }
 
 /* ---------- design: theme, scale, density, fonts, sections, top bar ---------- */
-const DEFAULTS_D = { theme: 'dark', nav: 'top', density: 'auto', palette: 'auto', uiFont: 'inter', term: { family: 'jetbrains', size: 13 }, edit: { family: 'jetbrains', size: 13 }, modes: DZ.DEFAULT_MODES };
+const DEFAULTS_D = { theme: 'dark', accent: 'theme', shape: 'theme', bgfx: 'theme', bgImage: '', panelOpacity: 84, nav: 'top', density: 'auto', palette: 'auto', uiFont: 'inter', term: { family: 'jetbrains', size: 13 }, edit: { family: 'jetbrains', size: 13 }, modes: DZ.DEFAULT_MODES };
 const D = () => { const d = (state.ui && state.ui.design) || {}; return { ...DEFAULTS_D, ...d, term: { ...DEFAULTS_D.term, ...(d.term || {}) }, edit: { ...DEFAULTS_D.edit, ...(d.edit || {}) } }; };
 const setD = (patch) => { state.ui.design = { ...(state.ui.design || {}), ...patch }; save(); applyDesign(); };
 let display = { id: 'main', width: 1920, height: 1080, factor: 1 };
 const sysDark = () => { try { return window.matchMedia('(prefers-color-scheme: dark)').matches; } catch (e) { return true; } };
 const themeId = () => DZ.resolveTheme(D().theme, sysDark());
-const monacoTheme = () => (themeId() === 'light' ? 'opsdeck-light' : 'opsdeck');
+const monacoTheme = () => (DZ.isThemeDark(themeId()) ? 'opsdeck' : 'opsdeck-light');
 const curScale = () => { const by = (state.ui.design && state.ui.design.scaleBy) || {}; const v = by[display.id]; return DZ.nearestScale(v !== undefined ? v : DZ.suggestScale(display.width)); };
 const setScale = (pct) => { const by = { ...((state.ui.design && state.ui.design.scaleBy) || {}) }; by[display.id] = DZ.nearestScale(pct); setD({ scaleBy: by }); };
-const termPaletteId = () => { const d = D(); return d.palette === 'auto' ? (themeId() === 'light' ? 'opslight' : 'opsdark') : d.palette; };
-const termTheme = () => DZ.paletteFor(termPaletteId(), themeId() !== 'light').theme;
+const termPaletteId = () => { const d = D(); return d.palette === 'auto' ? DZ.themePaletteId(themeId()) : d.palette; };
+const termTheme = () => DZ.paletteFor(termPaletteId(), DZ.isThemeDark(themeId())).theme;
 let sessCount = 0;
 function setSessCount(n) { if (n === sessCount) return; sessCount = n; chrome(); }
 function chrome() {
@@ -7399,6 +7470,27 @@ function applyDesign() {
   const d = D(); const th = themeId(); const root = document.documentElement;
   root.dataset.theme = th; document.body.dataset.theme = th; document.body.dataset.nav = d.nav;
   document.body.dataset.density = d.density === 'auto' ? DZ.densityFor(display.width) : d.density;
+  if (d.shape && d.shape !== 'theme') document.body.dataset.shape = d.shape; else delete document.body.dataset.shape;
+  if (d.bgfx && d.bgfx !== 'theme') document.body.dataset.bgfx = d.bgfx; else delete document.body.dataset.bgfx;
+  const av = DZ.accentVars(d.accent, th);
+  for (const k of ['--accent', '--accent2', '--ink', '--sel', '--selline', '--focus']) {
+    if (av && av[k]) root.style.setProperty(k, av[k]); else root.style.removeProperty(k);
+  }
+  const wall = $('bg-wall');
+  const bgPath = (d.bgImage || '').trim();
+  const op = Math.max(55, Math.min(98, Number(d.panelOpacity ?? 84) || 84));
+  root.style.setProperty('--panel-alpha', op + '%');
+  root.style.setProperty('--term-alpha', Math.min(98, op + 6) + '%');
+  if (wall) {
+    if (bgPath) {
+      const url = /^https?:|^data:|^file:/i.test(bgPath) ? bgPath : encodeURI('file:///' + bgPath.replace(/\\/g, '/').replace(/^\/+/, '')).replace(/#/g, '%23');
+      wall.style.backgroundImage = 'url("' + url.replace(/"/g, '\\"') + '")';
+      document.body.dataset.wall = 'on';
+    } else {
+      wall.style.backgroundImage = '';
+      delete document.body.dataset.wall;
+    }
+  }
   root.style.setProperty('--ui-font', d.uiFont === 'system' ? "'Segoe UI', system-ui, -apple-system, sans-serif" : DZ.UI_FONT);
   root.style.setProperty('--mono-font', DZ.monoCss(d.term.family));
   const tt = termTheme(); root.style.setProperty('--term', tt.background);
