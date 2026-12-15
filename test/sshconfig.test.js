@@ -111,7 +111,12 @@ test('targetOpts: login asked in the tab reaches background ssh, config values a
   assert.deepStrictEqual(targetOpts('a', { user: 'admin' }, { user: 'root' }), []);
   // not in config at all: everything from inventory
   assert.deepStrictEqual(targetOpts('db1', {}, { hostName: '10.0.0.5', port: 2222, user: 'ops', keyFile: 'C:\\k\\id', proxyJump: 'bastion' }),
-    ['-o', 'User=ops', '-o', 'HostName=10.0.0.5', '-o', 'Port=2222', '-o', 'IdentityFile=C:\\k\\id', '-o', 'ProxyJump=bastion']);
+    ['-o', 'User=ops', '-o', 'HostName=10.0.0.5', '-o', 'Port=2222', '-o', 'IdentityFile=C:\\k\\id', '-o', 'IdentitiesOnly=yes', '-o', 'ProxyJump=bastion']);
+  // default SSH key applies unless host has its own key, config key, or password mode
+  assert.deepStrictEqual(targetOpts('x', {}, {}, null, 'C:\\k\\def'), ['-o', 'IdentityFile=C:\\k\\def', '-o', 'IdentitiesOnly=yes']);
+  assert.deepStrictEqual(targetOpts('x', {}, { keyFile: 'C:\\k\\own' }, null, 'C:\\k\\def'), ['-o', 'IdentityFile=C:\\k\\own', '-o', 'IdentitiesOnly=yes']);
+  assert.deepStrictEqual(targetOpts('x', { keyFile: '~/.ssh/cfg' }, {}, null, 'C:\\k\\def'), []);
+  assert.deepStrictEqual(targetOpts('x', {}, { authMode: 'password' }, null, 'C:\\k\\def'), []);
   // fallback user for hosts that are not in the list; values with spaces are never passed
   assert.deepStrictEqual(targetOpts('x', null, null, 'deploy'), ['-o', 'User=deploy']);
   assert.deepStrictEqual(targetOpts('x', {}, { user: 'a b', keyFile: 'k.ppk' }), []);

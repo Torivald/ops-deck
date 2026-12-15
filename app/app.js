@@ -477,7 +477,8 @@ async function resolveHome() {
 }
 // Saves a dropped/pasted/picked file next to the app data (if the browser gives no real path) and returns a path to type.
 async function materialize(file) {
-  if (file.path) return file.path;
+  const realPath = file.path || (desktop && desktop.getPathForFile ? desktop.getPathForFile(file) : '');
+  if (realPath) return realPath;
   const safe = file.name.replace(/[^\p{L}\p{N}._ -]/gu, '_') || 'file';
   const rel = '~/.ops-deck/drops/' + Date.now() + '-' + safe;
   await desktop.fs.mkdir('~/.ops-deck/drops', { recursive: true });
@@ -494,7 +495,30 @@ async function attachFiles(files, tab) {
   for (const f of files) { try { paths.push(await materialize(f)); } catch (e) { permHint(e) || note('Не удалось сохранить файл ' + f.name + ': ' + e.message); } }
   if (paths.length) { tab.term.paste(paths.map((p) => (/\s/.test(p) ? '"' + p + '"' : p)).join(' ') + ' '); focusTabTerm(tab); note('Вставлено путей: ' + paths.length + '. Claude прочитает файл по этому пути.'); }
 }
-function pickFiles() {
+async function pickFile(opts) {
+  if (desktop && desktop.pickFile) {
+    return await desktop.pickFile(opts || {}).catch((e) => { note('Окно выбора файла не открылось: ' + e.message, 8000); return null; });
+  }
+  return new Promise((resolve) => {
+    const fi = document.createElement('input'); fi.type = 'file'; if (opts && opts.multi) fi.multiple = true;
+    fi.onchange = () => {
+      const list = [...(fi.files || [])].map((f) => f.path || (desktop && desktop.getPathForFile ? desktop.getPathForFile(f) : '')).filter(Boolean);
+      resolve(opts && opts.multi ? (list.length ? list : null) : (list[0] || null));
+    };
+    fi.addEventListener('cancel', () => resolve(null));
+    fi.click();
+  });
+}
+async function pickFiles() {
+  if (desktop && desktop.pickFile) {
+    const ps = await desktop.pickFile({ title: 'Прикрепить файлы', multi: true }).catch(() => null);
+    if (ps && ps.length) {
+      const tab = activeTab;
+      if (!tab || !tab.alive) return note('Откройте терминал, куда вставить путь к файлу.');
+      tab.term.paste(ps.map((p) => (/\s/.test(p) ? '"' + p + '"' : p)).join(' ') + ' '); focusTabTerm(tab); note('Вставлено путей: ' + ps.length + '.');
+    }
+    return;
+  }
   const i = document.createElement('input'); i.type = 'file'; i.multiple = true;
   i.onchange = () => attachFiles([...i.files]); i.click();
 }
@@ -737,8 +761,9 @@ async function dockerDialog(startTarget) {
     const grpBtn = el('button', 'btn', 'Проекты: вкл'); grpBtn.onclick = () => { grouped = !grouped; grpBtn.textContent = 'Проекты: ' + (grouped ? 'вкл' : 'выкл'); draw(); };
     const refresh = el('button', 'btn', '::refresh'); refresh.title = 'Обновить'; refresh.onclick = () => load();
     top.append(targetBtn, search, stSel, grpBtn, refresh);
-    const msgBar = el('div', 'bar');
-    const msg = el('div', 'od-sub', ''); msg.style.flex = '1';
+    let daemonDown = false;
+    const msgBar = el('div', 'bar'); msgBar.style.gap = '10px';
+    const msg = el('div', 'od-sub', '');
     const startDkBtn = el('button', 'btn primary small', '::play Запустить Docker'); startDkBtn.style.display = 'none';
     msgBar.append(msg, startDkBtn); box.appendChild(msgBar);
     const listBox = el('div', 'panel'); listBox.style.cssText = 'max-height:38vh;overflow:auto'; box.appendChild(listBox);
@@ -762,11 +787,29 @@ async function dockerDialog(startTarget) {
       msg.textContent = 'Запускаю Docker…';
       let r;
       if (isWin) {
-        const exe = 'C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe';
-        const hasExe = await desktop.fs.exists(exe).catch(() => false);
-        r = hasExe
-          ? await runCmd('cmd.exe', ['/c', 'start', '', exe])
-          : await runCmd('powershell', ['-NoProfile', '-Command', 'Start-Process "Docker Desktop" -ErrorAction SilentlyContinue; if (-not $?) { Start-Service com.docker.service -ErrorAction SilentlyContinue }']);
+        const home = String((await resolveHome()) || '').replace(/[\\/]+$/, '');
+        const cands = [
+          'C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe',
+          ...(home ? [home + '\\AppData\\Local\\Programs\\DockerDesktop\\Docker Desktop.exe', home + '\\AppData\\Local\\Docker\\Docker Desktop.exe'] : []),
+        ];
+        const wh = await runCmd('where', ['docker']);
+        for (const l of (wh.out || '').split(/\r?\n/)) {
+          const p = l.trim();
+          const m = /^(.*)[\\/]resources[\\/]bin[\\/]docker\.exe$/i.exec(p);
+          if (m) cands.unshift(m[1] + '\\Docker Desktop.exe');
+        }
+        let exe = '';
+        for (const c of [...new Set(cands)]) { if (await desktop.fs.exists(c).catch(() => false)) { exe = c; break; } }
+        if (exe) {
+          r = await runCmd('powershell', ['-NoProfile', '-Command', "Start-Process -FilePath '" + exe.replace(/'/g, "''") + "'"]);
+        } else {
+          r = await runCmd('powershell', ['-NoProfile', '-Command', 'Start-Service com.docker.service -ErrorAction Stop']);
+          if (r.code && r.code !== 0) {
+            startDkBtn.disabled = false;
+            msg.textContent = 'Не найден Docker Desktop.exe: запустите Docker вручную.';
+            return;
+          }
+        }
       } else if (/Mac/i.test(navigator.platform || '')) {
         r = await runCmd('open', ['-a', 'Docker']);
       } else {
@@ -790,15 +833,15 @@ async function dockerDialog(startTarget) {
     }
     startDkBtn.onclick = startDockerDaemon;
     async function load() {
-      msg.textContent = 'Загружаю…'; startDkBtn.style.display = 'none';
+      msg.textContent = 'Загружаю…'; daemonDown = false; startDkBtn.style.display = 'none';
       sshOpts = target ? await sshTarget(target) : [];
       if (target === '' && !checkedLocal) { checkedLocal = true; await ensureComponent('docker', 'Для панели на этом компьютере нужен docker.'); }
       const r = await dockerRun(target, DK.cmd('ps'));
       if (!r.out.trim() && r.err.trim()) {
         list = [];
-        const down = DK.isDaemonDown(r.err);
-        startDkBtn.style.display = down ? '' : 'none';
-        msg.textContent = down ? 'Docker не запущен.' : 'Не получилось: ' + firstLine(r.err) + (target ? ' (в фоне нужен вход по ключу)' : '');
+        daemonDown = DK.isDaemonDown(r.err);
+        startDkBtn.style.display = daemonDown ? '' : 'none';
+        msg.textContent = daemonDown ? 'Docker не запущен.' : 'Не получилось: ' + firstLine(r.err) + (target ? ' (в фоне нужен вход по ключу)' : '');
         draw(); return;
       }
       list = DK.parsePs(r.out); msg.textContent = list.length + ' контейнеров, работают: ' + list.filter((c) => c.state === 'running').length; draw();
@@ -828,7 +871,7 @@ async function dockerDialog(startTarget) {
     function draw() {
       listBox.textContent = '';
       const items = DK.filterContainers(list, { state: fstate, text: ftext });
-      if (!items.length) listBox.appendChild(el('div', 'n', 'Ничего не найдено.'));
+      if (!items.length) listBox.appendChild(el('div', 'n', daemonDown ? 'Запустите Docker, чтобы увидеть контейнеры.' : 'Ничего не найдено.'));
       if (!grouped) for (const c of items) listBox.appendChild(rowFor(c));
       else for (const g of DK.groupByProject(items)) {
         const hd = el('div'); hd.style.cssText = 'display:flex;gap:8px;align-items:center;margin-top:4px'; hd.appendChild(el('b', '', g.project || 'Без compose-проекта')); hd.appendChild(el('span', 'n', g.running + '/' + g.items.length));
@@ -905,7 +948,7 @@ async function ansibleRunner(repoPath) {
   const a = acfg(); let kind = a.runner;
   if (kind === 'auto') kind = (await checkComponent('ansible')).state === 'ok' && !isWin ? 'local' : a.image ? 'docker' : isWin ? 'wsl' : a.host ? 'ssh' : 'local';
   const cfgFile = repoPath ? await desktop.fs.exists(joinP(repoPath, 'ansible.cfg')).catch(() => false) : false;
-  let sshKey = (a.sshKey || '').trim(); let knownHosts = '';
+  let sshKey = (a.sshKey || cfg().defaultSshKey || '').trim(); let knownHosts = '';
   if (sshKey) { const home = ((await resolveHome()) || '').replace(/[\\/]+$/, ''); if (/^~(?=[\\/]|$)/.test(sshKey)) sshKey = home + sshKey.slice(1); if (isWin) sshKey = sshKey.replace(/\//g, '\\'); const kh = sshKey.replace(/[\\/][^\\/]*$/, '') + (isWin ? '\\' : '/') + 'known_hosts'; if (await desktop.fs.exists(kh).catch(() => false)) knownHosts = kh; }
   return { kind, image: a.image, host: a.host, cfg: !!cfgFile, sshKey, knownHosts, mounts: [] };
 }
@@ -917,7 +960,12 @@ async function ansibleRunnerDialog() {
     const kinds = [['auto', 'Автоматически'], ['local', isWin ? 'Этот компьютер (если ansible есть в PATH)' : 'Этот компьютер'], ['docker', 'Docker-образ с ansible'], ...(isWin ? [['wsl', 'WSL']] : []), ['ssh', 'Удалённый хост по SSH']];
     const sel = el('select'); for (const [v, t] of kinds) { const o = el('option', '', t); o.value = v; sel.appendChild(o); } sel.value = a.runner; labeled(box, 'Способ', sel);
     const img = labeled(box, 'Docker-образ', el('input'), 'Например адрес образа вашей команды в вашем реестре. В приложении он не зашит: у каждого свой.'); img.value = a.image || '';
-    const key = labeled(box, 'SSH-ключ для контейнера (только чтение)', el('input'), 'Полный путь к закрытому ключу без пароля, например C:\\Users\\вы\\.ssh\\id_rsa. Передаётся в контейнер только для чтения, права исправляются внутри; known_hosts берётся из той же папки. Пусто: ключи не передаются.'); key.value = a.sshKey || '';
+    const keyInA = el('input'); keyInA.style.flex = '1'; keyInA.value = a.sshKey || '';
+    const keyRowA = el('div', 'bar'); const keyBrA = el('button', 'btn small', '::files Обзор…'); keyBrA.type = 'button';
+    keyBrA.onclick = async () => { const home = String((await resolveHome()) || '').replace(/[\\/]+$/, ''); const p = await pickFile({ title: 'Выберите файл SSH-ключа', defaultPath: home ? home + (isWin ? '\\.ssh' : '/.ssh') : undefined }); if (p) keyInA.value = p; };
+    keyRowA.append(keyInA, keyBrA);
+    labeled(box, 'SSH-ключ для контейнера (только чтение)', keyRowA, 'Полный путь к закрытому ключу без пароля, например C:\\Users\\вы\\.ssh\\id_rsa. Передаётся в контейнер только для чтения, права исправляются внутри; known_hosts берётся из той же папки. Пусто: ключи не передаются.');
+    const key = keyInA;
     const names = Object.keys(state.hosts || {}).sort(); const host = el('select'); host.appendChild(Object.assign(el('option', '', '(нет)'), { value: '' })); for (const n of names) { const o = el('option', '', n); o.value = n; host.appendChild(o); } host.value = a.host || ''; labeled(box, 'Хост (управляющий сервер)', host);
     const pm = labeled(box, 'Что считать prod (через запятую)', el('input'), 'Совпадение с тегом хоста, словом в имени хоста или в названии группы inventory. Хосты не из вашего списка SSH тоже проверяются по именам.'); pm.value = (a.prodMarkers || AN.DEFAULT_PROD).join(', ');
     const out = el('div', 'n'); out.style.cssText = 'font-size:12px;white-space:pre-wrap;color:var(--muted)'; box.appendChild(out);
@@ -3361,7 +3409,7 @@ async function sshInfo(alias) {
 async function sshCovers(alias) { return (await sshInfo(alias)).covered; }
 // Background ssh, scp and rsync (Docker, Files, copying, Claude requests) reach the host exactly like the terminal tab:
 // the login asked once, the address, port, key and jump host Ops Deck knows are passed as -o options.
-async function sshTarget(alias) { const info = await sshInfo(alias).catch(() => ({})); return [...(await sshF()), ...SSH.targetOpts(alias, info, state.hosts[alias], (state.ui.sshUsers || {})[alias])]; }
+async function sshTarget(alias) { const info = await sshInfo(alias).catch(() => ({})); return [...(await sshF()), ...SSH.targetOpts(alias, info, state.hosts[alias], (state.ui.sshUsers || {})[alias], cfg().defaultSshKey)]; }
 // Ops Deck's own ssh config (~/.ops-deck/ssh/config): reads ~/.ssh/config first, then the hosts Ops Deck generated.
 // Every ssh, scp and rsync the app starts gets `-F <it>`; ~/.ssh/config and ~/.ssh/config.d are never written.
 // A managed file left in ~/.ssh/config.d by older versions (ours, recognised by its header) moves here once.
@@ -3453,18 +3501,20 @@ async function hostFormDialog({ mode, alias = '', host = {}, folderId = null, in
     row('Способ входа', seg);
 
     const keyWrap = el('div'); keyWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+    const defKey = (cfg().defaultSshKey || '').trim();
     const keySel = el('select');
     const addKeyOpt = (val, lbl) => { const o = el('option', '', lbl); o.value = val; keySel.appendChild(o); };
-    addKeyOpt('', 'По умолчанию (ssh-agent / ~/.ssh)');
+    addKeyOpt('', defKey ? 'По умолчанию (' + defKey.split(/[\\/]/).pop() + ')' : 'По умолчанию (ssh-agent / ~/.ssh)');
     for (const k of keys) addKeyOpt(k.path, k.name + '  (' + k.path + ')');
     addKeyOpt('__custom__', 'Указать свой файл ключа…');
     const keyCustomRow = el('div', 'bar');
     const keyIn = el('input'); keyIn.placeholder = 'Полный путь к файлу ключа'; keyIn.style.flex = '1'; keyIn.value = host.keyFile || info.keyFile || '';
     const keyBrowse = el('button', 'btn small', '::files Обзор…'); keyBrowse.type = 'button';
-    keyBrowse.onclick = () => {
-      const fi = document.createElement('input'); fi.type = 'file';
-      fi.onchange = () => { const f = fi.files && fi.files[0]; if (f && f.path) { keyIn.value = f.path; keySel.value = '__custom__'; syncAuthUi(); } };
-      fi.click();
+    keyBrowse.onclick = async () => {
+      const home = String((await resolveHome()) || '').replace(/[\\/]+$/, '');
+      const def = home ? home + (isWin ? '\\.ssh' : '/.ssh') : undefined;
+      const p = await pickFile({ title: 'Выберите файл SSH-ключа', defaultPath: def });
+      if (p) { keyIn.value = p; keySel.value = '__custom__'; syncAuthUi(); }
     };
     keyCustomRow.append(keyIn, keyBrowse);
     if (keyIn.value) {
@@ -3602,8 +3652,9 @@ async function openSsh(alias, force, forward) {
   let user = info.user || h.user || (state.ui.sshUsers || {})[alias];
   let addr = (force && force.addr) || info.hostName || h.hostName;
   let port = h.port || info.port;
-  let keyFile = h.keyFile || '';
   let authMode = h.authMode || '';
+  const defKey = (cfg().defaultSshKey || '').trim();
+  let keyFile = authMode === 'password' ? '' : (h.keyFile || defKey || '');
   let oncePw = (force && force.oncePw) || '';
   let proxyJump = h.proxyJump || '';
 
@@ -3615,8 +3666,8 @@ async function openSsh(alias, force, forward) {
     user = res.user;
     addr = res.hostName || addr;
     port = res.port;
-    keyFile = res.keyFile;
     authMode = res.authMode;
+    keyFile = authMode === 'password' ? '' : (res.keyFile || defKey || '');
     if (res.user) state.ui.lastUser = res.user;
     if (res.password) {
       if (res.savePassword) await saveToken(hostSecretId(alias), res.password).catch((e) => note('Пароль не сохранён: ' + e.message, 9000));
@@ -3628,7 +3679,7 @@ async function openSsh(alias, force, forward) {
         if (addr) h.hostName = addr;
         h.port = port;
         h.authMode = authMode;
-        h.keyFile = authMode === 'key' ? (keyFile || undefined) : undefined;
+        h.keyFile = authMode === 'key' ? (res.keyFile || undefined) : undefined;
         h.authChosen = true;
       } else if (user) {
         (state.ui.sshUsers = state.ui.sshUsers || {})[alias] = user;
@@ -5607,7 +5658,8 @@ async function pickDirectory(title) {
     i.onchange = async () => {
       const files = [...i.files]; if (!files.length) return resolve(null);
       const rel0 = files[0].webkitRelativePath; const top = rel0.split('/')[0];
-      if (files[0].path) { const p = files[0].path; return resolve({ path: p.slice(0, p.length - (rel0.length - top.length)), snapshot: false }); }
+      const p0 = files[0].path || (desktop && desktop.getPathForFile ? desktop.getPathForFile(files[0]) : '');
+      if (p0) { return resolve({ path: p0.slice(0, p0.length - (rel0.length - top.length)), snapshot: false }); }
       const home = await resolveHome();
       const root = '~/.ops-deck/inventories/' + top.replace(/[^\p{L}\p{N}._ -]/gu, '_');
       let n = 0;
@@ -6904,6 +6956,20 @@ async function settingsDialog(startSection) {
       else if (key === 'int') embedded(integrationsDialog);
       else if (key === 'hosts') {
         head('Импорт и ssh-конфиг', 'Все источники хостов сливаются в один список: одинаковые адреса и имена объединяются, спорные пары идут в «Проверить совпадения». Ваши ~/.ssh/config, inventory и SecureCRT не меняются.');
+        {
+          const r = el('div'); r.style.cssText = 'display:flex;flex-direction:column;gap:4px';
+          r.appendChild(el('span', '', 'SSH-ключ по умолчанию'));
+          const row = el('div', 'bar'); row.style.cssText = 'display:flex;gap:6px;align-items:center';
+          const p = el('input'); p.style.cssText = 'flex:1'; p.placeholder = 'пусто: используется ssh-agent / ~/.ssh'; p.value = cfg().defaultSshKey || ''; p.setAttribute('aria-label', 'SSH-ключ по умолчанию');
+          p.onchange = () => { const v = p.value.trim(); if (v) cfg().defaultSshKey = v; else delete cfg().defaultSshKey; save(); };
+          const pick = el('button', 'btn', '::files Выбрать…');
+          const clr = el('button', 'btn', 'Сбросить');
+          pick.onclick = async () => { const home = String((await resolveHome()) || '').replace(/[\\/]+$/, ''); const f = await pickFile({ title: 'SSH-ключ по умолчанию', defaultPath: home ? home + (isWin ? '\\.ssh' : '/.ssh') : undefined }); if (!f) return; cfg().defaultSshKey = f; save(); p.value = f; note('Ключ по умолчанию сохранён: ' + f, 5000); };
+          clr.onclick = () => { delete cfg().defaultSshKey; save(); p.value = ''; note('Ключ по умолчанию сброшен.', 4000); };
+          row.append(p, pick, clr); r.appendChild(row);
+          const hh = el('span', '', 'Используется для SSH, диагностики, Docker, файлов и Ansible, если для конкретного хоста не задан свой ключ, запись в ~/.ssh/config или вход по паролю.'); hh.style.cssText = 'font-size:11.5px;color:var(--muted)'; r.appendChild(hh);
+          pane.appendChild(r);
+        }
         action('Из ~/.ssh/config', 'Хосты из вашего ssh-конфига и подключённых config.d.', 'Импорт', importSsh);
         action('Из ansible inventory', 'Папка inventories: группы, имена, адреса, переменные.', 'Выбрать папку', updateFromAnsible);
         action('Из SecureCRT', 'Сессии SecureCRT, сопоставление с хостами inventory.', 'Импорт', importSecureCrt);
@@ -7238,6 +7304,20 @@ async function wizard() {
         toolChecks().then((list) => { tools.textContent = ''; for (const t of list) { const d = el('div'); d.innerHTML = IC.svg(t.ok ? 'check' : 'x', 14) + ' <b>' + esc(t.name) + '</b> ' + esc(t.ok ? t.text.slice(0, 50) : t.why); d.style.color = t.ok ? 'var(--ok)' : 'var(--muted)'; tools.appendChild(d); } });
         const row = el('div'); row.classList.add('bar'); const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; row.appendChild(b); };
         mk('Импорт из ~/.ssh/config', () => aside(box, importSsh)); mk('Папка с ansible inventory', () => aside(box, updateFromAnsible)); mk('Импорт SecureCRT', () => aside(box, importSecureCrt)); mk('Jira, GitLab, GitHub', () => aside(box, integrationsDialog)); mk('Подготовить VS Code', () => aside(box, prepareVSCode)); body.appendChild(row);
+        {
+          const r = el('div'); r.style.cssText = 'display:flex;flex-direction:column;gap:4px;margin-top:4px';
+          r.appendChild(el('span', '', 'SSH-ключ по умолчанию (необязательно)'));
+          const kr = el('div', 'bar'); kr.style.cssText = 'display:flex;gap:6px;align-items:center';
+          const kp = el('input'); kp.style.cssText = 'flex:1'; kp.placeholder = 'пусто: используется ssh-agent / ~/.ssh'; kp.value = cfg().defaultSshKey || ''; kp.setAttribute('aria-label', 'SSH-ключ по умолчанию');
+          kp.onchange = () => { const v = kp.value.trim(); if (v) cfg().defaultSshKey = v; else delete cfg().defaultSshKey; save(); };
+          const kb = el('button', 'btn', '::files Выбрать…');
+          kb.onclick = async () => { const home = String((await resolveHome()) || '').replace(/[\\/]+$/, ''); const f = await pickFile({ title: 'SSH-ключ по умолчанию', defaultPath: home ? home + (isWin ? '\\.ssh' : '/.ssh') : undefined }); if (!f) return; cfg().defaultSshKey = f; save(); kp.value = f; };
+          const kc = el('button', 'btn', 'Сбросить');
+          kc.onclick = () => { delete cfg().defaultSshKey; save(); kp.value = ''; };
+          kr.append(kp, kb, kc); r.appendChild(kr);
+          const kh = el('span', '', 'Будет подставляться для всех хостов, у которых не задан свой ключ или вход по паролю.'); kh.style.cssText = 'font-size:11.5px;color:var(--muted)'; r.appendChild(kh);
+          body.appendChild(r);
+        }
       } else {
         body.appendChild(el('div', 'od-sub', 'Провайдер и доступ Claude к хостам.'));
         const row = el('div'); row.classList.add('bar'); const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; row.appendChild(b); };

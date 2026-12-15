@@ -245,14 +245,17 @@ function suggestHostMasks(hosts, existing = [], min = 3) {
 // interactive tab does: what ~/.ssh/config already says is left to ssh, what only Ops Deck knows (login asked once,
 // address, port, key and jump host from inventory or SecureCRT) is passed as `-o Key=Value`, which ssh, scp, sftp and
 // rsync -e all understand. info: sshInfo() result ({user, hostName, port, proxyJump, keyFile}); host: state.hosts record.
-function targetOpts(alias, info, host, fallbackUser) {
+function targetOpts(alias, info, host, fallbackUser, defaultKey) {
   const i = info || {}; const h = host || {}; const o = [];
   const ok = (v) => v !== undefined && v !== null && String(v) !== '' && !/[\s"'\0]/.test(String(v));
   const user = h.user || fallbackUser;
   if (!i.user && ok(user)) o.push('-o', 'User=' + user);
   if (!i.hostName && ok(h.hostName) && h.hostName !== alias) o.push('-o', 'HostName=' + h.hostName);
   if (!i.port && ok(h.port) && String(h.port) !== '22') o.push('-o', 'Port=' + h.port);
-  if (!i.keyFile && ok(h.keyFile) && !/\.ppk$/i.test(h.keyFile)) o.push('-o', 'IdentityFile=' + h.keyFile);
+  const effKey = h.authMode === 'password' ? '' : (h.keyFile || defaultKey || '');
+  if (!i.keyFile && effKey && !/[\r\n"'\0]/.test(String(effKey)) && !/\.ppk$/i.test(effKey)) {
+    o.push('-o', 'IdentityFile=' + effKey, '-o', 'IdentitiesOnly=yes');
+  }
   if (!i.proxyJump && ok(h.proxyJump)) o.push('-o', 'ProxyJump=' + h.proxyJump);
   return o;
 }

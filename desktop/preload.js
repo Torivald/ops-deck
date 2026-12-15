@@ -71,6 +71,8 @@ const desktop = {
   debug: (() => { const st = ipcRenderer.sendSync('debug:state') || { on: false }; return { on: !!st.on, file: st.file || '', log: (kind, msg, extra) => { if (st.on) ipcRenderer.send('debug:log', kind, msg, extra); }, openFolder: () => call('debug:open') }; })(),
   Menu: { popup: menuPopup },
   pickDirectory: (o) => call('dialog:pickDir', o || {}),
+  pickFile: (o) => call('dialog:pickFile', o || {}),
+  getPathForFile: (f) => { try { return webUtils.getPathForFile(f) || ''; } catch (e) { return ''; } },
   window: {
     setOptions: (o) => call('win:setOptions', o),
     setZoom: (f) => call('win:zoom', f),

@@ -93,8 +93,15 @@ ipcMain.on('debug:state', (e) => { e.returnValue = dbg ? { on: true, file: dbg.f
 ipcMain.on('debug:log', (_e, kind, msg, extra) => dlog(String(kind || 'ui').slice(0, 10), String(msg || '').slice(0, 4000), extra ? DL.clip(String(extra), 8000) : undefined));
 // Native folder picker: <input webkitdirectory> shows the system dialog titled «Upload» (GTK) and reads every file of the folder.
 ipcMain.handle('dialog:pickDir', (e, o) => wrap(async () => {
-  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender) || win, { title: String((o && o.title) || 'Выберите папку'), buttonLabel: 'Выбрать', defaultPath: (o && o.defaultPath) || undefined, properties: ['openDirectory', 'createDirectory'] });
+  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender) || win, { title: String((o && o.title) || 'Выберите папку'), buttonLabel: 'Выбрать', defaultPath: (o && o.defaultPath) || undefined, properties: ['openDirectory', 'createDirectory', 'showHiddenFiles'] });
   return r.canceled || !r.filePaths.length ? null : r.filePaths[0];
+}));
+ipcMain.handle('dialog:pickFile', (e, o) => wrap(async () => {
+  const multi = !!(o && o.multi);
+  const props = ['openFile', 'showHiddenFiles', ...(multi ? ['multiSelections'] : [])];
+  const r = await dialog.showOpenDialog(BrowserWindow.fromWebContents(e.sender) || win, { title: String((o && o.title) || 'Выберите файл'), buttonLabel: 'Выбрать', defaultPath: (o && o.defaultPath) || undefined, properties: props });
+  if (r.canceled || !r.filePaths.length) return null;
+  return multi ? r.filePaths : r.filePaths[0];
 }));
 ipcMain.handle('debug:open', () => wrap(async () => { if (dbg) await require('electron').shell.openPath(dbg.dir); }));
 
