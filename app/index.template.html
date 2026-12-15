@@ -256,7 +256,9 @@ input[type=radio]{accent-color:var(--accent)}
 .dg-lines{display:flex;flex-direction:column;gap:4px;font-size:12.5px;line-height:1.5}
 .dg-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .dg-muted{color:var(--muted)}
-.dg-note{margin-left:auto;font-size:11px;color:var(--faint)}
+.dg-body{display:flex;flex-direction:column;gap:8px;overflow:auto;min-height:180px;padding-right:4px}
+.dg-body>*{flex-shrink:0}
+.dg-note{margin-left:auto;font-size:11px;color:var(--faint);white-space:normal;text-align:right;max-width:100%}
 </style>
 </head>
 <body data-nav="top" data-density="compact" data-theme="dark">

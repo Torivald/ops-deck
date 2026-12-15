@@ -3817,7 +3817,7 @@ async function diagnoseHost(alias) {
     const sp = el('span'); sp.style.flex = '1';
     const xBtn = el('button', 'btn small ghost', '::x'); xBtn.title = 'Закрыть'; xBtn.onclick = () => close(null);
     top.append(title, sp, xBtn);
-    const body = el('div'); body.style.cssText = 'display:flex;flex-direction:column;gap:8px;overflow:auto;min-height:180px;padding-right:2px';
+    const body = el('div', 'dg-body');
     const foot = el('div', 'od-foot'); foot.style.cssText = 'justify-content:flex-start;flex-wrap:wrap;align-items:center';
     const again = el('button', 'btn', '::refresh Обновить');
     const cp = el('button', 'btn', '::copy Копировать сводку'); cp.disabled = true;
@@ -4045,17 +4045,18 @@ async function diagnoseHost(alias) {
             const hd2 = el('div', 'dg-line');
             hd2.append(el('span', 'dg-pill err mono', fl.unit), el('span', 'dg-muted', 'последние строки лога'));
             const pre = el('pre', 'od-code mono', maskLines(fl.lines.join('\n')));
-            pre.style.cssText = 'max-height:14vh;overflow:auto;margin:2px 0 4px;white-space:pre-wrap;font-size:11px';
+            pre.style.cssText = 'flex:0 0 auto;max-height:20vh;overflow:auto;margin:2px 0 4px;white-space:pre-wrap;font-size:11px';
             body.append(hd2, pre);
           }
         }
         if (d.errors.length) {
           const det = el('details');
+          det.style.flex = '0 0 auto';
           if (!d.critLogs.length && d.errors.length <= 8) det.open = true;
           const sm = el('summary', 'dg-muted', 'Последние ошибки журнала (err, ' + d.errors.length + ')');
           sm.style.cssText = 'cursor:pointer;font-size:12px;margin-top:2px';
           const pre = el('pre', 'od-code mono', maskLines(d.errors.join('\n')));
-          pre.style.cssText = 'max-height:22vh;overflow:auto;margin:6px 0 0;white-space:pre-wrap;font-size:11px';
+          pre.style.cssText = 'flex:0 0 auto;max-height:22vh;overflow:auto;margin:6px 0 0;white-space:pre-wrap;font-size:11px';
           det.append(sm, pre); body.appendChild(det);
         }
       }
