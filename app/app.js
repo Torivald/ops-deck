@@ -419,14 +419,16 @@ async function nativeClipboardImage() {
   shotErr += isWin ? ' нативный способ не сработал' : ' нет изображения в буфере или не установлен wl-clipboard (Wayland) / xclip (X11)';
   return '';
 }
-async function pasteScreenshot(tab) {
+async function pasteScreenshot(tab, opts) {
   tab = tab || activeTab; shotErr = '';
-  if (!tab || !tab.alive) { note('Откройте терминал, куда вставить скриншот.'); return false; }
+  const silent = !!(opts && opts.silent);
+  if (!tab || !tab.alive) { if (!silent) note('Откройте терминал, куда вставить скриншот.'); return false; }
+  let sawNonImage = false;
   try {
     const items = await navigator.clipboard.read();
     for (const it of items) {
       const type = it.types.find((t) => t.startsWith('image/'));
-      if (!type) continue;
+      if (!type) { if (it.types && it.types.length) sawNonImage = true; continue; }
       const blob = await it.getType(type);
       const ext = type.split('/')[1].replace('jpeg', 'jpg') || 'png';
       const f = new File([blob], 'screenshot-' + new Date().toISOString().replace(/[:.]/g, '-') + '.' + ext, { type });
@@ -434,13 +436,26 @@ async function pasteScreenshot(tab) {
     }
     shotErr = 'браузерный буфер: изображения нет';
   } catch (e) { permHint(e); shotErr = 'браузерный буфер: ' + (e.message || e); }
+  if (sawNonImage) return false;
   const p = await nativeClipboardImage();
   if (p) { tab.term.paste((/\s/.test(p) ? '"' + p + '"' : p) + ' '); tab.term.focus(); note('Скриншот сохранён и вставлен: ' + p, 8000); return true; }
   return false;
 }
-async function pasteInto(tab) {
-  if (await pasteScreenshot(tab)) return;
-  try { const t = await navigator.clipboard.readText(); if (t && tab.alive) tab.term.paste(t); } catch (e) { note('Вставка из буфера недоступна: нажмите Ctrl+V в терминале.'); }
+function focusTabTerm(tab) {
+  if (!tab || !tab.term) return;
+  try { tab.term.focus(); } catch (e) { /* ignore */ }
+  setTimeout(() => { try { tab.term.focus(); } catch (e) { /* ignore */ } }, 0);
+}
+async function pasteInto(tab, opts) {
+  tab = tab || activeTab;
+  const silent = !!(opts && opts.silent);
+  if (!tab || !tab.alive) return false;
+  if (await pasteScreenshot(tab, { silent })) { focusTabTerm(tab); return true; }
+  try {
+    const t = await navigator.clipboard.readText();
+    if (t && tab.alive) { tab.term.paste(t); focusTabTerm(tab); return true; }
+  } catch (e) { if (!silent) note('Вставка из буфера недоступна: нажмите Ctrl+V в терминале.'); }
+  return false;
 }
 // Selected text from one terminal goes to another one as a paste (never with Enter, so the user checks it first).
 function sendSelection(from, to, what) {
@@ -474,7 +489,7 @@ async function attachFiles(files, tab) {
   if (!tab || !tab.alive) return note('Откройте терминал, куда вставить путь к файлу.');
   const paths = [];
   for (const f of files) { try { paths.push(await materialize(f)); } catch (e) { permHint(e) || note('Не удалось сохранить файл ' + f.name + ': ' + e.message); } }
-  if (paths.length) { tab.term.paste(paths.map((p) => (/\s/.test(p) ? '"' + p + '"' : p)).join(' ') + ' '); tab.term.focus(); note('Вставлено путей: ' + paths.length + '. Claude прочитает файл по этому пути.'); }
+  if (paths.length) { tab.term.paste(paths.map((p) => (/\s/.test(p) ? '"' + p + '"' : p)).join(' ') + ' '); focusTabTerm(tab); note('Вставлено путей: ' + paths.length + '. Claude прочитает файл по этому пути.'); }
 }
 function pickFiles() {
   const i = document.createElement('input'); i.type = 'file'; i.multiple = true;
@@ -505,20 +520,23 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     if (ev.shiftKey && k === 'd') { toggleDock(); return false; }
     if ((k === 'c' && (term.hasSelection() || ev.shiftKey))) { copyText(term.getSelection()); return false; }
     if (k === 'v' && ev.shiftKey) { pasteInto(tab); return false; }
-    if (k === 'v' && !ev.shiftKey) { pasteScreenshot(tab).then((ok) => { if (!ok) pasteInto(tab); }); return false; }
+    if (k === 'v' && !ev.shiftKey) { pasteInto(tab); return false; }
     return true;
   });
   host.addEventListener('mouseup', () => { if (term.hasSelection()) copyText(term.getSelection()); });
-  host.addEventListener('contextmenu', (e) => {
+  host.addEventListener('contextmenu', async (e) => {
     e.preventDefault();
+    e.stopPropagation();
+    const at = { x: e.clientX, y: e.clientY };
+    if (!e.shiftKey && tab.alive && await pasteInto(tab, { silent: true })) return;
     desktop.Menu.popup([
-      { label: 'Копировать', enabled: term.hasSelection(), click: () => copyText(term.getSelection()) },
+      { label: 'Копировать', enabled: term.hasSelection(), click: () => { copyText(term.getSelection()); focusTabTerm(tab); } },
       { label: 'Вставить (текст или скриншот)', click: () => pasteInto(tab) },
-      { label: 'Вставить скриншот из буфера', click: () => pasteScreenshot(tab).then((ok) => { if (!ok) note('Картинку из буфера получить не удалось.' + shotErr, 15000); }) },
+      { label: 'Вставить скриншот из буфера', click: () => pasteScreenshot(tab).then((ok) => { if (!ok) note('Картинку из буфера получить не удалось.' + shotErr, 15000); else focusTabTerm(tab); }) },
       { label: 'Прикрепить файл…', click: pickFiles },
       ...(dockTab && state.ui.dockOn ? [{ label: tab.docked ? 'Выделенное → в терминал хоста  (Ctrl+Shift+L)' : 'Выделенное → в Claude рядом  (Ctrl+Shift+L)', enabled: term.hasSelection(), click: tab.docked ? toConsole : toClaude }] : []),
-      { label: 'Очистить экран', click: () => term.clear() },
-    ]).catch(() => {});
+      { label: 'Очистить экран', click: () => { term.clear(); focusTabTerm(tab); } },
+    ], at).catch(() => {});
   });
   host.addEventListener('paste', (e) => { const fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); e.stopPropagation(); attachFiles([...fs], tab); } }, true);
   // Absolute cwd goes to the pty; a relative one is applied by `cd` in the shell (shells start in the home folder).
@@ -4766,12 +4784,20 @@ async function addProjectFrom(dir) {
 }
 function projectMenu(v) {
   const p = v.user;
-  if (!p) return desktop.Menu.popup([{ label: 'Открыть папку в VS Code', click: () => openFolderInCode(v.dir) }, { label: 'Новый claude в этой папке', click: () => launchProject({ name: v.name, dir: v.dir, extraDirs: [], provider: 'claude' }) }, { label: 'Сделать проектом (с доп. папками и провайдером)…', click: () => addProjectFrom(v.dir) }, ...(v.sessions.length ? [{ type: 'separator' }, { label: 'Перенести все сессии (' + v.sessions.length + ') в', submenu: moveMenuItems(v.sessions, v.key) }, { label: 'Удалить все сессии (' + v.sessions.length + ')…', icon: 'trash', click: () => deleteSessions(v.sessions, 'Удалить все сессии «' + v.name + '»?') }] : [])]).catch(() => {});
+  const ps = Object.values(providers());
+  if (!p) {
+    const openAi = ps.length <= 5
+      ? ps.map((pr) => ({ label: 'Новый чат · ' + pr.name, click: () => launchProject({ name: v.name, dir: v.dir, extraDirs: [], provider: pr.id }) }))
+      : [{ label: 'Новый чат в этой папке', submenu: ps.map((pr) => ({ label: pr.name, click: () => launchProject({ name: v.name, dir: v.dir, extraDirs: [], provider: pr.id }) })) }];
+    return desktop.Menu.popup([{ label: 'Открыть папку в VS Code', click: () => openFolderInCode(v.dir) }, { type: 'separator' }, ...openAi, { type: 'separator' }, { label: 'Сделать проектом (с доп. папками и провайдером)…', click: () => addProjectFrom(v.dir) }, ...(v.sessions.length ? [{ type: 'separator' }, { label: 'Перенести все сессии (' + v.sessions.length + ') в', submenu: moveMenuItems(v.sessions, v.key) }, { label: 'Удалить все сессии (' + v.sessions.length + ')…', icon: 'trash', click: () => deleteSessions(v.sessions, 'Удалить все сессии «' + v.name + '»?') }] : [])]).catch(() => {});
+  }
+  const defPid = p.provider || defaultProviderId();
   desktop.Menu.popup([
-    { label: 'Запустить', click: () => launchProject(p) },
+    { label: 'Запустить (' + provName(defPid) + ')', click: () => launchProject(p) },
+    ...(ps.length > 1 ? [{ label: 'Запустить в другом агенте', submenu: ps.map((pr) => ({ label: pr.name, click: () => launchProject({ ...p, provider: pr.id }) })) }] : []),
     { label: 'Открыть в VS Code', click: () => openFolderInCode(p.dir, p) },
     ...(p.promptFile ? [{ label: 'Новый чат с задачей (' + p.promptFile.split('/').pop() + ')', click: () => launchProject(p, null, true) }] : []),
-    { label: 'Провайдер проекта: ' + provName(p.provider || 'claude') + '…', click: async () => { const to = await pickProvider('Провайдер проекта «' + p.name + '»', p.provider || 'claude'); if (to) { p.provider = to; save(); renderSessions(); } } },
+    { label: 'Провайдер проекта: ' + provName(defPid) + '…', click: async () => { const to = await pickProvider('Провайдер проекта «' + p.name + '»', defPid); if (to) { p.provider = to; save(); renderSessions(); } } },
     { label: 'Интеграции проекта…', click: () => bindDialog(p, 'Интеграции для «' + p.name + '»') },
     { type: 'separator' },
     ...(v.sessions.length ? [{ label: 'Перенести все сессии (' + v.sessions.length + ') в', submenu: moveMenuItems(v.sessions, v.key) }] : []),
@@ -6759,7 +6785,7 @@ async function main() {
   desktop = await claude.use('desktop').catch(() => null);
   if (!desktop?.fs || !desktop?.pty) return gate();
   // Every menu of the app is drawn in the app's own style (the system menu looked foreign next to it).
-  desktop = { ...desktop, Menu: { ...(desktop.Menu || {}), popup: (items) => htmlMenu(items) } };
+  desktop = { ...desktop, Menu: { ...(desktop.Menu || {}), popup: (items, at) => htmlMenu(items, at) } };
   isWin = (await desktop.os.platform().catch(() => '')) === 'win32';
   desktop.app.dock.setIcon(icon()).catch(() => {});
   desktop.window.setOptions({ width: 1280, height: 800, minWidth: 900, minHeight: 560 }).catch(() => {});
