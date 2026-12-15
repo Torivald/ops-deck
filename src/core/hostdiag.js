@@ -3,10 +3,12 @@
 // Everything here only builds read-only shell text; the app runs it through the user's own ssh.
 
 const MARK = '@@OPSDECK@@';
-// One line of POSIX sh. Reads only: no writes, no sudo, no secrets (journal messages are masked by the caller).
+// One line of POSIX sh. Reads only: no writes, no secrets (journal messages are masked by the caller).
+// Uses passwordless `sudo -n` automatically when available so restricted journalctl/dmesg/docker reads succeed.
 const DIAG_CMD = [
+  'S=""; [ "$(id -u)" -ne 0 ] && sudo -n true 2>/dev/null && S="sudo -n"',
   'echo "' + MARK + 'os"; (. /etc/os-release 2>/dev/null && echo "$PRETTY_NAME"); uname -r; uptime',
-  'echo "' + MARK + 'meta"; (. /etc/os-release 2>/dev/null && printf "id=%s\\nver=%s\\n" "$ID" "$VERSION_ID"); printf "arch=%s\\nhost=%s\\nvirt=%s\\nboot=%s\\nupsec=%s\\nreboot=%s\\n" "$(uname -m 2>/dev/null)" "$(hostname -f 2>/dev/null || hostname 2>/dev/null)" "$(systemd-detect-virt 2>/dev/null || echo none)" "$(uptime -s 2>/dev/null)" "$(cut -d. -f1 /proc/uptime 2>/dev/null)" "$([ -f /var/run/reboot-required ] && echo 1 || echo 0)"; printf "model=%s\\n" "$(sed -n "s/^model name[[:space:]]*:[[:space:]]*//p" /proc/cpuinfo 2>/dev/null | head -1)"; printf "latestk=%s\\n" "$(ls -1 /boot/vmlinuz-* 2>/dev/null | sed "s|.*/vmlinuz-||" | sort -V | tail -1)"',
+  'echo "' + MARK + 'meta"; (. /etc/os-release 2>/dev/null && printf "id=%s\\nver=%s\\n" "$ID" "$VERSION_ID"); printf "arch=%s\\nhost=%s\\nvirt=%s\\nboot=%s\\nupsec=%s\\nreboot=%s\\nlogperm=%s\\n" "$(uname -m 2>/dev/null)" "$(hostname -f 2>/dev/null || hostname 2>/dev/null)" "$(systemd-detect-virt 2>/dev/null || echo none)" "$(uptime -s 2>/dev/null)" "$(cut -d. -f1 /proc/uptime 2>/dev/null)" "$([ -f /var/run/reboot-required ] && echo 1 || echo 0)" "$( ([ -n "$S" ] || [ "$(id -u)" -eq 0 ] || id -Gn 2>/dev/null | grep -qwE "adm|systemd-journal|wheel") && echo ok || echo restricted )"; printf "model=%s\\n" "$(sed -n "s/^model name[[:space:]]*:[[:space:]]*//p" /proc/cpuinfo 2>/dev/null | head -1)"; printf "latestk=%s\\n" "$(ls -1 /boot/vmlinuz-* 2>/dev/null | sed "s|.*/vmlinuz-||" | sort -V | tail -1)"',
   'echo "' + MARK + 'cpu"; nproc 2>/dev/null; cat /proc/loadavg 2>/dev/null',
   'echo "' + MARK + 'mem"; free -m 2>/dev/null | sed -n "1,3p"',
   'echo "' + MARK + 'disk"; df -PT -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null',
@@ -16,11 +18,12 @@ const DIAG_CMD = [
   'echo "' + MARK + 'who"; who 2>/dev/null | head -10',
   'echo "' + MARK + 'topmem"; ps -eo comm=,rss= --sort=-rss 2>/dev/null | head -6',
   'echo "' + MARK + 'failed"; systemctl --failed --no-legend --plain 2>/dev/null | head -20',
-  'echo "' + MARK + 'faillogs"; for u in $(systemctl --failed --no-legend --plain 2>/dev/null | awk \'{print $1}\' | head -3); do echo "UNIT\t$u"; journalctl -u "$u" -n 5 --no-pager -q 2>/dev/null | cut -c1-240; done',
-  'echo "' + MARK + 'syserr"; journalctl -p emerg..crit --since "24 hours ago" -n 15 --no-pager -q -o short-iso 2>/dev/null | cut -c1-260; (dmesg -T --level=emerg,alert,crit,err 2>/dev/null || dmesg --level=emerg,alert,crit,err 2>/dev/null) | grep -iE "oom|out of memory|i/o error|read-only file system|ext4-fs error|xfs.*error|call trace|segfault|no space left" | tail -10 | cut -c1-260',
-  'echo "' + MARK + 'errors"; (journalctl -p err --since "24 hours ago" -n 25 --no-pager -q -o short-iso 2>/dev/null || journalctl -p err -n 20 --no-pager -q 2>/dev/null || grep -iE "crit|fatal|error|oom|segfault" /var/log/syslog /var/log/messages 2>/dev/null | tail -20) | cut -c1-260',
+  'echo "' + MARK + 'faillogs"; for u in $(systemctl --failed --no-legend --plain 2>/dev/null | awk \'{print $1}\' | head -3); do echo "UNIT\t$u"; $S journalctl -u "$u" -n 5 --no-pager -q 2>/dev/null | cut -c1-240; done',
+  'echo "' + MARK + 'syserr"; $S journalctl -p emerg..crit --since "24 hours ago" -n 15 --no-pager -q -o short-iso 2>/dev/null | cut -c1-260; ($S dmesg -T --level=emerg,alert,crit,err 2>/dev/null || $S dmesg --level=emerg,alert,crit,err 2>/dev/null) | grep -iE "oom|out of memory|i/o error|read-only file system|ext4-fs error|xfs.*error|call trace|segfault|no space left" | tail -10 | cut -c1-260',
+  'echo "' + MARK + 'errors"; ($S journalctl -p err --since "24 hours ago" -n 25 --no-pager -q -o short-iso 2>/dev/null || $S journalctl -p err -n 20 --no-pager -q 2>/dev/null || $S grep -iE "crit|fatal|error|oom|segfault" /var/log/syslog /var/log/messages 2>/dev/null | tail -20) | cut -c1-260',
   'echo "' + MARK + 'ports"; (ss -tlnH 2>/dev/null || netstat -tln 2>/dev/null) | head -40',
-  'echo "' + MARK + 'docker"; docker ps --format "{{.Names}}\\t{{.Status}}" 2>/dev/null | head -30',
+  'echo "' + MARK + 'docker"; $S docker ps --format "{{.Names}}\\t{{.Status}}" 2>/dev/null | head -30',
+  'echo "' + MARK + 'dockerstat"; $S docker ps -a -q 2>/dev/null | head -30 | xargs -r $S docker inspect --format "{{.Name}}|{{.State.Status}}|{{.State.OOMKilled}}|{{.RestartCount}}|{{.State.ExitCode}}|{{.State.StartedAt}}" 2>/dev/null',
   'echo "' + MARK + 'end"',
 ].join('; ');
 
@@ -94,6 +97,7 @@ function parseDiag(text, now) {
     disks: [], inodes: [], ifaces: [], gateway: '',
     tz: '', ntpSynced: null, ntpService: '',
     sessions: [], topMem: [],
+    logsRestricted: false,
     failed: [], failLogs: [], sysErrors: [], critLogs: [], svcErrors: [], errors: [], ports: [], containers: [],
     ok: Object.keys(s).length > 0,
   };
@@ -104,7 +108,7 @@ function parseDiag(text, now) {
   r.osEol = checkOsEol(r.osId, r.osVersion, now);
   r.arch = meta.arch || ''; r.hostname = meta.host || ''; r.virt = meta.virt && meta.virt !== 'none' ? meta.virt : '';
   r.bootAt = meta.boot || ''; r.uptimeSec = parseInt(meta.upsec, 10) || 0;
-  r.cpuModel = meta.model || ''; r.rebootRequired = meta.reboot === '1'; r.latestKernel = meta.latestk || '';
+  r.cpuModel = meta.model || ''; r.rebootRequired = meta.reboot === '1'; r.latestKernel = meta.latestk || ''; r.logsRestricted = meta.logperm === 'restricted';
   const cpu = (s.cpu || []).filter(Boolean); r.cores = parseInt(cpu[0], 10) || 0; if (cpu[1]) r.load = cpu[1].split(/\s+/).slice(0, 3).map(num);
   for (const l of s.mem || []) {
     const p = l.trim().split(/\s+/);
@@ -166,7 +170,19 @@ function parseDiag(text, now) {
   }
   r.svcErrors = [...svcMap.values()].sort((a, b) => b.crit - a.crit || b.count - a.count);
   r.ports = (s.ports || []).map((l) => { const p = l.trim().split(/\s+/); return p.find((x) => /:\d+$/.test(x)) || ''; }).filter(Boolean);
-  r.containers = (s.docker || []).filter(Boolean).map((l) => { const [name, ...st] = l.split('\t'); return { name, status: st.join(' ') }; });
+  r.containers = (s.docker || []).filter(Boolean).map((l) => { const [name, ...st] = l.split('\t'); return { name, status: st.join(' '), oomKilled: false, restarts: 0, exitCode: 0, startedAt: '' }; });
+  const byName = new Map(r.containers.map((c) => [c.name, c]));
+  for (const l of s.dockerstat || []) {
+    const p = l.trim().split('|'); if (p.length < 5) continue;
+    const name = p[0].replace(/^\//, '');
+    const st = p[1] || ''; const oom = p[2] === 'true'; const restarts = parseInt(p[3], 10) || 0; const exitCode = parseInt(p[4], 10) || 0; const startedAt = p[5] || '';
+    const existing = byName.get(name);
+    if (existing) { existing.oomKilled = oom; existing.restarts = restarts; existing.exitCode = exitCode; existing.startedAt = startedAt; }
+    else if (oom || restarts > 0 || (st === 'exited' && exitCode !== 0) || /restarting|dead/i.test(st)) {
+      const c = { name, status: st + (exitCode ? ' (' + exitCode + ')' : ''), oomKilled: oom, restarts, exitCode, startedAt };
+      r.containers.push(c); byName.set(name, c);
+    }
+  }
   return r;
 }
 
@@ -186,6 +202,10 @@ function problems(d) {
   if (d.cores && d.load[0] > d.cores * 1.5) P.push({ level: 'warn', text: 'Нагрузка ' + d.load[0] + ' при ' + d.cores + ' ядрах' });
   if (d.memTotal && d.memAvail / d.memTotal < 0.1) P.push({ level: 'warn', text: 'Свободной памяти ' + Math.round(100 * d.memAvail / d.memTotal) + '%' });
   if (d.swapUsed > 512) P.push({ level: 'warn', text: 'Используется swap: ' + d.swapUsed + ' МБ' });
+  const oomC = d.containers.filter((c) => c.oomKilled || c.exitCode === 137);
+  if (oomC.length) P.push({ level: 'error', text: 'Docker OOM (нехватка памяти): ' + oomC.map((c) => c.name).slice(0, 6).join(', ') });
+  const rstC = d.containers.filter((c) => c.restarts > 0);
+  if (rstC.length) P.push({ level: 'warn', text: 'Перезапуски Docker: ' + rstC.map((c) => c.name + ' (' + c.restarts + ')').slice(0, 6).join(', ') });
   const bad = d.containers.filter((c) => /Exited|Restarting|unhealthy|Dead/i.test(c.status)); if (bad.length) P.push({ level: 'warn', text: 'Контейнеры не в порядке: ' + bad.map((c) => c.name).slice(0, 6).join(', ') });
   if (d.latestKernel && d.kernel && d.latestKernel !== d.kernel) P.push({ level: 'info', text: 'Установлено новое ядро (' + d.latestKernel + '), требуется перезагрузка' });
   else if (d.rebootRequired) P.push({ level: 'info', text: 'Требуется перезагрузка системы' });

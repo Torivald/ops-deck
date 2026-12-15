@@ -3737,9 +3737,13 @@ async function diagnoseHost(alias) {
       stBox.appendChild(st1);
       if (d.containers.length) {
         const st2 = el('div', 'dg-line');
-        const badC = d.containers.filter((c) => /Exited|Restarting|unhealthy|Dead/i.test(c.status));
+        const oomC = d.containers.filter((c) => c.oomKilled || c.exitCode === 137);
+        const rstC = d.containers.filter((c) => c.restarts > 0);
+        const badC = d.containers.filter((c) => !c.oomKilled && c.exitCode !== 137 && /Exited|Restarting|unhealthy|Dead/i.test(c.status));
         st2.append(el('span', 'dg-muted', 'Docker:'), el('span', 'mono', d.containers.length + ' конт.'));
-        if (badC.length) for (const c of badC.slice(0, 6)) st2.append(el('span', 'dg-pill warn mono', c.name));
+        for (const c of oomC.slice(0, 6)) st2.append(el('span', 'dg-pill err mono', c.name + ' · OOM'));
+        for (const c of rstC.slice(0, 6)) st2.append(el('span', 'dg-pill warn mono', c.name + ' · рестартов: ' + c.restarts));
+        for (const c of badC.slice(0, 6)) st2.append(el('span', 'dg-pill warn mono', c.name));
         stBox.appendChild(st2);
       }
       if (d.ports.length) {
@@ -3759,8 +3763,13 @@ async function diagnoseHost(alias) {
       }
 
       // Service & system logs
-      if ((d.critLogs && d.critLogs.length) || (d.failLogs && d.failLogs.length) || d.errors.length) {
+      if ((d.critLogs && d.critLogs.length) || (d.failLogs && d.failLogs.length) || d.errors.length || d.logsRestricted) {
         body.appendChild(el('div', 'dg-sec', 'Логи сервисов и системы'));
+        if (d.logsRestricted && !(d.critLogs && d.critLogs.length) && !(d.failLogs && d.failLogs.length) && !d.errors.length) {
+          const lr = el('div', 'dg-issue');
+          lr.append(el('span', 'dg-pill info', 'ограничено'), el('span', 'dg-muted', 'Системные логи (journalctl / dmesg) недоступны текущему пользователю: нужны права группы adm или systemd-journal'));
+          body.appendChild(lr);
+        }
         if (d.svcErrors && d.svcErrors.length) {
           const svRow = el('div', 'dg-line');
           svRow.append(el('span', 'dg-muted', 'источники ошибок:'));
