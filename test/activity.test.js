@@ -73,6 +73,44 @@ test('diagnostics parse and problems', () => {
   assert.strictEqual(H.problems(H.parseDiag('')).length, 1);
   assert.ok(H.DIAG_CMD.split(';').every((c) => !/\b(rm|mv|dd|mkfs|sudo|chmod|chown|kill|tee|>\s*\/)/.test(c.replace(/2>\/dev\/null|2>&1/g, ''))));
 });
+test('extended diagnostics: EOL, NTP, kernel reboot, network, sessions and top memory', () => {
+  const full = [
+    '@@OPSDECK@@os', 'Debian GNU/Linux 11 (bullseye)', '5.10.0-33-amd64', ' 17:33:34 up 660 days, 13:00,  0 users,  load average: 0.00, 0.00, 0.00',
+    '@@OPSDECK@@meta', 'id=debian', 'ver=11', 'arch=x86_64', 'host=gate3', 'virt=kvm', 'boot=2025-02-18 06:49:48', 'upsec=57070800', 'reboot=0', 'model=Intel Core Processor (Haswell)', 'latestk=5.10.0-46-amd64',
+    '@@OPSDECK@@cpu', '2', '0.00 0.00 0.00 1/120 50',
+    '@@OPSDECK@@mem', '              total        used        free      shared  buff/cache   available', 'Mem:           1945         800         400          10         745        1145', 'Swap:             0           0           0',
+    '@@OPSDECK@@disk', 'Filesystem Type 1024-blocks Used Available Capacity Mounted on', '/dev/vda1 ext4 49073356 11010048 35966156 24% /',
+    '@@OPSDECK@@net', 'eth0\t192.168.0.10/21', 'eth1\t188.42.54.67/27', 'GW\t188.42.54.65',
+    '@@OPSDECK@@time', 'Timezone=Etc/UTC', 'NTPSynchronized=no', 'NTP=no',
+    '@@OPSDECK@@who', 'root     pts/0        2026-12-15 10:00 (10.0.0.5)',
+    '@@OPSDECK@@topmem', 'squid 473088', 'systemd-journal 70656',
+    '@@OPSDECK@@failed', 'ntp.service loaded failed failed Network Time Service',
+    '@@OPSDECK@@faillogs', 'UNIT\tntp.service', 'Dec 15 10:00:00 gate3 ntpd[123]: fatal error binding socket',
+    '@@OPSDECK@@syserr', '[12345.0] Out of memory: Killed process 999 (java)',
+    '@@OPSDECK@@errors', '2026-12-15T10:01:00+0000 gate3 nginx[45]: open() failed (24: Too many open files)',
+    '@@OPSDECK@@end',
+  ].join('\n');
+  const d = H.parseDiag(full, Date.parse('2026-12-15T00:00:00Z'));
+  assert.strictEqual(d.osEol.eol, true);
+  assert.strictEqual(d.arch, 'x86_64'); assert.strictEqual(d.virt, 'kvm');
+  assert.strictEqual(d.latestKernel, '5.10.0-46-amd64');
+  assert.strictEqual(d.ifaces.length, 2); assert.strictEqual(d.gateway, '188.42.54.65');
+  assert.strictEqual(d.tz, 'Etc/UTC'); assert.strictEqual(d.ntpSynced, false);
+  assert.deepStrictEqual(d.sessions, [{ user: 'root', from: '10.0.0.5' }]);
+  assert.deepStrictEqual(d.topMem, [{ name: 'squid', rssMb: 462 }, { name: 'systemd-journal', rssMb: 69 }]);
+  assert.strictEqual(d.memUsedPct, 41);
+  assert.strictEqual(d.failLogs.length, 1); assert.strictEqual(d.failLogs[0].unit, 'ntp.service');
+  assert.strictEqual(d.critLogs.length, 2);
+  assert.ok(d.critLogs.some((c) => c.unit === 'kernel' && c.reason === 'OOM'));
+  assert.ok(d.critLogs.some((c) => c.unit === 'nginx' && c.reason === 'ресурсы'));
+  const ps = H.problems(d);
+  assert.ok(ps.some((p) => p.level === 'error' && /Критичные ошибки в логах \(2\)/.test(p.text)));
+  assert.ok(ps.some((p) => p.level === 'error' && /ntp\.service/.test(p.text)));
+  assert.ok(ps.some((p) => p.level === 'warn' && /без поддержки/.test(p.text)));
+  assert.ok(ps.some((p) => p.level === 'warn' && /не синхронизировано/.test(p.text)));
+  assert.ok(ps.some((p) => p.level === 'info' && /5\.10\.0-46-amd64/.test(p.text)));
+  assert.strictEqual(H.checkOsEol('debian', '12', Date.parse('2026-12-15T00:00:00Z')).eol, false);
+});
 test('comparison helpers', () => {
   const a = H.parseKv('nginx\t1.24\ncurl\t7.88\nvim\t9'); const b = H.parseKv('nginx\t1.26\ncurl\t7.88\nhtop\t3');
   assert.deepStrictEqual(H.diffMaps(a, b), { onlyA: ['vim'], onlyB: ['htop'], differ: [{ k: 'nginx', a: '1.24', b: '1.26' }], same: 1 });

@@ -734,7 +734,10 @@ async function dockerDialog(startTarget) {
     const grpBtn = el('button', 'btn', 'Проекты: вкл'); grpBtn.onclick = () => { grouped = !grouped; grpBtn.textContent = 'Проекты: ' + (grouped ? 'вкл' : 'выкл'); draw(); };
     const refresh = el('button', 'btn', '::refresh'); refresh.title = 'Обновить'; refresh.onclick = () => load();
     top.append(targetBtn, search, stSel, grpBtn, refresh);
-    const msg = el('div', 'od-sub', ''); box.appendChild(msg);
+    const msgBar = el('div', 'bar');
+    const msg = el('div', 'od-sub', ''); msg.style.flex = '1';
+    const startDkBtn = el('button', 'btn primary small', '::play Запустить Docker'); startDkBtn.style.display = 'none';
+    msgBar.append(msg, startDkBtn); box.appendChild(msgBar);
     const listBox = el('div', 'panel'); listBox.style.cssText = 'max-height:38vh;overflow:auto'; box.appendChild(listBox);
     const tabsRow = el('div', 'bar'); box.appendChild(tabsRow);
     const detail = el('div'); detail.style.cssText = 'flex:1;display:flex;flex-direction:column;gap:6px;min-height:220px'; box.appendChild(detail);
@@ -743,12 +746,58 @@ async function dockerDialog(startTarget) {
     const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => { stop(); close(null); };
     foot.append(inv, cl);
     const stop = () => { if (timer) { if (typeof timer === 'object') timer.kill(); else clearInterval(timer); timer = null; } };
+    async function startDockerDaemon() {
+      if (target) {
+        if (!(await dockerGuard(target, 'start', 'Запустить службу docker на ' + target))) return;
+        startDkBtn.disabled = true; msg.textContent = 'Запускаю службу docker на ' + target + '…';
+        const r = await runCmd('ssh', ['-o', 'BatchMode=yes', ...sshOpts, target, 'sudo -n systemctl start docker 2>&1 || systemctl start docker 2>&1']);
+        startDkBtn.disabled = false;
+        if (r.code && r.code !== 0) { note('Не удалось запустить docker на ' + target + ': ' + firstLine(r.out || r.err), 10000); }
+        await load(); return;
+      }
+      startDkBtn.disabled = true;
+      msg.textContent = 'Запускаю Docker…';
+      let r;
+      if (isWin) {
+        const exe = 'C:\\Program Files\\Docker\\Docker\\Docker Desktop.exe';
+        const hasExe = await desktop.fs.exists(exe).catch(() => false);
+        r = hasExe
+          ? await runCmd('cmd.exe', ['/c', 'start', '', exe])
+          : await runCmd('powershell', ['-NoProfile', '-Command', 'Start-Process "Docker Desktop" -ErrorAction SilentlyContinue; if (-not $?) { Start-Service com.docker.service -ErrorAction SilentlyContinue }']);
+      } else if (/Mac/i.test(navigator.platform || '')) {
+        r = await runCmd('open', ['-a', 'Docker']);
+      } else {
+        r = await runCmd('sh', ['-c', 'systemctl --user start docker-desktop 2>/dev/null || sudo -n systemctl start docker 2>/dev/null || systemctl start docker 2>&1']);
+      }
+      if (r && r.err && !isWin) note('Запуск Docker: ' + firstLine(r.err), 8000);
+      const t0 = Date.now();
+      for (let i = 0; i < 25; i++) {
+        await new Promise((res) => setTimeout(res, 2000));
+        if (!document.body.contains(box)) return;
+        msg.textContent = 'Запускаю Docker… (' + Math.round((Date.now() - t0) / 1000) + ' с)';
+        const probe = await dockerRun('', DK.cmd('ps'));
+        if (probe.out.trim() || !DK.isDaemonDown(probe.err)) {
+          startDkBtn.disabled = false;
+          await load();
+          return;
+        }
+      }
+      startDkBtn.disabled = false;
+      msg.textContent = 'Docker запускается дольше обычного. Нажмите «Обновить» чуть позже.';
+    }
+    startDkBtn.onclick = startDockerDaemon;
     async function load() {
-      msg.textContent = 'Загружаю…';
+      msg.textContent = 'Загружаю…'; startDkBtn.style.display = 'none';
       sshOpts = target ? await sshTarget(target) : [];
       if (target === '' && !checkedLocal) { checkedLocal = true; await ensureComponent('docker', 'Для панели на этом компьютере нужен docker.'); }
       const r = await dockerRun(target, DK.cmd('ps'));
-      if (!r.out.trim() && r.err.trim()) { list = []; msg.textContent = 'Не получилось: ' + firstLine(r.err) + (target ? ' (в фоне нужен вход по ключу)' : ''); draw(); return; }
+      if (!r.out.trim() && r.err.trim()) {
+        list = [];
+        const down = DK.isDaemonDown(r.err);
+        startDkBtn.style.display = down ? '' : 'none';
+        msg.textContent = down ? 'Docker не запущен.' : 'Не получилось: ' + firstLine(r.err) + (target ? ' (в фоне нужен вход по ключу)' : '');
+        draw(); return;
+      }
       list = DK.parsePs(r.out); msg.textContent = list.length + ' контейнеров, работают: ' + list.filter((c) => c.state === 'running').length; draw();
     }
     function act(c, kind, label) {
@@ -3478,27 +3527,294 @@ async function actionJournal() {
     draw();
   }, 980);
 }
+function fmtDiagBytes(bytes) {
+  const b = Number(bytes) || 0;
+  const n = (v) => v.toFixed(1).replace('.', ',');
+  if (b >= 1099511627776) return n(b / 1099511627776) + ' ТБ';
+  if (b >= 1073741824) return n(b / 1073741824) + ' ГБ';
+  if (b >= 1048576) return Math.round(b / 1048576) + ' МБ';
+  return Math.round(b / 1024) + ' КБ';
+}
+function fmtDiagMb(mb) {
+  const m = Number(mb) || 0;
+  return m >= 1024 ? (m / 1024).toFixed(1).replace('.', ',') + ' ГБ' : Math.round(m) + ' МБ';
+}
+function fmtDiagUptime(sec, fallback) {
+  const s = Number(sec) || 0;
+  if (!s) return fallback || 'n/a';
+  const d = Math.floor(s / 86400);
+  const h = Math.floor((s % 86400) / 3600);
+  const m = Math.floor((s % 3600) / 60);
+  if (d > 0) return d + ' дн ' + h + ' ч';
+  if (h > 0) return h + ' ч ' + m + ' мин';
+  return m + ' мин';
+}
+function fmtDiagBoot(iso) {
+  const m = /^(\d{4})-(\d{2})-(\d{2})\s+(\d{2}:\d{2}(?::\d{2})?)/.exec(String(iso || ''));
+  return m ? 'с ' + m[3] + '.' + m[2] + '.' + m[1] + ' ' + m[4] : (iso ? 'с ' + iso : '');
+}
+function diagBar(pct) {
+  const p = Math.max(0, Math.min(100, Math.round(Number(pct) || 0)));
+  const b = el('span', 'dg-bar' + (p >= 90 ? ' err' : p >= 75 ? ' warn' : ''));
+  const f = el('i'); f.style.width = p + '%'; b.appendChild(f);
+  return b;
+}
 async function diagnoseHost(alias) {
   journal('USER-DIAG ' + alias);
-  note('Диагностика «' + alias + '»…', 5000);
-  const r = await sshRead(alias, HD.DIAG_CMD);
-  const d = HD.parseDiag(r.out); const pr = HD.problems(d);
+  const hRec = (state.hosts && state.hosts[alias]) || {};
+  const addrTxt = [hRec.user, hRec.hostName].filter(Boolean).join('@') || (hRec.hostName || '');
   return modal((box, close) => {
-    box.appendChild(el('div', 'od-title', 'Диагностика: ' + alias));
-    if (!d.ok) { box.appendChild(el('div', '', 'Нет ответа: ' + (firstLine(r.err) || 'пустой вывод') + '. Нужен вход по ключу без пароля; для хостов с паролем откройте SSH-вкладку.')).style.color = 'var(--err)'; }
-    const pb = el('div'); pb.style.cssText = 'display:flex;flex-direction:column;gap:4px';
-    if (d.ok && !pr.length) pb.appendChild(el('div', '', '✓ Проблем не найдено')).style.color = 'var(--accent)';
-    for (const x of pr) { const l = el('div', '', (x.level === 'error' ? '✗ ' : x.level === 'warn' ? '⚠ ' : 'ℹ ') + x.text); l.style.color = x.level === 'error' ? 'var(--err)' : x.level === 'warn' ? 'var(--warn)' : 'var(--muted)'; pb.appendChild(l); }
-    const sm = el('div', 'mono', d.ok ? HD.summary(d).join('\n') : ''); sm.style.cssText = 'white-space:pre-wrap;background:var(--bg);border-radius:8px;padding:8px;font-size:12px';
-    const er = el('div', 'mono', d.errors.length ? 'Последние ошибки журнала:\n' + maskLines(d.errors.join('\n')) : ''); er.style.cssText = 'white-space:pre-wrap;background:var(--bg);border-radius:8px;padding:8px;font-size:11px;max-height:20vh;overflow:auto;display:' + (d.errors.length ? 'block' : 'none');
-    const row = el('div'); row.classList.add('od-foot');
-    const again = el('button', 'btn', 'Обновить'); again.onclick = () => { close(null); diagnoseHost(alias); };
-    const cp = el('button', 'btn', 'Копировать'); cp.onclick = () => copyText(maskLines([...pr.map((x) => '- ' + x.text), '', ...HD.summary(d), '', ...d.errors].join('\n')));
-    const cc = el('button', 'btn primary', 'Отдать Claude на разбор'); cc.title = 'Claude получит эту сводку файлом и только проанализирует; к хосту он не подключается'; cc.disabled = !d.ok;
-    cc.onclick = async () => { close(null); await askClaudeAbout('claude · разбор ' + alias, '# Диагностика хоста ' + alias + '\n\nСнято командой только на чтение. Строки с секретами скрыты.\n\n## Найденные проблемы\n' + (pr.map((x) => '- ' + x.text).join('\n') || '- нет') + '\n\n## Сводка\n' + HD.summary(d).join('\n') + '\n\n## Ошибки журнала\n' + (maskLines(d.errors.join('\n')) || 'нет') + '\n', 'diag'); };
+    box.style.cssText += ';max-height:88vh';
+    const top = el('div', 'bar');
+    const title = el('div', 'od-title', 'Ресурсы хоста'); title.style.margin = '0';
+    const sp = el('span'); sp.style.flex = '1';
+    const xBtn = el('button', 'btn small ghost', '::x'); xBtn.title = 'Закрыть'; xBtn.onclick = () => close(null);
+    top.append(title, sp, xBtn);
+    const body = el('div'); body.style.cssText = 'display:flex;flex-direction:column;gap:8px;overflow:auto;min-height:180px;padding-right:2px';
+    const foot = el('div', 'od-foot'); foot.style.cssText = 'justify-content:flex-start;flex-wrap:wrap;align-items:center';
+    const again = el('button', 'btn', '::refresh Обновить');
+    const cp = el('button', 'btn', '::copy Копировать сводку'); cp.disabled = true;
+    const aiBtn = el('button', 'btn primary', '::sparkle Отдать AI на разбор'); aiBtn.title = 'AI получит эту сводку файлом и только проанализирует; к хосту он не подключается'; aiBtn.disabled = true;
     const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null);
-    row.append(again, cp, cc, cl); box.append(pb, sm, er, row);
-  }, 640);
+    const noteEl = el('span', 'dg-note', 'только чтение · в историю команд сервера не попадает');
+    foot.append(again, cp, aiBtn, cl, noteEl);
+    box.append(top, body, foot);
+
+    let lastData = null; let lastPr = [];
+    const runProbe = async () => {
+      again.disabled = true; cp.disabled = true; aiBtn.disabled = true;
+      body.textContent = '';
+      const ld = el('div', 'dg-muted', 'Подключаюсь к «' + alias + '» и собираю данные…'); ld.style.padding = '24px 4px';
+      body.appendChild(ld);
+      const t0 = Date.now();
+      const r = await sshRead(alias, HD.DIAG_CMD);
+      const dt = ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',');
+      const d = HD.parseDiag(r.out); const pr = HD.problems(d);
+      lastData = d; lastPr = pr;
+      again.disabled = false; cp.disabled = !d.ok; aiBtn.disabled = !d.ok;
+      body.textContent = '';
+
+      const now = new Date();
+      const stamp = String(now.getDate()).padStart(2, '0') + '.' + String(now.getMonth() + 1).padStart(2, '0') + ' ' + now.toTimeString().slice(0, 8);
+      const hasErr = pr.some((x) => x.level === 'error');
+      const hasWarn = pr.some((x) => x.level === 'warn');
+      const statusCls = !d.ok || hasErr ? 'err' : hasWarn ? 'warn' : 'ok';
+      const statusTxt = !d.ok ? 'нет ответа' : hasErr ? 'есть критичное' : hasWarn ? 'есть замечания' : 'всё в порядке';
+
+      const hd = el('div', 'dg-head');
+      hd.append(el('span', 'dg-host mono', alias));
+      if (addrTxt && addrTxt !== alias) hd.append(el('span', 'dg-addr mono', addrTxt));
+      else if (d.hostname && d.hostname !== alias) hd.append(el('span', 'dg-addr mono', d.hostname));
+      hd.append(el('span', 'dg-pill ' + statusCls, statusTxt));
+      hd.append(el('span', 'dg-meta mono', 'данные с самого хоста · ' + stamp + ' · ' + dt + ' с'));
+      body.appendChild(hd);
+
+      if (!d.ok) {
+        const er = el('div', '', 'Нет ответа: ' + (firstLine(r.err) || 'пустой вывод') + '. Нужен вход по ключу без пароля; для хостов с паролем откройте SSH-вкладку.');
+        er.style.cssText = 'color:var(--err);padding:8px 0;font-size:13px';
+        body.appendChild(er);
+        return;
+      }
+
+      // Issues
+      body.appendChild(el('div', 'dg-sec', 'Замечания'));
+      const iss = el('div', 'dg-issues');
+      if (!pr.length) {
+        const okRow = el('div', 'dg-issue');
+        okRow.append(el('span', 'dg-pill ok', 'ок'), el('span', '', 'Проблем не найдено'));
+        iss.appendChild(okRow);
+      } else {
+        const lab = { error: ['err', 'критично'], warn: ['warn', 'внимание'], info: ['info', 'к сведению'] };
+        for (const x of pr) {
+          const row = el('div', 'dg-issue');
+          const [cls, txt] = lab[x.level] || ['info', 'к сведению'];
+          row.append(el('span', 'dg-pill ' + cls, txt), el('span', '', x.text));
+          iss.appendChild(row);
+        }
+      }
+      body.appendChild(iss);
+
+      // 4 KPI cards
+      const kpis = el('div', 'dg-kpis');
+      const kpi = (k, v, extra) => {
+        const c = el('div', 'dg-kpi');
+        c.append(el('div', 'k', k), el('div', 'v mono', v));
+        for (const x of extra || []) if (x) c.appendChild(x);
+        return c;
+      };
+      const cpuLoadPct = d.cores ? Math.min(100, Math.round(100 * d.load[0] / d.cores)) : 0;
+      const cpuBarRow = el('div', 'dg-brow'); cpuBarRow.append(el('span', '', 'загрузка'), diagBar(cpuLoadPct), el('span', 'mono', cpuLoadPct + '%'));
+      kpis.appendChild(kpi('Процессоры', d.cores ? d.cores + ' vCPU' : 'n/a', [d.cpuModel ? el('div', 's', d.cpuModel) : null, cpuBarRow]));
+
+      const memBarRow = el('div', 'dg-brow'); memBarRow.append(el('span', '', 'занято'), diagBar(d.memUsedPct), el('span', 'mono', d.memUsedPct + '%'));
+      const memFreePct = d.memTotal ? Math.max(0, 100 - d.memUsedPct) : 0;
+      kpis.appendChild(kpi('Память', d.memTotal ? fmtDiagMb(d.memTotal) : 'n/a', [memBarRow, d.memTotal ? el('div', 's', 'свободно ' + fmtDiagMb(d.memAvail) + ' (' + memFreePct + '%)') : null]));
+
+      if (d.swapTotal > 0) {
+        const swRow = el('div', 'dg-brow'); swRow.append(el('span', '', 'занято'), diagBar(d.swapUsedPct), el('span', 'mono', d.swapUsedPct + '%'));
+        kpis.appendChild(kpi('Swap', fmtDiagMb(d.swapTotal), [swRow, el('div', 's', 'использовано ' + fmtDiagMb(d.swapUsed))]));
+      } else {
+        kpis.appendChild(kpi('Swap', 'нет', [el('div', 's', 'не подключён')]));
+      }
+
+      kpis.appendChild(kpi('Аптайм', fmtDiagUptime(d.uptimeSec, d.uptime), [d.bootAt ? el('div', 's mono', fmtDiagBoot(d.bootAt)) : null]));
+      body.appendChild(kpis);
+
+      const loadSub = el('div', 'dg-muted mono', 'загрузка за 1 / 5 / 15 мин: ' + d.load.map((n) => n.toFixed(2).replace('.', ',')).join(' · ') + (d.cores ? ' при ' + d.cores + ' vCPU' : ''));
+      loadSub.style.fontSize = '12px';
+      body.appendChild(loadSub);
+
+      // Disks table
+      if (d.disks.length) {
+        body.appendChild(el('div', 'dg-sec', 'Диски'));
+        const tb = el('table', 'dg-table mono');
+        tb.innerHTML = '<thead><tr><th>Файловая система</th><th>Точка монтирования</th><th class="r">Размер</th><th class="r">Занято</th><th class="r">Свободно</th><th style="width:140px">Занято</th></tr></thead>';
+        const tbd = el('tbody');
+        for (const x of d.disks) {
+          const tr = el('tr');
+          const cBar = el('td'); const br = el('div', 'dg-brow'); br.append(diagBar(x.usedPct), el('span', '', x.usedPct + '%')); cBar.appendChild(br);
+          tr.append(el('td', '', x.fs), el('td', '', x.mount), el('td', 'r', fmtDiagBytes(x.size)), el('td', 'r', fmtDiagBytes(x.used)), el('td', 'r', fmtDiagBytes(x.avail)), cBar);
+          tbd.appendChild(tr);
+        }
+        tb.appendChild(tbd); body.appendChild(tb);
+      }
+
+      // OS & Platform
+      body.appendChild(el('div', 'dg-sec', 'ОС и платформа'));
+      const osBox = el('div', 'dg-lines');
+      const osL1 = el('div', 'dg-line');
+      osL1.append(el('span', '', d.os || 'n/a'));
+      if (d.osEol && d.osEol.eol) osL1.append(el('span', 'dg-pill warn', 'без поддержки'));
+      else if (d.osEol && d.osEol.until) osL1.append(el('span', 'dg-pill ok', 'до ' + d.osEol.until));
+      if (d.kernel) osL1.append(el('span', 'dg-muted', '· ядро'), el('span', 'mono', d.kernel));
+      if (d.arch) osL1.append(el('span', 'dg-muted', '·'), el('span', 'mono', d.arch));
+      if (d.virt) osL1.append(el('span', 'dg-muted', '· ВМ (' + d.virt + ')'));
+      osBox.appendChild(osL1);
+      const osL2 = el('div', 'dg-line');
+      osL2.append(el('span', 'dg-muted', 'перезагрузка:'));
+      if (d.latestKernel && d.kernel && d.latestKernel !== d.kernel) osL2.append(el('span', 'dg-pill warn', 'требуется: установлено ядро ' + d.latestKernel));
+      else if (d.rebootRequired) osL2.append(el('span', 'dg-pill warn', 'требуется'));
+      else osL2.append(el('span', 'dg-pill ok', 'не требуется'));
+      if (d.disks.length) {
+        const topD = [...d.disks].sort((a, b) => b.usedPct - a.usedPct)[0];
+        osL2.append(el('span', 'dg-muted', '· самый заполненный раздел:'), el('span', 'mono', topD.mount + ' ' + topD.usedPct + '%'));
+      }
+      osBox.appendChild(osL2);
+      body.appendChild(osBox);
+
+      // Network & Time
+      if (d.ifaces.length || d.gateway || d.tz || d.ntpSynced !== null) {
+        body.appendChild(el('div', 'dg-sec', 'Сеть и время'));
+        const netBox = el('div', 'dg-lines');
+        if (d.ifaces.length) {
+          const l1 = el('div', 'dg-line mono');
+          l1.textContent = d.ifaces.map((i) => i.name + ' ' + i.addr).join('  ·  ');
+          netBox.appendChild(l1);
+        }
+        if (d.gateway) {
+          const l2 = el('div', 'dg-line'); l2.append(el('span', 'dg-muted', 'шлюз по умолчанию'), el('span', 'mono', d.gateway));
+          netBox.appendChild(l2);
+        }
+        if (d.tz || d.ntpSynced !== null) {
+          const l3 = el('div', 'dg-line');
+          l3.append(el('span', 'dg-muted', 'часовой пояс'), el('span', 'mono', d.tz || 'n/a'));
+          if (d.ntpSynced === true) l3.append(el('span', 'dg-pill ok', 'время синхронизировано'));
+          else if (d.ntpSynced === false) l3.append(el('span', 'dg-pill warn', 'время НЕ синхронизировано'));
+          if (d.ntpService) l3.append(el('span', 'dg-muted', '· NTP ' + d.ntpService));
+          netBox.appendChild(l3);
+        }
+        body.appendChild(netBox);
+      }
+
+      // State
+      body.appendChild(el('div', 'dg-sec', 'Состояние'));
+      const stBox = el('div', 'dg-lines');
+      const st1 = el('div', 'dg-line');
+      st1.append(el('span', 'dg-muted', 'упавшие службы:'));
+      if (d.failed.length) { for (const f of d.failed.slice(0, 8)) st1.append(el('span', 'dg-pill err mono', f)); }
+      else st1.append(el('span', '', 'нет'));
+      st1.append(el('span', 'dg-muted', '· сеансы входа:'), el('span', 'mono', d.sessions.length ? d.sessions.map((s) => s.user + (s.from ? '@' + s.from : '')).slice(0, 4).join(', ') : 'нет'));
+      stBox.appendChild(st1);
+      if (d.containers.length) {
+        const st2 = el('div', 'dg-line');
+        const badC = d.containers.filter((c) => /Exited|Restarting|unhealthy|Dead/i.test(c.status));
+        st2.append(el('span', 'dg-muted', 'Docker:'), el('span', 'mono', d.containers.length + ' конт.'));
+        if (badC.length) for (const c of badC.slice(0, 6)) st2.append(el('span', 'dg-pill warn mono', c.name));
+        stBox.appendChild(st2);
+      }
+      if (d.ports.length) {
+        const uniqP = [...new Set(d.ports)];
+        const st3 = el('div', 'dg-line');
+        st3.append(el('span', 'dg-muted', 'слушающие порты (' + uniqP.length + '):'), el('span', 'mono', uniqP.slice(0, 12).join(', ') + (uniqP.length > 12 ? ' …' : '')));
+        stBox.appendChild(st3);
+      }
+      body.appendChild(stBox);
+
+      // Top memory processes
+      if (d.topMem.length) {
+        body.appendChild(el('div', 'dg-sec', 'Память · крупнейшие процессы'));
+        const tm = el('div', 'mono', d.topMem.slice(0, 5).map((p) => p.name + ' ' + fmtDiagMb(p.rssMb)).join('  ·  '));
+        tm.style.fontSize = '12.5px';
+        body.appendChild(tm);
+      }
+
+      // Service & system logs
+      if ((d.critLogs && d.critLogs.length) || (d.failLogs && d.failLogs.length) || d.errors.length) {
+        body.appendChild(el('div', 'dg-sec', 'Логи сервисов и системы'));
+        if (d.svcErrors && d.svcErrors.length) {
+          const svRow = el('div', 'dg-line');
+          svRow.append(el('span', 'dg-muted', 'источники ошибок:'));
+          for (const sv of d.svcErrors.slice(0, 8)) {
+            svRow.append(el('span', 'dg-pill ' + (sv.crit ? 'err' : 'warn') + ' mono', sv.unit + ' · ' + sv.count));
+          }
+          body.appendChild(svRow);
+        }
+        if (d.critLogs && d.critLogs.length) {
+          const clist = el('div', 'dg-issues');
+          for (const c of d.critLogs.slice(0, 10)) {
+            const row = el('div', 'dg-issue');
+            row.style.alignItems = 'flex-start';
+            row.append(
+              el('span', 'dg-pill err', c.reason || 'критично'),
+              el('span', 'dg-pill mono', c.unit),
+              el('span', 'mono', maskLines(c.line)),
+            );
+            row.lastChild.style.cssText = 'font-size:11.5px;word-break:break-word;flex:1';
+            clist.appendChild(row);
+          }
+          body.appendChild(clist);
+        }
+        if (d.failLogs && d.failLogs.length) {
+          for (const fl of d.failLogs) {
+            const hd2 = el('div', 'dg-line');
+            hd2.append(el('span', 'dg-pill err mono', fl.unit), el('span', 'dg-muted', 'последние строки лога'));
+            const pre = el('pre', 'od-code mono', maskLines(fl.lines.join('\n')));
+            pre.style.cssText = 'max-height:14vh;overflow:auto;margin:2px 0 4px;white-space:pre-wrap;font-size:11px';
+            body.append(hd2, pre);
+          }
+        }
+        if (d.errors.length) {
+          const det = el('details');
+          if (!d.critLogs.length && d.errors.length <= 8) det.open = true;
+          const sm = el('summary', 'dg-muted', 'Последние ошибки журнала (err, ' + d.errors.length + ')');
+          sm.style.cssText = 'cursor:pointer;font-size:12px;margin-top:2px';
+          const pre = el('pre', 'od-code mono', maskLines(d.errors.join('\n')));
+          pre.style.cssText = 'max-height:22vh;overflow:auto;margin:6px 0 0;white-space:pre-wrap;font-size:11px';
+          det.append(sm, pre); body.appendChild(det);
+        }
+      }
+    };
+
+    again.onclick = () => runProbe();
+    const diagLogsText = (d) => [
+      ...(d.critLogs && d.critLogs.length ? ['Критичные ошибки логов:', ...d.critLogs.map((c) => '[' + c.unit + ' / ' + c.reason + '] ' + c.line), ''] : []),
+      ...(d.failLogs && d.failLogs.length ? d.failLogs.flatMap((fl) => ['Лог ' + fl.unit + ':', ...fl.lines, '']) : []),
+      ...(d.errors.length ? ['Ошибки журнала:', ...d.errors] : []),
+    ].join('\n');
+    cp.onclick = () => { if (!lastData) return; copyText(maskLines([...lastPr.map((x) => '- ' + x.text), '', ...HD.summary(lastData), '', diagLogsText(lastData)].join('\n'))); note('Сводка скопирована.', 3000); };
+    aiBtn.onclick = async () => { if (!lastData) return; close(null); await askClaudeAbout('AI · разбор ' + alias, '# Диагностика хоста ' + alias + '\n\nСнято командой только на чтение. Строки с секретами скрыты.\n\n## Найденные проблемы\n' + (lastPr.map((x) => '- ' + x.text).join('\n') || '- нет') + '\n\n## Сводка\n' + HD.summary(lastData).join('\n') + '\n\n## Логи сервисов и системы\n' + (maskLines(diagLogsText(lastData)) || 'нет') + '\n', 'diag'); };
+    runProbe();
+  }, 860);
 }
 function hostNotesDialog(alias) {
   const h = state.hosts[alias]; if (!h) return;

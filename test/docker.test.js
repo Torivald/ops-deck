@@ -78,6 +78,9 @@ test('listTable: images, volumes, networks and events as columns, not raw joined
   assert.deepStrictEqual(vol.head, ['Имя', 'Драйвер', 'Область', 'Путь'], 'Size N/A everywhere is dropped');
   const net = d.listTable('networks', [{ Driver: 'bridge', ID: 'd9294b457b80', IPv6: 'false', Internal: 'false', Name: 'bridge', Scope: 'local', Labels: '' }]);
   assert.deepStrictEqual(net.rows[0], ['bridge', 'bridge', 'local', 'd9294b457b80', 'нет', 'нет']);
+  assert.strictEqual(d.isDaemonDown('error during connect: open //./pipe/dockerDesktopLinuxEngine: The system cannot find the file specified.'), true);
+  assert.strictEqual(d.isDaemonDown('Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?'), true);
+  assert.strictEqual(d.isDaemonDown('permission denied while trying to connect to the Docker daemon socket'), false);
   const ev = d.listTable('events', [{ Type: 'container', Action: 'restart', Actor: { ID: 'eb85ce2c3ea4aaaa', Attributes: { name: 'web-1' } }, time: 1765094400 }]);
   assert.deepStrictEqual(ev.head, ['Время', 'Тип', 'Действие', 'Объект']);
   assert.deepStrictEqual(ev.rows[0].slice(1), ['container', 'restart', 'web-1']);

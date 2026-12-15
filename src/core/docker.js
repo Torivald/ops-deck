@@ -239,7 +239,11 @@ function listTable(what, rows) {
   return { head: used.map(([h]) => h), rows: rows.map((r) => used.map(([, k]) => val(r, k))) };
 }
 
+function isDaemonDown(err) {
+  return /cannot connect to the docker daemon|is the docker daemon running|dockerDesktopLinuxEngine|pipe\/docker|error during connect|docker\.sock.*(?:no such file|connection refused)/i.test(String(err || ''));
+}
+
 module.exports = {
   READ, FREE, CONFIRM, q, validId, jsonLines, parseLabels, parsePs, groupByProject, filterContainers,
-  toBytes, parseStats, pushStats, fmtBytes, parseLogLine, filterLogs, cmd, shellLine, sshLine, policy, claudePolicy, listTable
+  toBytes, parseStats, pushStats, fmtBytes, parseLogLine, filterLogs, cmd, shellLine, sshLine, policy, claudePolicy, listTable, isDaemonDown
 };
