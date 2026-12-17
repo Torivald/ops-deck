@@ -62,3 +62,17 @@ test('rotation: half a year by default, then oldest first down to the size limit
   assert.deepStrictEqual(LG.prunePlan(files, { now, keep: ['open.log'], maxBytes: 120 }).sort(), ['a.log', 'b.log', 'c.log']);
   assert.strictEqual(LG.DEFAULT_DAYS, 183);
 });
+
+test('parseOsc52 decodes UTF-8 clipboard writes and rejects read queries or invalid payloads', () => {
+  const b64 = (s) => Buffer.from(s, 'utf8').toString('base64');
+  assert.strictEqual(LG.parseOsc52('c;' + b64('hello world')), 'hello world');
+  assert.strictEqual(LG.parseOsc52('c;' + b64('Привет, мир\nстрока 2')), 'Привет, мир\nстрока 2');
+  assert.strictEqual(LG.parseOsc52(';' + b64('default target')), 'default target');
+  assert.strictEqual(LG.parseOsc52('p;' + b64('primary')), 'primary');
+  // Security: '?' clipboard read query must be ignored
+  assert.strictEqual(LG.parseOsc52('c;?'), null);
+  assert.strictEqual(LG.parseOsc52('c;'), null);
+  assert.strictEqual(LG.parseOsc52('bad-no-semicolon'), null);
+  assert.strictEqual(LG.parseOsc52('z;' + b64('unknown target')), null);
+  assert.strictEqual(LG.parseOsc52('c;***not-base64***'), null);
+});

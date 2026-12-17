@@ -16,18 +16,23 @@ test('mcp: tools/list, and host_run round trip through request/response files', 
   send({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05' } });
   assert.equal((await waitFor(1)).result.serverInfo.name, 'ops-deck-broker');
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
-  assert.deepEqual((await waitFor(2)).result.tools.map((t) => t.name), ['host_list', 'host_run', 'integration_list', 'gitlab', 'jira', 'github', 'docker', 'ansible']);
-  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'host_run', arguments: { host: 'a.vm', command: 'uptime' } } });
+  const tools = (await waitFor(2)).result.tools;
+  assert.deepEqual(tools.map((t) => t.name), ['host_list', 'host_run', 'integration_list', 'gitlab', 'jira', 'github', 'docker', 'ansible']);
+  const hostRunTool = tools.find((t) => t.name === 'host_run');
+  assert.equal(hostRunTool.inputSchema.properties.description.type, 'string');
+  assert.deepEqual(hostRunTool.inputSchema.required, ['host', 'command']);
+  send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'host_run', arguments: { host: 'a.vm', command: 'uptime', description: 'Проверить аптайм сервера' } } });
   // play the app: pick up the request, answer it
   let req;
   for (let i = 0; i < 100 && !req; i++) { const f = fs.readdirSync(path.join(dir, 'requests')).find((x) => x.endsWith('.json')); if (f) req = JSON.parse(fs.readFileSync(path.join(dir, 'requests', f), 'utf8')); else await new Promise((r) => setTimeout(r, 50)); }
-  assert.equal(req.host, 'a.vm'); assert.equal(req.command, 'uptime');
+  assert.equal(req.host, 'a.vm'); assert.equal(req.command, 'uptime'); assert.equal(req.description, 'Проверить аптайм сервера');
   fs.writeFileSync(path.join(dir, 'responses', req.id + '.json'), JSON.stringify({ id: req.id, status: 'ok', code: 0, stdout: 'up 3 days', stderr: '' }));
   const r = await waitFor(3);
   assert.ok(r.result.content[0].text.includes('up 3 days')); assert.equal(r.result.isError, false);
   send({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'host_run', arguments: { host: 'a.vm', command: 'rm x' } } });
   let req2;
   for (let i = 0; i < 100 && !req2; i++) { const f = fs.readdirSync(path.join(dir, 'requests')).find((x) => x.endsWith('.json')); if (f) req2 = JSON.parse(fs.readFileSync(path.join(dir, 'requests', f), 'utf8')); else await new Promise((r2) => setTimeout(r2, 50)); }
+  assert.equal(req2.description, undefined);
   fs.writeFileSync(path.join(dir, 'responses', req2.id + '.json'), JSON.stringify({ id: req2.id, status: 'denied', reason: 'нет разрешения' }));
   const d = await waitFor(4);
   assert.equal(d.result.isError, true); assert.ok(d.result.content[0].text.startsWith('denied'));

@@ -26,8 +26,17 @@ const TOOLS = [
   },
   {
     name: 'host_run',
-    description: 'Run one shell command on a granted host through the Ops Deck app (it holds the ssh keys; you never see them). Read-only grants allow only diagnostic commands without ; & > < ` $( ). The user may be asked to confirm the command, so it can take a while. Never try to bypass a denial.',
-    inputSchema: { type: 'object', properties: { host: { type: 'string', description: 'Host name exactly as listed in the Ops Deck inventory' }, command: { type: 'string', description: 'One command (pipes into grep/head/tail/wc allowed in read-only mode)' } }, required: ['host', 'command'], additionalProperties: false },
+    description: 'Run one shell command on a granted host through the Ops Deck app (it holds the ssh keys; you never see them). Read-only grants allow only diagnostic commands without ; & > < ` $( ). Pass a short human-readable description explaining what the command does so the user sees it in the confirmation dialog. The user may be asked to confirm the command, so it can take a while. Never try to bypass a denial.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        host: { type: 'string', description: 'Host name exactly as listed in the Ops Deck inventory' },
+        command: { type: 'string', description: 'One command (pipes into grep/head/tail/wc allowed in read-only mode)' },
+        description: { type: 'string', description: 'Short human-readable explanation of what the command does (shown to the user above the shell command in the confirmation dialog)' },
+      },
+      required: ['host', 'command'],
+      additionalProperties: false,
+    },
   },
   {
     name: 'integration_list',
@@ -87,10 +96,13 @@ function integrationList() {
 async function hostRun(args) {
   const host = String((args && args.host) || '').trim();
   const command = String((args && args.command) || '').trim();
+  const description = args && typeof args.description === 'string' ? args.description.trim().slice(0, 500) : '';
   if (!host || !command) return text('host and command are required', true);
   const id = crypto.randomUUID();
   const tmp = path.join(REQ, id + '.tmp');
-  fs.writeFileSync(tmp, JSON.stringify({ id, host, command, ts: Date.now() }));
+  const payload = { id, host, command, ts: Date.now() };
+  if (description) payload.description = description;
+  fs.writeFileSync(tmp, JSON.stringify(payload));
   fs.renameSync(tmp, path.join(REQ, id + '.json'));
   const resFile = path.join(RES, id + '.json');
   const until = Date.now() + WAIT_MS;

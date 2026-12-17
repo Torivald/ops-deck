@@ -33,3 +33,45 @@ test('systemctl --failed and flag-first forms are read-only', () => {
   assert.ok(!B2.isReadOnly('systemctl restart nginx').ok);
   assert.ok(!B2.isReadOnly('systemctl --failed; reboot').ok);
 });
+
+test('confirmKeyAction ignores bare Esc/Space/Enter and guards first 700ms after open or focus', () => {
+  const t0 = 10000;
+  // Bare keys are always ignored, even well after 700ms
+  for (const key of ['Escape', 'Enter', ' ', 'Backspace']) {
+    assert.equal(B.confirmKeyAction({ key }, { openedAt: t0, focusedAt: t0, now: t0 + 5000, hasFocus: true }), null, key);
+  }
+  // Guard during first 700ms after opening
+  assert.equal(B.confirmKeyAction({ key: 'Enter', ctrlKey: true }, { openedAt: t0, focusedAt: t0, now: t0 + 699, hasFocus: true }), null);
+  assert.equal(B.confirmKeyAction({ key: 'Backspace', ctrlKey: true }, { openedAt: t0, focusedAt: t0, now: t0 + 699, hasFocus: true }), null);
+  // Guard during first 700ms after gaining window focus (even if modal opened earlier)
+  assert.equal(B.confirmKeyAction({ key: 'Enter', ctrlKey: true }, { openedAt: t0, focusedAt: t0 + 5000, now: t0 + 5500, hasFocus: true }), null);
+  // Ignored when window unfocused, repeat, composing, or extra modifiers
+  assert.equal(B.confirmKeyAction({ key: 'Enter', ctrlKey: true }, { openedAt: t0, focusedAt: t0, now: t0 + 1000, hasFocus: false }), null);
+  assert.equal(B.confirmKeyAction({ key: 'Enter', ctrlKey: true, repeat: true }, { openedAt: t0, focusedAt: t0, now: t0 + 1000, hasFocus: true }), null);
+  assert.equal(B.confirmKeyAction({ key: 'Enter', ctrlKey: true, shiftKey: true }, { openedAt: t0, focusedAt: t0, now: t0 + 1000, hasFocus: true }), null);
+  // Accepted after 700ms
+  assert.equal(B.confirmKeyAction({ key: 'Enter', ctrlKey: true }, { openedAt: t0, focusedAt: t0, now: t0 + 700, hasFocus: true }), 'approve');
+  assert.equal(B.confirmKeyAction({ key: 'Enter', metaKey: true }, { openedAt: t0, focusedAt: t0, now: t0 + 700, hasFocus: true }), 'approve');
+  assert.equal(B.confirmKeyAction({ key: 'Backspace', ctrlKey: true }, { openedAt: t0, focusedAt: t0, now: t0 + 700, hasFocus: true }), 'deny');
+  // Ctrl+Backspace inside a text input edits text instead of denying
+  assert.equal(B.confirmKeyAction({ key: 'Backspace', ctrlKey: true }, { openedAt: t0, focusedAt: t0, now: t0 + 1000, hasFocus: true, inTextInput: true }), null);
+  assert.equal(B.confirmKeyAction({ key: 'Enter', ctrlKey: true }, { openedAt: t0, focusedAt: t0, now: t0 + 1000, hasFocus: true, inTextInput: true }), 'approve');
+});
+
+test('formatAskNotification formats single and batched asks with Russian pluralization', () => {
+  assert.equal(B.formatAskNotification([]), null);
+  const one = B.formatAskNotification([{ id: 'q1', host: 'web-01', description: 'Перезапустить nginx' }]);
+  assert.equal(one.title, 'Ops Deck');
+  assert.equal(one.body, 'Ждёт подтверждения (web-01): Перезапустить nginx');
+  assert.equal(one.request, 'q1');
+  const oneNoDesc = B.formatAskNotification([{ id: 'q2', host: 'db-01', description: '' }]);
+  assert.equal(oneNoDesc.body, 'Ждёт подтверждения (db-01)');
+  const two = B.formatAskNotification([{ id: 'q1', host: 'web-01' }, { id: 'q2', host: 'web-02' }]);
+  assert.equal(two.body, '2 команды ждут подтверждения (web-01, web-02)');
+  assert.equal(two.request, '');
+  assert.deepEqual(two.action, { type: 'attention' });
+  const five = B.formatAskNotification(Array.from({ length: 5 }, (_, i) => ({ id: 'q' + i, host: 'h' + i })));
+  assert.ok(five.body.startsWith('5 команд ждут подтверждения (h0, h1, h2, …)'));
+  const twentyOne = B.formatAskNotification(Array.from({ length: 21 }, (_, i) => ({ id: 'q' + i })));
+  assert.equal(twentyOne.body, '21 команда ждёт подтверждения');
+});

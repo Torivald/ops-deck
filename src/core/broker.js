@@ -72,4 +72,60 @@ function decide({ grants, alias, command, tags = [], now = Date.now() }) {
   return alwaysAsk ? { action: 'ask', reason: isProd ? 'prod-хост: подтвердите команду' : 'команда меняет состояние: подтвердите' } : { action: 'run', reason: 'чтение разрешено' };
 }
 
-module.exports = { isReadOnly, findGrant, decide };
+const CONFIRM_KEY_GUARD_MS = 700;
+
+/**
+ * Decide whether a keydown event on a confirmation modal should approve, deny, or be ignored.
+ * Bare Esc / Space / Enter are always ignored. Only Ctrl/Cmd+Enter (approve) and Ctrl/Cmd+Backspace (deny)
+ * are accepted, and only when the window is focused and at least CONFIRM_KEY_GUARD_MS have elapsed
+ * since both modal opening and window focus.
+ */
+function confirmKeyAction(ev, { openedAt = 0, focusedAt = 0, now = Date.now(), hasFocus = true, inTextInput = false } = {}) {
+  if (!ev || !hasFocus || ev.isComposing || ev.repeat) return null;
+  if (now - Math.max(openedAt || 0, focusedAt || 0) < CONFIRM_KEY_GUARD_MS) return null;
+  const mod = !!(ev.ctrlKey || ev.metaKey);
+  if (!mod || ev.altKey || ev.shiftKey) return null;
+  if (ev.key === 'Enter') return 'approve';
+  if (ev.key === 'Backspace' && !inTextInput) return 'deny';
+  return null;
+}
+
+function pluralCommands(n) {
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return n + ' команда ждёт подтверждения';
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return n + ' команды ждут подтверждения';
+  return n + ' команд ждут подтверждения';
+}
+
+/**
+ * Build a single grouped notification payload for all pending broker asks.
+ * Returns null when there are no pending asks.
+ */
+function formatAskNotification(items) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return null;
+  if (list.length === 1) {
+    const it = list[0];
+    const desc = String(it.description || '').replace(/\s+/g, ' ').trim();
+    const shortDesc = desc.length > 120 ? desc.slice(0, 119) + '…' : desc;
+    const base = it.host ? 'Ждёт подтверждения (' + it.host + ')' : String(it.title || 'Ждёт подтверждения');
+    return {
+      title: 'Ops Deck',
+      body: shortDesc ? base + ': ' + shortDesc : base,
+      request: it.id || '',
+      action: it.id ? { type: 'request', id: it.id, act: 'open' } : { type: 'attention' },
+      count: 1,
+    };
+  }
+  const hosts = [...new Set(list.map((x) => x.host).filter(Boolean))];
+  const suffix = hosts.length ? ' (' + hosts.slice(0, 3).join(', ') + (hosts.length > 3 ? ', …' : '') + ')' : '';
+  return {
+    title: 'Ops Deck',
+    body: pluralCommands(list.length) + suffix,
+    request: '',
+    action: { type: 'attention' },
+    count: list.length,
+  };
+}
+
+module.exports = { isReadOnly, findGrant, decide, CONFIRM_KEY_GUARD_MS, confirmKeyAction, formatAskNotification };

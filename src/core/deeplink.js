@@ -29,6 +29,7 @@ function parsePath(rest) {
     case 'terminal': return { type: 'terminal' };
     case 'new-claude': return { type: 'new-claude' };
     case 'show': return { type: 'show' };
+    case 'attention': return { type: 'attention' };
     case 'request': return a && REQ.test(a) && (b === 'open' || b === 'deny') ? { type: 'request', id: a, act: b } : null;
     default: return null;
   }
@@ -56,7 +57,7 @@ function linkFor(action) {
     case 'ssh': return 'opsdeck://ssh/' + e(action.alias);
     case 'claude': return 'opsdeck://claude?dir=' + e(action.dir);
     case 'session': return 'opsdeck://session/' + e(action.id);
-    case 'terminal': case 'new-claude': case 'show': return 'opsdeck://' + action.type;
+    case 'terminal': case 'new-claude': case 'show': case 'attention': return 'opsdeck://' + action.type;
     case 'request': return 'opsdeck://request/' + e(action.id) + '/' + action.act;
     default: return '';
   }

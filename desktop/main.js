@@ -1,7 +1,7 @@
 'use strict';
 // Ops Deck desktop shell: a window that loads the Ops Deck page and gives it the `desktop` API
 // (files, terminals, commands, menus) that Claude's installed-app runtime provides to the artifact version.
-const { app, BrowserWindow, ipcMain, Menu, Notification, nativeImage, dialog, screen } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Notification, nativeImage, dialog, screen, clipboard } = require('electron');
 const path = require('path');
 // Screenshots and checks next to a running Ops Deck: own Electron profile (so the single-instance lock does not hand over
 // to the real window) and own home folder (~/.ops-deck with a test state.json), never the user's data.
@@ -193,9 +193,27 @@ ipcMain.handle('app:setIcon', (_e, dataUrl) => wrap(async () => {
   if (win) { try { win.setIcon(img); } catch (er) { /* not on every platform */ } }
   if (app.dock) { try { app.dock.setIcon(img); } catch (er) { /* mac only */ } }
 }));
+ipcMain.handle('clipboard:writeText', (_e, text) => wrap(async () => {
+  clipboard.writeText(String(text == null ? '' : text));
+  return true;
+}));
+const activeMainNotes = new Map();
 ipcMain.handle('notify', (_e, n) => wrap(async () => {
   if (!Notification.isSupported()) throw new Error('уведомления не поддерживаются системой');
-  new Notification({ title: (n && n.title) || 'Ops Deck', body: (n && n.body) || '' }).show();
+  const key = n && n.tag ? String((n.group || 'ops-deck') + ':' + n.tag) : '';
+  if (key && activeMainNotes.has(key)) { try { activeMainNotes.get(key).close(); } catch (er) { /* ignore */ } activeMainNotes.delete(key); }
+  const note = new Notification({ title: (n && n.title) || 'Ops Deck', body: (n && n.body) || '', silent: !!(n && n.silent) });
+  if (key) activeMainNotes.set(key, note);
+  note.show();
+}));
+ipcMain.handle('notify:close', (_e, o) => wrap(async () => {
+  const key = o && o.tag ? String((o.group || 'ops-deck') + ':' + o.tag) : '';
+  if (key) {
+    const prev = activeMainNotes.get(key);
+    if (prev) { activeMainNotes.delete(key); try { prev.close(); } catch (er) { /* ignore */ } }
+  } else {
+    for (const [k, prev] of [...activeMainNotes.entries()]) { activeMainNotes.delete(k); try { prev.close(); } catch (er) { /* ignore */ } }
+  }
 }));
 
 /* ---------- window ---------- */
@@ -309,7 +327,12 @@ if (process.env.OPSDECK_SMOKE || process.env.OPSDECK_SHOT) app.disableHardwareAc
 if (!app.requestSingleInstanceLock()) app.quit();
 else {
   // A second start brings this window up; its arguments may carry an opsdeck:// link or a jump-list action.
-  app.on('second-instance', (_e, argv) => { if (win) { if (win.isMinimized()) win.restore(); if (!win.isVisible()) win.show(); win.focus(); } SH.fromArgv(argv); });
+  // Silent actions (e.g. clicking "Отклонить" on a Windows toast) must not steal focus from the user's current app.
+  app.on('second-instance', (_e, argv) => {
+    const act = SH.parseArgv(argv);
+    if (win && !SH.isSilentAction(act)) { if (win.isMinimized()) win.restore(); if (!win.isVisible()) win.show(); win.focus(); }
+    if (act) SH.dispatch(act);
+  });
   app.setAppUserModelId('io.github.torivald.opsdeck');
   app.whenReady().then(() => { setAppMenu(); createWindow(); SH.init({ getWin: () => win, dlog, wrap }); app.on('activate', () => { if (BrowserWindow.getAllWindows().length === 0) createWindow(); else SH.showWindow(); }); });
   app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });

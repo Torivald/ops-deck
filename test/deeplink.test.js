@@ -9,6 +9,7 @@ test('parseLink: known actions', () => {
   assert.deepStrictEqual(L.parseLink('opsdeck://claude?dir=C%3A%5Crepo%5Cops'), { type: 'claude', dir: 'C:\\repo\\ops' });
   assert.deepStrictEqual(L.parseLink('OPSDECK://session/024898DC-C474-4D4F-A7D2-957318C275EC'), { type: 'session', id: '024898dc-c474-4d4f-a7d2-957318c275ec' });
   assert.deepStrictEqual(L.parseLink('opsdeck://terminal'), { type: 'terminal' });
+  assert.deepStrictEqual(L.parseLink('opsdeck://attention'), { type: 'attention' });
   assert.deepStrictEqual(L.parseLink('opsdeck://request/r-17/deny'), { type: 'request', id: 'r-17', act: 'deny' });
 });
 
@@ -25,6 +26,6 @@ test('fromArgv: a link or --action among the arguments', () => {
 });
 
 test('linkFor round-trips through parseLink', () => {
-  for (const a of [{ type: 'ssh', alias: 'web-01' }, { type: 'claude', dir: '/home/me/my repo' }, { type: 'session', id: '024898dc-c474-4d4f-a7d2-957318c275ec' }, { type: 'terminal' }, { type: 'request', id: 'q1', act: 'open' }])
+  for (const a of [{ type: 'ssh', alias: 'web-01' }, { type: 'claude', dir: '/home/me/my repo' }, { type: 'session', id: '024898dc-c474-4d4f-a7d2-957318c275ec' }, { type: 'terminal' }, { type: 'attention' }, { type: 'request', id: 'q1', act: 'open' }])
     assert.deepStrictEqual(L.parseLink(L.linkFor(a)), a);
 });

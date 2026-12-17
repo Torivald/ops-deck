@@ -396,6 +396,9 @@ async function importSsh() {
 /* ---------- clipboard and file attachments ---------- */
 async function copyText(text) {
   if (!text) return false;
+  if (desktop && desktop.clipboard && desktop.clipboard.writeText) {
+    try { await desktop.clipboard.writeText(String(text)); return true; } catch (e) { /* fall back */ }
+  }
   try { await navigator.clipboard.writeText(text); return true; } catch (e) { /* fall back */ }
   const t = document.createElement('textarea'); t.value = text; t.style.cssText = 'position:fixed;opacity:0'; document.body.appendChild(t); t.select();
   let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; } t.remove(); return ok;
@@ -540,17 +543,84 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
   tabs.push(tab);
   if (opts && opts.dock) { tab.docked = true; dockTab = tab; $('dockbody').appendChild(host); state.ui.dockOn = true; syncDock(); } else activate(tab);
   try { fit.fit(); } catch (e) { /* ignore */ }
+  let selDragging = false;
+  let lastSelText = '';
+  let lastCopiedText = '';
+  let lastCopiedAt = 0;
+  let selCopyTimer = null;
+  const copySelected = (text) => {
+    const s = String(text || '');
+    if (!s) return;
+    const now = Date.now();
+    if (s === lastCopiedText && now - lastCopiedAt < 250) return;
+    lastCopiedText = s; lastCopiedAt = now;
+    copyText(s);
+  };
+  const endDrag = () => {
+    window.removeEventListener('mouseup', endDrag, true);
+    window.removeEventListener('blur', endDrag);
+    if (!selDragging) return;
+    selDragging = false;
+    const snap = (term.hasSelection() ? term.getSelection() : '') || lastSelText;
+    if (selCopyTimer) clearTimeout(selCopyTimer);
+    selCopyTimer = setTimeout(() => {
+      selCopyTimer = null;
+      const finalSel = (term.hasSelection() ? term.getSelection() : '') || snap || lastSelText;
+      if (finalSel) copySelected(finalSel);
+    }, 20);
+  };
+  const onSelDown = (e) => {
+    if (e.button !== 0) return;
+    selDragging = true;
+    lastSelText = '';
+    if (selCopyTimer) { clearTimeout(selCopyTimer); selCopyTimer = null; }
+    window.addEventListener('mouseup', endDrag, true);
+    window.addEventListener('blur', endDrag);
+  };
+  host.addEventListener('mousedown', onSelDown, true);
+  const selDisp = term.onSelectionChange(() => {
+    const s = term.getSelection();
+    if (!s) return;
+    lastSelText = s;
+    if (!selDragging) {
+      if (selCopyTimer) clearTimeout(selCopyTimer);
+      selCopyTimer = setTimeout(() => {
+        selCopyTimer = null;
+        const cur = (term.hasSelection() ? term.getSelection() : '') || lastSelText;
+        if (cur) copySelected(cur);
+      }, 40);
+    }
+  });
+  let osc52Disp = null;
+  if (term.parser && term.parser.registerOscHandler) {
+    osc52Disp = term.parser.registerOscHandler(52, (data) => {
+      const t = SL.parseOsc52(data);
+      if (t) copySelected(t);
+      return true;
+    });
+  }
+  tab._cleanupSel = () => {
+    host.removeEventListener('mousedown', onSelDown, true);
+    window.removeEventListener('mouseup', endDrag, true);
+    window.removeEventListener('blur', endDrag);
+    if (selCopyTimer) { clearTimeout(selCopyTimer); selCopyTimer = null; }
+    if (selDisp && selDisp.dispose) selDisp.dispose();
+    if (osc52Disp && osc52Disp.dispose) osc52Disp.dispose();
+  };
   term.attachCustomKeyEventHandler((ev) => {
     if (ev.type !== 'keydown' || !ev.ctrlKey) return true;
-    const k = ev.key.toLowerCase();
+    const k = /^Key[A-Z]$/.test(ev.code || '') ? ev.code.slice(3).toLowerCase() : ev.key.toLowerCase();
     if (ev.shiftKey && k === 'l') { (tab.docked ? toConsole : toClaude)(); return false; }
     if (ev.shiftKey && k === 'd') { toggleDock(); return false; }
-    if ((k === 'c' && (term.hasSelection() || ev.shiftKey))) { copyText(term.getSelection()); return false; }
+    if ((k === 'c' && (term.hasSelection() || ev.shiftKey))) {
+      const s = term.hasSelection() ? term.getSelection() : (ev.shiftKey ? lastSelText : '');
+      if (s) copySelected(s);
+      return false;
+    }
     if (k === 'v' && ev.shiftKey) { pasteInto(tab); return false; }
     if (k === 'v' && !ev.shiftKey) { pasteInto(tab); return false; }
     return true;
   });
-  host.addEventListener('mouseup', () => { if (term.hasSelection()) copyText(term.getSelection()); });
   host.addEventListener('contextmenu', async (e) => {
     e.preventDefault();
     e.stopPropagation();
@@ -628,6 +698,7 @@ function activate(tab) {
 }
 function closeTab(tab) {
   if (tab.logBuf) flushLog(tab);
+  if (tab._cleanupSel) { try { tab._cleanupSel(); } catch (e) { /* ignore */ } }
   if (tab.alive && tab.pty) tab.pty.kill().catch(() => {});
   tab.term.dispose(); tab.host.remove();
   tabs.splice(tabs.indexOf(tab), 1);
@@ -3773,7 +3844,7 @@ function notifyTick() {
     const here = document.hasFocus() && activeTab === t;
     if (here && ev.kind !== 'exit') continue;
     if (document.hasFocus()) note(ev.title + ': ' + ev.text, 7000);
-    else { try { const n = new Notification('Ops Deck · ' + ev.title, { body: 'Claude ' + ev.text }); n.onclick = () => { try { window.focus(); } catch (e) { /* ignore */ } activate(t); }; } catch (e) { /* notifications unavailable */ } }
+    else { try { const n = new Notification('Ops Deck · ' + ev.title, { body: 'Claude ' + ev.text, tag: 'opsdeck-tab-' + ev.id }); n.onclick = () => { try { window.focus(); } catch (e) { /* ignore */ } activate(t); }; } catch (e) { /* notifications unavailable */ } }
   }
 }
 const maskLines = (t0) => { const t = HD.maskText(t0); const bad = new Set(ED.findSecrets(t).map((x) => x.line)); return String(t).split('\n').map((l, i) => (bad.has(i + 1) ? '<строка со значением секрета скрыта>' : l)).join('\n'); };
@@ -4971,7 +5042,7 @@ function modal(build, width = 560) {
     const box = el('div', 'od-box'); box.style.setProperty('--w', width + 'px');
     const close = (v) => { wrap.remove(); resolve(v); };
     wrap.appendChild(box); document.body.appendChild(wrap);
-    wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') close(null); });
+    wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape' && !wrap.__noEsc) close(null); });
     wrap.addEventListener('mousedown', (e) => { if (e.target === wrap && !wrap.__sticky) close(null); });
     build(box, close);
   });
@@ -5887,7 +5958,41 @@ async function importSecureCrt() {
 
 /* ---------- host access broker: grants, queue, MCP bridge ---------- */
 const BROKER = '~/.ops-deck/broker';
-let brokerBusy = false;
+let brokerPollBusy = false;
+const brokerInFlight = new Set();
+const confirmQueue = [];
+let confirmActive = false;
+const askBadgeUpdaters = new Set();
+function refreshAskBadges() { for (const fn of askBadgeUpdaters) { try { fn(); } catch (e) { /* ignore */ } } }
+function runNextConfirm() {
+  if (confirmActive) return;
+  while (confirmQueue.length) {
+    const entry = confirmQueue.shift();
+    if (entry.cancelled) continue;
+    confirmActive = true;
+    entry.start(() => { confirmActive = false; runNextConfirm(); });
+    return;
+  }
+}
+function enqueueConfirm(entry) { confirmQueue.push(entry); runNextConfirm(); }
+function blockBareButtonKeys(btn) {
+  btn.type = 'button';
+  btn.addEventListener('keydown', (e) => {
+    if ((e.key === 'Enter' || e.key === ' ') && !e.ctrlKey && !e.metaKey) e.preventDefault();
+  });
+}
+function confirmModLabel() { return isWin || !/mac/i.test(navigator.platform) ? 'Ctrl' : 'Cmd'; }
+async function syncBrokerMcp() {
+  if (!window.OpsCore.brokerMcpSource) return;
+  try {
+    const p = BROKER + '/mcp.js';
+    const cur = await desktop.fs.readFile(p, 'utf8').catch(() => '');
+    if (cur !== window.OpsCore.brokerMcpSource) {
+      await desktop.fs.mkdir(BROKER, { recursive: true });
+      await desktop.fs.writeFile(p, window.OpsCore.brokerMcpSource, 'utf8');
+    }
+  } catch (e) { /* ignore */ }
+}
 const grants = () => (state.ui.grants = state.ui.grants || []);
 // The broker folder appears with the first Claude grant; create it here too, or user actions before that are lost.
 function journal(line) { dbgLog('journal', line); desktop.fs.mkdir(BROKER, { recursive: true }).catch(() => {}).then(() => desktop.fs.appendFile(BROKER + '/journal.log', new Date().toISOString() + ' ' + line.replace(/\s+/g, ' ').slice(0, 600) + '\n', 'utf8')).catch(() => {}); }
@@ -5917,23 +6022,92 @@ async function respond(id, obj) { await desktop.fs.writeFile(BROKER + '/response
 function confirmCommand(req, tags, reason) {
   return new Promise((resolve) => {
     const prod = tags.includes('prod');
-    const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;justify-content:center;align-items:flex-start;padding:min(9vh,90px) 0 24px;z-index:120';
-    // Long commands (heredocs, scripts): the box never grows past the window, the command scrolls inside, the buttons stay visible.
-    const box = el('div'); box.style.cssText = 'width:760px;max-width:94%;max-height:100%;box-sizing:border-box;background:var(--box);border:1px solid ' + (prod ? 'var(--err)' : 'var(--line3)') + ';border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px;min-height:0';
-    box.appendChild(el('div', 'od-title', 'Claude просит выполнить команду'));
-    const h = el('div'); h.append(el('span', 'mono', req.host)); if (prod) h.appendChild(el('span', 'tag prod', ' prod')); box.appendChild(h);
-    const pre = el('pre', 'mono', req.command); pre.style.cssText = 'background:var(--term);border:1px solid var(--line);border-radius:8px;padding:10px;margin:0;white-space:pre-wrap;user-select:text;font-size:13px;flex:0 1 auto;min-height:3em;overflow:auto;overscroll-behavior:contain'; box.appendChild(pre);
-    const nLines = String(req.command).split('\n').length; if (nLines > 12) box.appendChild(el('div', '', 'Команда: ' + nLines + ' строк, прокрутите поле, чтобы прочитать её целиком.')).style.cssText = 'color:var(--muted);font-size:12px';
-    box.appendChild(el('div', '', reason)).style.cssText = 'color:var(--muted);font-size:12px';
-    const row = el('div'); row.classList.add('od-foot');
-    const no = el('button', 'btn', 'Отклонить'); const yes = el('button', 'btn primary', 'Выполнить');
-    row.append(no, yes); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
+    const desc = String((req && (req.description || req.reason)) || '').trim();
+    const askTitle = 'Claude просит выполнить команду на ' + req.host;
+    let settled = false;
+    let closeUi = null;
+    let focusUi = null;
     let untrack = () => {};
-    const done = (v) => { untrack(); wrap.remove(); resolve(v); };
-    no.onclick = () => done(false); yes.onclick = () => done(true);
-    wrap.addEventListener('keydown', (e) => { if (e.key === 'Escape') done(false); });
-    no.focus();
-    untrack = trackAsk('Claude просит выполнить команду на ' + req.host, () => done(false), () => no.focus());
+    const finish = (v) => {
+      if (settled) return;
+      settled = true;
+      entry.cancelled = true;
+      if (closeUi) closeUi();
+      untrack();
+      resolve(v);
+    };
+    const entry = {
+      cancelled: false,
+      start(onRelease) {
+        if (settled) { onRelease(); return; }
+        const wrap = el('div'); wrap.style.cssText = 'position:fixed;inset:0;background:var(--scrim);display:flex;justify-content:center;align-items:center;padding:24px 16px;z-index:120';
+        // Long commands (heredocs, scripts): the box never grows past the viewport, the command scrolls inside, the buttons stay visible.
+        const box = el('div'); box.tabIndex = -1; box.style.cssText = 'width:760px;max-width:calc(100vw - 32px);max-height:calc(100vh - 48px);box-sizing:border-box;background:var(--box);border:1px solid ' + (prod ? 'var(--err)' : 'var(--line3)') + ';border-radius:12px;box-shadow:0 24px 64px var(--shadow);padding:16px;display:flex;flex-direction:column;gap:10px;min-height:0;overflow:hidden;outline:none';
+        const head = el('div'); head.style.cssText = 'display:flex;align-items:center;gap:8px;flex:0 0 auto';
+        head.appendChild(el('div', 'od-title', 'Claude просит выполнить команду'));
+        const qBadge = el('span', 'tag'); qBadge.style.cssText = 'margin-left:auto;display:none';
+        head.appendChild(qBadge);
+        box.appendChild(head);
+        const h = el('div'); h.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap;flex:0 0 auto';
+        h.append(el('span', 'mono', req.host)); if (prod) h.appendChild(el('span', 'tag prod', 'prod')); box.appendChild(h);
+        if (desc) {
+          const dEl = el('div', '', desc);
+          dEl.className = 'od-cmd-desc';
+          dEl.style.cssText = 'color:var(--text);font-size:13.5px;line-height:1.45;background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:6px;padding:8px 10px;max-height:120px;overflow-y:auto;white-space:pre-wrap;word-break:break-word;flex:0 0 auto';
+          box.appendChild(dEl);
+        }
+        const pre = el('pre', 'mono', req.command);
+        pre.style.cssText = 'background:var(--term);border:1px solid var(--line);border-radius:8px;padding:10px 12px;margin:0;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word;user-select:text;font-size:13px;line-height:1.45;flex:0 1 auto;min-height:3em;max-height:min(42vh,360px);overflow-y:auto;overflow-x:auto;overscroll-behavior:contain';
+        box.appendChild(pre);
+        const nLines = String(req.command).split('\n').length;
+        if (nLines > 12) { const ln = el('div', '', 'Команда: ' + nLines + ' строк, прокрутите поле, чтобы прочитать её целиком.'); ln.style.cssText = 'color:var(--muted);font-size:12px;flex:0 0 auto'; box.appendChild(ln); }
+        const rEl = el('div', '', reason); rEl.style.cssText = 'color:var(--muted);font-size:12px;flex:0 0 auto'; box.appendChild(rEl);
+        const row = el('div'); row.classList.add('od-foot'); row.style.cssText = 'flex:0 0 auto;align-items:center';
+        const mod = confirmModLabel();
+        const hint = el('span', '', mod + '+Enter: выполнить · ' + mod + '+Backspace: отклонить');
+        hint.style.cssText = 'margin-right:auto;color:var(--faint);font-size:11.5px';
+        const no = el('button', 'btn', 'Отклонить'); const yes = el('button', 'btn primary', 'Выполнить');
+        blockBareButtonKeys(no); blockBareButtonKeys(yes);
+        row.append(hint, no, yes); box.appendChild(row); wrap.appendChild(box); document.body.appendChild(wrap);
+
+        // Do not steal focus from another application or auto-focus action buttons.
+        // If Ops Deck is already focused, only blur the previous control so typing does not hit a hidden terminal or button.
+        if (document.hasFocus() && document.activeElement && document.activeElement !== document.body && document.activeElement.blur) {
+          try { document.activeElement.blur(); } catch (e) { /* ignore */ }
+        }
+
+        const openedAt = Date.now();
+        let focusedAt = document.hasFocus() ? openedAt : 0;
+        const onWinFocus = () => { focusedAt = Date.now(); };
+        const onKeyDown = (e) => {
+          const act = BRK.confirmKeyAction(e, { openedAt, focusedAt, now: Date.now(), hasFocus: document.hasFocus(), inTextInput: false });
+          if (!act) return;
+          e.preventDefault(); e.stopPropagation();
+          finish(act === 'approve');
+        };
+        const updateBadge = () => {
+          const more = Math.max(0, asks.size - 1);
+          qBadge.style.display = more > 0 ? '' : 'none';
+          if (more > 0) qBadge.textContent = 'Ещё в очереди: ' + more;
+        };
+        askBadgeUpdaters.add(updateBadge); updateBadge();
+        window.addEventListener('focus', onWinFocus);
+        document.addEventListener('keydown', onKeyDown, true);
+        no.onclick = () => finish(false);
+        yes.onclick = () => finish(true);
+        focusUi = () => { try { box.focus({ preventScroll: true }); } catch (e) { /* ignore */ } };
+        closeUi = () => {
+          closeUi = null; focusUi = null;
+          askBadgeUpdaters.delete(updateBadge);
+          window.removeEventListener('focus', onWinFocus);
+          document.removeEventListener('keydown', onKeyDown, true);
+          wrap.remove();
+          onRelease();
+        };
+      },
+    };
+    untrack = trackAsk({ title: askTitle, host: req.host, description: desc }, () => finish(false), () => { if (focusUi) focusUi(); });
+    enqueueConfirm(entry);
   });
 }
 // ---- Claude → integrations (through the same request files as the host broker) ----
@@ -5943,22 +6117,76 @@ async function publishIntegrations() {
   try { await desktop.fs.mkdir(BROKER, { recursive: true }); await desktop.fs.writeFile(BROKER + '/integrations.json', JSON.stringify(list, null, 1), 'utf8'); } catch (e) { permHint(e); }
 }
 function approveIntegration({ title, lines, message, remember }) {
-  let untrack = () => {};
-  const p = modal((box, close) => {
-    box.appendChild(el('div', 'od-title', title));
-    for (const l of lines) { const d = el('div', 'mono', l); d.style.cssText = 'background:var(--bg);border-radius:6px;padding:8px;word-break:break-all;font-size:12px;margin-top:6px'; box.appendChild(d); }
-    let input = null;
-    if (message !== undefined) { box.appendChild(el('div', 'tag', 'Сообщение коммита (можно изменить; ключ задачи не обязателен):')).style.margin = '10px 0 4px'; input = el('input'); input.value = message; input.style.width = '100%'; box.appendChild(input); }
-    let sel = null;
-    if (remember) { const r = el('div'); r.style.cssText = 'margin-top:10px;display:flex;gap:8px;align-items:center'; r.appendChild(el('span', 'tag', 'Запомнить для ' + (typeof remember === 'string' ? remember : 'этого репозитория и ветки') + ':')); sel = el('select'); for (const [v, t] of [['', 'нет, спрашивать каждый раз'], ['hour', 'на час'], ['day', 'на день'], ['week', 'на неделю'], ['forever', 'навсегда']]) sel.appendChild(new Option(t, v)); r.appendChild(sel); box.appendChild(r); }
-    const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;margin-top:12px';
-    const no = el('button', 'btn', 'Отклонить'), yes = el('button', 'btn primary', 'Разрешить');
-    no.onclick = () => close(null); yes.onclick = () => close({ message: input ? input.value.trim() : undefined, remember: sel ? sel.value : '' });
-    row.append(no, yes); box.appendChild(row);
-    untrack = trackAsk('Claude просит подтверждение: ' + title, () => close(null), () => no.focus());
-  }, 620);
-  p.finally(() => untrack());
-  return p;
+  return new Promise((resolve) => {
+    let settled = false;
+    let closeUi = null;
+    let focusUi = null;
+    let untrack = () => {};
+    const finish = (v) => {
+      if (settled) return;
+      settled = true;
+      entry.cancelled = true;
+      if (closeUi) closeUi();
+      untrack();
+      resolve(v);
+    };
+    const entry = {
+      cancelled: false,
+      start(onRelease) {
+        if (settled) { onRelease(); return; }
+        let released = false;
+        const release = () => { if (released) return; released = true; onRelease(); };
+        modal((box, close) => {
+          const wrap = box.parentElement;
+          if (wrap) { wrap.__sticky = true; wrap.__noEsc = true; }
+          box.tabIndex = -1; box.style.outline = 'none';
+          box.appendChild(el('div', 'od-title', title));
+          const listWrap = el('div'); listWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px;max-height:min(42vh,340px);overflow-y:auto;overscroll-behavior:contain';
+          for (const l of lines) { const d = el('div', 'mono', l); d.style.cssText = 'background:var(--bg);border-radius:6px;padding:8px;word-break:break-all;font-size:12px;white-space:pre-wrap'; listWrap.appendChild(d); }
+          box.appendChild(listWrap);
+          let input = null;
+          if (message !== undefined) { box.appendChild(el('div', 'tag', 'Сообщение коммита (можно изменить; ключ задачи не обязателен):')).style.margin = '10px 0 4px'; input = el('input'); input.value = message; input.style.width = '100%'; box.appendChild(input); }
+          let sel = null;
+          if (remember) { const r = el('div'); r.style.cssText = 'margin-top:10px;display:flex;gap:8px;align-items:center'; r.appendChild(el('span', 'tag', 'Запомнить для ' + (typeof remember === 'string' ? remember : 'этого репозитория и ветки') + ':')); sel = el('select'); for (const [v, t] of [['', 'нет, спрашивать каждый раз'], ['hour', 'на час'], ['day', 'на день'], ['week', 'на неделю'], ['forever', 'навсегда']]) sel.appendChild(new Option(t, v)); r.appendChild(sel); box.appendChild(r); }
+          const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:flex-end;align-items:center;margin-top:12px';
+          const mod = confirmModLabel();
+          const hint = el('span', '', mod + '+Enter: разрешить · ' + mod + '+Backspace: отклонить');
+          hint.style.cssText = 'margin-right:auto;color:var(--faint);font-size:11.5px';
+          const no = el('button', 'btn', 'Отклонить'), yes = el('button', 'btn primary', 'Разрешить');
+          blockBareButtonKeys(no); blockBareButtonKeys(yes);
+          const submit = () => finish({ message: input ? input.value.trim() : undefined, remember: sel ? sel.value : '' });
+          no.onclick = () => finish(null); yes.onclick = submit;
+          row.append(hint, no, yes); box.appendChild(row);
+          if (document.hasFocus() && document.activeElement && document.activeElement !== document.body && document.activeElement.blur) {
+            try { document.activeElement.blur(); } catch (e) { /* ignore */ }
+          }
+          const openedAt = Date.now();
+          let focusedAt = document.hasFocus() ? openedAt : 0;
+          const onWinFocus = () => { focusedAt = Date.now(); };
+          const onKeyDown = (e) => {
+            const tag = e.target && e.target.tagName;
+            const inText = tag === 'INPUT' || tag === 'TEXTAREA' || (e.target && e.target.isContentEditable);
+            const act = BRK.confirmKeyAction(e, { openedAt, focusedAt, now: Date.now(), hasFocus: document.hasFocus(), inTextInput: inText });
+            if (!act) return;
+            e.preventDefault(); e.stopPropagation();
+            if (act === 'approve') submit(); else finish(null);
+          };
+          window.addEventListener('focus', onWinFocus);
+          document.addEventListener('keydown', onKeyDown, true);
+          focusUi = () => { try { box.focus({ preventScroll: true }); } catch (e) { /* ignore */ } };
+          closeUi = () => {
+            closeUi = null; focusUi = null;
+            window.removeEventListener('focus', onWinFocus);
+            document.removeEventListener('keydown', onKeyDown, true);
+            close(null);
+            release();
+          };
+        }, 620).finally(release);
+      },
+    };
+    untrack = trackAsk({ title: 'Claude просит подтверждение: ' + title }, () => finish(null), () => { if (focusUi) focusUi(); });
+    enqueueConfirm(entry);
+  });
 }
 function integrationForRequest(req) {
   const kind = req.provider || 'gitlab';
@@ -6075,11 +6303,8 @@ async function handleAnsibleRequest(req) {
   try { const h = await ansibleHistory(); h.push(AN.historyEntry(params, hs.map((x) => x.name), res, text, Date.now(), 'Claude')); await ansibleSaveHistory(h); } catch (e) { /* history is optional */ }
   return respond(req.id, { status: 'ok', stdout: JSON.stringify({ finished: res.finished, failed: res.failed, changed: res.changed, recap: res.recap, errors: res.errors.slice(0, 20) }, null, 1) + '\n\n' + clip(text, 20000) });
 }
-async function handleRequest(file) {
-  const path = BROKER + '/requests/' + file;
-  let req; try { req = JSON.parse(await desktop.fs.readFile(path, 'utf8')); } catch (e) { return; }
-  await desktop.fs.rm(path, { force: true }).catch(() => {});
-  if (!req.id || !/^[\w-]+$/.test(req.id)) return;
+async function handleRequestObj(req) {
+  if (!req || !req.id || !/^[\w-]+$/.test(req.id)) return;
   if (req.kind === 'integration') return handleIntegrationRequest(req);
   if (req.kind === 'docker') return handleDockerRequest(req);
   if (req.kind === 'ansible') return handleAnsibleRequest(req);
@@ -6107,13 +6332,38 @@ async function handleRequest(file) {
   const failed = /Permission denied|Could not resolve|Connection (timed out|refused)|Host key verification failed/i.test(r.err) && !r.out;
   return respond(req.id, { status: failed ? 'error' : 'ok', reason: failed ? firstLine(r.err) : '', code: failed ? 255 : 0, stdout: cut(r.out), stderr: cut(r.err) });
 }
+async function handleRequest(file) {
+  const path = BROKER + '/requests/' + file;
+  let req; try { req = JSON.parse(await desktop.fs.readFile(path, 'utf8')); } catch (e) { return; }
+  await desktop.fs.rm(path, { force: true }).catch(() => {});
+  return handleRequestObj(req);
+}
 async function pollBroker() {
-  if (brokerBusy || !state.ui.brokerOn) return;
-  brokerBusy = true;
+  if (brokerPollBusy || !state.ui.brokerOn) return;
+  brokerPollBusy = true;
   try {
-    const files = (await desktop.fs.readdir(BROKER + '/requests').catch(() => [])).filter((f) => f.isFile && f.name.endsWith('.json'));
-    for (const f of files) await handleRequest(f.name);
-  } finally { brokerBusy = false; }
+    const files = (await desktop.fs.readdir(BROKER + '/requests').catch(() => []))
+      .filter((f) => f.isFile && f.name.endsWith('.json') && !brokerInFlight.has(f.name));
+    const batch = [];
+    for (const f of files) {
+      brokerInFlight.add(f.name);
+      const path = BROKER + '/requests/' + f.name;
+      let req = null;
+      try { req = JSON.parse(await desktop.fs.readFile(path, 'utf8')); } catch (e) { /* incomplete write, retry next tick */ }
+      if (req) {
+        await desktop.fs.rm(path, { force: true }).catch(() => {});
+        batch.push({ name: f.name, req });
+      } else {
+        brokerInFlight.delete(f.name);
+      }
+    }
+    batch.sort((a, b) => (Number(a.req.ts) || 0) - (Number(b.req.ts) || 0));
+    for (const item of batch) {
+      handleRequestObj(item.req)
+        .catch((e) => dbgLog('broker', 'request error: ' + ((e && e.message) || e)))
+        .finally(() => brokerInFlight.delete(item.name));
+    }
+  } finally { brokerPollBusy = false; }
 }
 async function installBroker() {
   const ok = await dialog({ title: 'Подключить Claude к брокеру?', text: 'Будет записан файл ~/.ops-deck/broker/mcp.js и выполнена команда «claude mcp add ops-deck-broker». Claude получит два инструмента: список выданных вам хостов и запуск команды на хосте. Ключей и ssh-agent у Claude нет: команды выполняет это приложение, и только на хостах, которым вы выдали доступ.', ok: 'Подключить' });
@@ -7209,14 +7459,75 @@ async function showWhatsNew() {
 /* ---------- OS integration (desktop shell): tray, opsdeck:// links, taskbar badge and progress, jump list, notifications with buttons, keep-awake ---------- */
 const hasShell = () => !!(desktop && desktop.shell);
 let shellInfo = null; // desktop.shell.status(): prefs, hotkey, protocol, secrets, autostart, crashes
-// Pending Claude requests shown as dialogs: the tray, the taskbar dot and a notification with «Открыть / Отклонить» point to them.
+// Pending Claude requests shown as dialogs: the tray, the taskbar dot and a single grouped notification point to them.
+const ASK_NOTIFY_TAG = 'broker-ask';
+const ASK_NOTIFY_GROUP = 'ops-deck-broker';
+const ASK_NOTIFY_DEBOUNCE_MS = 300;
 const asks = new Map(); let askSeq = 0;
-function trackAsk(title, deny, focus) {
-  const id = 'q' + (++askSeq); asks.set(id, { id, title, deny, focus });
-  if (hasShell()) desktop.shell.notify({ title: 'Ops Deck', body: title, request: id }).catch(() => {});
-  else { try { desktop.notification.show({ title: 'Ops Deck', body: title }); } catch (e) { /* optional */ } }
+let askNotifyTimer = null; let askNotifyShown = false; let askNotifyLastKey = '';
+
+function closeAskNotification() {
+  if (askNotifyTimer) { clearTimeout(askNotifyTimer); askNotifyTimer = null; }
+  const wasShown = askNotifyShown;
+  askNotifyShown = false;
+  askNotifyLastKey = '';
+  if (!wasShown) return;
+  if (hasShell() && desktop.shell.closeNotify) {
+    desktop.shell.closeNotify({ tag: ASK_NOTIFY_TAG, group: ASK_NOTIFY_GROUP }).catch(() => {});
+  } else if (desktop && desktop.notification && desktop.notification.close) {
+    desktop.notification.close({ tag: ASK_NOTIFY_TAG, group: ASK_NOTIFY_GROUP }).catch(() => {});
+  }
+}
+function flushAskNotification() {
+  askNotifyTimer = null;
+  if (!asks.size) { closeAskNotification(); return; }
+  if (document.hasFocus()) {
+    if (askNotifyShown) closeAskNotification();
+    return;
+  }
+  const payload = BRK.formatAskNotification([...asks.values()]);
+  if (!payload) { closeAskNotification(); return; }
+  const key = payload.title + '\0' + payload.body + '\0' + payload.request;
+  if (askNotifyShown && key === askNotifyLastKey) return;
+  const silent = askNotifyShown;
+  askNotifyShown = true;
+  askNotifyLastKey = key;
+  const opts = {
+    title: payload.title,
+    body: payload.body,
+    request: payload.request,
+    action: payload.action,
+    tag: ASK_NOTIFY_TAG,
+    group: ASK_NOTIFY_GROUP,
+    silent,
+  };
+  if (hasShell()) desktop.shell.notify(opts).catch(() => {});
+  else { try { desktop.notification.show(opts); } catch (e) { /* optional */ } }
+}
+function scheduleAskNotification() {
+  if (!asks.size) { closeAskNotification(); return; }
+  if (document.hasFocus()) {
+    if (askNotifyTimer) { clearTimeout(askNotifyTimer); askNotifyTimer = null; }
+    if (askNotifyShown) closeAskNotification();
+    return;
+  }
+  if (askNotifyTimer) clearTimeout(askNotifyTimer);
+  askNotifyTimer = setTimeout(flushAskNotification, ASK_NOTIFY_DEBOUNCE_MS);
+}
+function trackAsk(info, deny, focus) {
+  const id = 'q' + (++askSeq);
+  const meta = typeof info === 'string' ? { title: info } : (info || {});
+  asks.set(id, { id, title: meta.title || 'Ждёт подтверждения', host: meta.host || '', description: meta.description || '', deny, focus });
+  scheduleAskNotification();
   updateAttention();
-  return () => { if (asks.delete(id)) updateAttention(); };
+  refreshAskBadges();
+  return () => {
+    if (asks.delete(id)) {
+      scheduleAskNotification();
+      updateAttention();
+      refreshAskBadges();
+    }
+  };
 }
 const busyJobs = new Map(); let busySeq = 0;
 function trackBusy(why, promise) { const k = ++busySeq; busyJobs.set(k, why); updateAttention(); Promise.resolve(promise).finally(() => { busyJobs.delete(k); updateAttention(); }); }
@@ -7548,7 +7859,7 @@ async function main() {
   initShell().catch((e) => note('Интеграция с системой: ' + e.message, 9000));
   if (cfg().updateCheck && UPD.shouldCheck(state.ui.lastUpdateCheck, Date.now())) setTimeout(() => checkUpdates(false), 3000);
   $('q').oninput = (e) => { filter.q = e.target.value; render(); };
-  if (state.ui.brokerOn) { publishGrants(); setInterval(pollBroker, 800); }
+  if (state.ui.brokerOn) { syncBrokerMcp(); publishGrants(); setInterval(pollBroker, 800); }
   window.addEventListener('ops-broker-on', () => setInterval(pollBroker, 800), { once: true });
   $('b-claude').onclick = () => openClaude(defaultProviderId());
   $('b-claude-more').onclick = claudeMoreMenu;
@@ -7643,4 +7954,4 @@ async function main() {
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));
 
 // debug/screenshot hook for the desktop shell
-window.__ops = { sessionLogsDialog, logSession, flushLog, listLogs, pruneLogs, logEnv: () => ({ cfg: cfg(), state, T, SL, save }), setMode, applyDesign, setD, D, drawModes, notifyTick, actionJournal, diagnoseHost, hostNotesDialog, compareHostsDialog, createWorktree, removeWorktree, sessionsOverview, openClaude, ansibleSecrets, ansibleForgetSecrets, readToken, workspaceDialog, editTextDialog, fileBrowserDialog, handleDockerRequest, handleAnsibleRequest, dockerDialog, ansibleDialog, ansibleAddRepo: (n, p) => { acfg().repos.push({ name: n, path: p }); }, testSource: async (p) => { sources().push({ name: 'тест', path: p }); await loadSources(); }, sourcesDialog, openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, wizard, providersDialog, claudeManager };
+window.__ops = { sessionLogsDialog, logSession, flushLog, listLogs, pruneLogs, logEnv: () => ({ cfg: cfg(), state, T, SL, save }), setMode, applyDesign, setD, D, drawModes, notifyTick, actionJournal, diagnoseHost, hostNotesDialog, compareHostsDialog, createWorktree, removeWorktree, sessionsOverview, openClaude, ansibleSecrets, ansibleForgetSecrets, readToken, workspaceDialog, editTextDialog, fileBrowserDialog, handleDockerRequest, handleAnsibleRequest, confirmCommand, dockerDialog, ansibleDialog, ansibleAddRepo: (n, p) => { acfg().repos.push({ name: n, path: p }); }, testSource: async (p) => { sources().push({ name: 'тест', path: p }); await loadSources(); }, sourcesDialog, openWebTab, setSnippets: (l) => { state.snippets = l; }, fillSnippet, editSnippet, snippetsDialog, broadcastDialog, settingsDialog, handoffQueueDialog, worklogDialog, backlogDialog, gitlabDialog, integrationsDialog, usageDialog, resetDialog, reviewDialog, deleteHostsDialog, wizard, providersDialog, claudeManager };

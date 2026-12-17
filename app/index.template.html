@@ -201,10 +201,15 @@ body[data-nav=side] #modebar{display:none}
 .xterm .xterm-screen{position:relative}
 .xterm .xterm-screen canvas{position:absolute;left:0;top:0}
 .xterm .xterm-rows{position:absolute;left:0;top:0}
+.xterm .xterm-scroll-area{visibility:hidden}
+.xterm.enable-mouse-events{cursor:default}
 .xterm-char-measure-element{display:inline-block;visibility:hidden;position:absolute;top:0;left:-9999em;line-height:normal}
 .xterm .xterm-accessibility,.xterm .xterm-message{position:absolute;left:0;top:0;bottom:0;right:0;z-index:10;color:transparent;pointer-events:none}
 .xterm .xterm-decoration-container .xterm-decoration{z-index:6;position:absolute}
-.xterm-underline-1{text-decoration:underline}.xterm-bold{font-weight:bold}.xterm-italic{font-style:italic}.xterm-dim{opacity:.5}
+.xterm-screen .xterm-decoration-container .xterm-decoration.xterm-decoration-top-layer{z-index:7}
+.xterm-decoration-overview-ruler{z-index:8;position:absolute;top:0;right:0;pointer-events:none}
+.xterm-decoration-top{z-index:2;position:relative}
+.xterm-underline-1{text-decoration:underline}.xterm-bold{font-weight:bold}.xterm-italic{font-style:italic}.xterm-dim{opacity:1!important}.xterm-strikethrough{text-decoration:line-through}.xterm-overline{text-decoration:overline}
 
 
 .od-code{background:var(--bg);border:1px solid var(--line);border-radius:var(--r-s);padding:8px 10px;word-break:break-all;font-size:var(--fs-s)}

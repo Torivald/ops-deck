@@ -94,7 +94,8 @@ const desktop = {
     install: () => call('update:install'),
     onEvent: (cb) => { ipcRenderer.on('update:event', (_e, ev) => { try { cb(ev); } catch (x) { console.error(x); } }); },
   },
-  notification: { show: (n) => call('notify', n) },
+  notification: { show: (n) => call('notify', n), close: (o) => call('notify:close', o) },
+  clipboard: { writeText: (text) => call('clipboard:writeText', text) },
   // OS integration (desktop/shell.js): tray, hotkey, badge, progress, jump list, links, notifications with buttons, keep-awake, secrets.
   shell: {
     ready: () => call('shell:ready'),
@@ -104,6 +105,7 @@ const desktop = {
     setProgress: (p) => call('shell:progress', p),
     setRecent: (r) => call('shell:recent', r),
     notify: (n) => call('shell:notify', n),
+    closeNotify: (o) => call('shell:notifyClose', o),
     setBusy: (why) => call('shell:busy', why || ''),
     openCrashes: () => call('shell:openCrashes'),
     trash: (p) => call('shell:trash', p),

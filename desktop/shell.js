@@ -7,12 +7,15 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const DL = require('./app/deeplink.js'); // copied from src/core/deeplink.js by scripts/build-desktop.js
+const { createNotifier } = require('./notify');
 
 const SCHEME = 'opsdeck';
+const APP_ID = 'io.github.torivald.opsdeck';
 const DEFAULTS = { tray: true, closeToTray: false, hotkey: 'CommandOrControl+Alt+O', autostart: false, keepAwake: true };
 const isTest = () => !!(process.env.OPSDECK_TEST_HOME || process.env.OPSDECK_SMOKE || process.env.OPSDECK_SHOT);
 
 let getWin = () => null; let dlog = () => {}; let wrap = null;
+let notifier = null;
 let prefs = { ...DEFAULTS };
 let tray = null; let pageReady = false; const queue = [];
 let attention = { count: 0, text: '' }; let recent = { hosts: [], projects: [] };
@@ -53,16 +56,20 @@ function showWindow() {
 function toggleWindow() { const win = getWin(); if (!win) return; if (win.isVisible() && win.isFocused()) win.hide(); else showWindow(); }
 
 /* ---------- actions (links, jump list, tray, notification buttons) go to the page ---------- */
+function isSilentAction(action) {
+  return !!(action && action.type === 'request' && action.act === 'deny');
+}
 function dispatch(action) {
   if (!action) return;
   dlog('shell', 'действие: ' + JSON.stringify(action));
-  showWindow();
+  if (!isSilentAction(action)) showWindow();
   if (action.type === 'show') return;
   const win = getWin();
   if (!pageReady || !win) { queue.push(action); return; }
   win.webContents.send('shell:action', action);
 }
-function fromArgv(argv) { dispatch(DL.fromArgv(argv)); }
+function parseArgv(argv) { return DL.fromArgv(argv); }
+function fromArgv(argv) { dispatch(parseArgv(argv)); }
 
 /* ---------- tray ---------- */
 function trayMenu() {
@@ -141,29 +148,13 @@ function setProgress(p) {
   try { win.setProgressBar(v < 0 ? -1 : Math.min(1, v), { mode: (p && p.mode) || 'normal' }); } catch (e) { /* ignore */ }
 }
 
-/* ---------- notifications with buttons ---------- */
-const xmlEsc = (s) => String(s).replace(/[<>&"']/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;', "'": '&apos;' }[c]));
-function notify(n) {
-  if (!Notification.isSupported()) throw new Error('уведомления не поддерживаются системой');
-  const title = String((n && n.title) || 'Ops Deck'); const body = String((n && n.body) || '');
-  const req = n && n.request && /^[\w.-]{1,100}$/.test(n.request) ? n.request : '';
-  const action = n && n.action ? n.action : req ? { type: 'request', id: req, act: 'open' } : null;
-  let note;
-  if (req && process.platform === 'win32') {
-    // Windows: buttons only through toast XML; each button opens an opsdeck:// link, which comes back as a second instance.
-    const link = (act) => xmlEsc(DL.linkFor({ type: 'request', id: req, act }));
-    const xml = '<toast activationType="protocol" launch="' + link('open') + '" scenario="reminder"><visual><binding template="ToastGeneric"><text>' + xmlEsc(title) + '</text><text>' + xmlEsc(body) + '</text></binding></visual>'
-      + '<actions><action content="Открыть" activationType="protocol" arguments="' + link('open') + '"/><action content="Отклонить" activationType="protocol" arguments="' + link('deny') + '"/></actions><audio src="ms-winsoundevent:Notification.Reminder"/></toast>';
-    note = new Notification({ toastXml: xml });
-  } else if (req && process.platform === 'darwin') {
-    note = new Notification({ title, body, actions: [{ type: 'button', text: 'Отклонить' }], closeButtonText: 'Позже' });
-    note.on('action', () => dispatch({ type: 'request', id: req, act: 'deny' }));
-  } else {
-    note = new Notification({ title, body, urgency: req ? 'critical' : 'normal' });
-  }
-  note.on('click', () => dispatch(action || { type: 'show' }));
-  note.show();
+/* ---------- notifications with buttons, tag/group replacement and forced dismissal ---------- */
+function getNotifier() {
+  if (!notifier) notifier = createNotifier({ Notification, appId: APP_ID, linkFor: DL.linkFor, dispatch, dlog, isTest });
+  return notifier;
 }
+function notify(n) { return getNotifier().show(n); }
+function closeNotify(opts) { return getNotifier().close(opts); }
 
 /* ---------- keep awake while long work runs ---------- */
 function setBusy(why) {
@@ -256,7 +247,10 @@ function init(o) {
   loadPrefs();
   registerProtocol();
   refreshTray(); refreshHotkey(); refreshJumpList();
-  app.on('will-quit', () => { try { globalShortcut.unregisterAll(); } catch (e) { /* ignore */ } });
+  app.on('will-quit', () => {
+    try { globalShortcut.unregisterAll(); } catch (e) { /* ignore */ }
+    if (notifier) notifier.closeAll().catch(() => {});
+  });
   powerMonitor.on('resume', () => { const w = getWin(); if (w) w.webContents.send('shell:power', 'resume'); });
   powerMonitor.on('suspend', () => { const w = getWin(); if (w) w.webContents.send('shell:power', 'suspend'); });
   powerMonitor.on('unlock-screen', () => { const w = getWin(); if (w) w.webContents.send('shell:power', 'unlock'); });
@@ -268,6 +262,7 @@ function init(o) {
   ipcMain.handle('shell:progress', (_e, p) => wrap(async () => setProgress(p)));
   ipcMain.handle('shell:recent', (_e, r) => wrap(async () => { recent = { hosts: Array.isArray(r && r.hosts) ? r.hosts.slice(0, 10).map((h) => ({ alias: String(h.alias || ''), title: String(h.title || '') })).filter((h) => DL.parseLink(DL.linkFor({ type: 'ssh', alias: h.alias }))) : [], projects: [] }; refreshJumpList(); refreshTray(); }));
   ipcMain.handle('shell:notify', (_e, n) => wrap(async () => notify(n)));
+  ipcMain.handle('shell:notifyClose', (_e, o) => wrap(async () => closeNotify(o)));
   ipcMain.handle('shell:busy', (_e, why) => wrap(async () => setBusy(why)));
   ipcMain.handle('shell:openCrashes', () => wrap(async () => { fs.mkdirSync(crashDir(), { recursive: true }); await shell.openPath(crashDir()); }));
   ipcMain.handle('shell:reveal', (_e, p) => wrap(async () => { shell.showItemInFolder(String(p)); return true; }));
@@ -296,4 +291,4 @@ function attachWindow(win, { onCloseToTray, onReload }) {
   return { closeToTray: () => !!(prefs.tray && prefs.closeToTray && tray), hideToTray: () => { win.hide(); if (onCloseToTray) onCloseToTray(); } };
 }
 
-module.exports = { early, init, attachWindow, fromArgv, dispatch, showWindow, startHidden, prefs: () => prefs };
+module.exports = { early, init, attachWindow, parseArgv, isSilentAction, fromArgv, dispatch, showWindow, startHidden, prefs: () => prefs };

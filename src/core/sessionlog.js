@@ -78,4 +78,31 @@ function prunePlan(entries, { days = DEFAULT_DAYS, maxBytes = 0, now = Date.now(
   return [...out];
 }
 
-module.exports = { clean, mask, prepare, expired, DEFAULT_DAYS, NO_PROJECT, safePart, stamp, fileName, parseName, projectOf, prunePlan };
+// OSC 52 clipboard write (\x1b]52;c;<base64>\x07): used by Claude Code, tmux, vim and other TUI apps to copy text.
+// Read queries ('?') are intentionally ignored so a remote host can never read the user's clipboard.
+const MAX_OSC52_B64 = 2 * 1024 * 1024;
+function parseOsc52(data) {
+  const s = String(data || '');
+  const sep = s.indexOf(';');
+  if (sep < 0) return null;
+  const target = s.slice(0, sep);
+  if (target && !/^[cps0-7]+$/.test(target)) return null;
+  const raw = s.slice(sep + 1).replace(/\s+/g, '');
+  if (!raw || raw === '?' || raw.length > MAX_OSC52_B64 || !/^[A-Za-z0-9+/=]+$/.test(raw)) return null;
+  try {
+    let bytes;
+    if (typeof Buffer !== 'undefined') {
+      bytes = Uint8Array.from(Buffer.from(raw, 'base64'));
+    } else {
+      const bin = atob(raw);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    }
+    const text = new TextDecoder('utf-8').decode(bytes);
+    return text || null;
+  } catch (e) {
+    return null;
+  }
+}
+
+module.exports = { clean, mask, prepare, expired, DEFAULT_DAYS, NO_PROJECT, safePart, stamp, fileName, parseName, projectOf, prunePlan, parseOsc52 };
