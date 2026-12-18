@@ -14,11 +14,13 @@ const DIAG_CMD = [
   'echo "' + MARK + 'disk"; df -PT -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null',
   'echo "' + MARK + 'inodes"; df -Pi -x tmpfs -x devtmpfs -x squashfs -x overlay 2>/dev/null',
   'echo "' + MARK + 'net"; ip -o -4 addr show scope global 2>/dev/null | awk \'{print $2"\\t"$4}\'; ip route show default 2>/dev/null | awk \'/default/{print "GW\\t"$3; exit}\'',
-  'echo "' + MARK + 'time"; timedatectl show -p Timezone -p NTPSynchronized -p NTP 2>/dev/null || printf "Timezone=%s\\nNTPSynchronized=unknown\\n" "$(date +%Z 2>/dev/null)"',
+  'echo "' + MARK + 'time"; timedatectl show -p Timezone -p NTPSynchronized -p NTP 2>/dev/null || { printf "Timezone=%s\\n" "$(date +%Z 2>/dev/null)"; if chronyc tracking 2>/dev/null | grep -qi "Leap status.*Normal"; then echo "NTPSynchronized=yes"; elif ntpstat 2>/dev/null | grep -qi "synchronised"; then echo "NTPSynchronized=yes"; else echo "NTPSynchronized=unknown"; fi; }',
   'echo "' + MARK + 'who"; who 2>/dev/null | head -10',
+  'echo "' + MARK + 'topcpu"; ps -eo comm=,pcpu=,rss= --sort=-pcpu 2>/dev/null | head -6',
   'echo "' + MARK + 'topmem"; ps -eo comm=,rss= --sort=-rss 2>/dev/null | head -6',
   'echo "' + MARK + 'failed"; systemctl --failed --no-legend --plain 2>/dev/null | head -20',
-  'echo "' + MARK + 'faillogs"; for u in $(systemctl --failed --no-legend --plain 2>/dev/null | awk \'{print $1}\' | head -3); do echo "UNIT\t$u"; $S journalctl -u "$u" -n 5 --no-pager -q 2>/dev/null | cut -c1-240; done',
+  'echo "' + MARK + 'faillogs"; for u in $(systemctl --failed --no-legend --plain 2>/dev/null | awk \'{print $1}\' | head -3); do echo "UNIT\t$u"; $S journalctl -u "$u" -n 15 --no-pager -q 2>/dev/null | cut -c1-240; done',
+  'echo "' + MARK + 'oom"; ($S dmesg -T 2>/dev/null || $S dmesg 2>/dev/null || dmesg 2>/dev/null) | grep -iE "out of memory|[k]illed process|oom-[k]iller" | tail -10 | cut -c1-260',
   'echo "' + MARK + 'syserr"; $S journalctl -p emerg..crit --since "24 hours ago" -n 15 --no-pager -q -o short-iso 2>/dev/null | cut -c1-260; ($S dmesg -T --level=emerg,alert,crit,err 2>/dev/null || $S dmesg --level=emerg,alert,crit,err 2>/dev/null) | grep -iE "oom|out of memory|i/o error|read-only file system|ext4-fs error|xfs.*error|call trace|segfault|no space left" | tail -10 | cut -c1-260',
   'echo "' + MARK + 'errors"; ($S journalctl -p err --since "24 hours ago" -n 25 --no-pager -q -o short-iso 2>/dev/null || $S journalctl -p err -n 20 --no-pager -q 2>/dev/null || $S grep -iE "crit|fatal|error|oom|segfault" /var/log/syslog /var/log/messages 2>/dev/null | tail -20) | cut -c1-260',
   'echo "' + MARK + 'ports"; (ss -tlnH 2>/dev/null || netstat -tln 2>/dev/null) | head -40',
@@ -96,7 +98,7 @@ function parseDiag(text, now) {
     swapTotal: 0, swapUsed: 0, swapUsedPct: 0,
     disks: [], inodes: [], ifaces: [], gateway: '',
     tz: '', ntpSynced: null, ntpService: '',
-    sessions: [], topMem: [],
+    sessions: [], topCpu: [], topMem: [], oomEvents: [],
     logsRestricted: false,
     failed: [], failLogs: [], sysErrors: [], critLogs: [], svcErrors: [], errors: [], ports: [], containers: [],
     ok: Object.keys(s).length > 0,
@@ -136,10 +138,22 @@ function parseDiag(text, now) {
     const fromM = /\(([^)]+)\)/.exec(l);
     r.sessions.push({ user: p[0], from: fromM ? fromM[1] : '' });
   }
-  for (const l of s.topmem || []) {
-    const m = /^(\S+)\s+(\d+)$/.exec(l.trim());
-    if (m) { const mb = Math.round(parseInt(m[2], 10) / 1024); if (mb > 0) r.topMem.push({ name: m[1], rssMb: mb }); }
+  for (const l of s.topcpu || []) {
+    const m = /^(\S+)\s+([\d.,]+)(?:\s+(\d+))?$/.exec(l.trim());
+    if (m) {
+      const cpuPct = num(m[2]);
+      const rssMb = m[3] ? Math.round(parseInt(m[3], 10) / 1024) : 0;
+      if (cpuPct > 0 || rssMb > 0) r.topCpu.push({ name: m[1], cpuPct, rssMb });
+    }
   }
+  for (const l of s.topmem || []) {
+    const m = /^(\S+)\s+(\d+)(?:\s+[\d.,]+)?$/.exec(l.trim());
+    if (m) {
+      const mb = Math.round(parseInt(m[2], 10) / 1024);
+      if (mb > 0) r.topMem.push({ name: m[1], rssMb: mb });
+    }
+  }
+  r.oomEvents = (s.oom || []).map((l) => l.trim()).filter(Boolean);
   r.failed = (s.failed || []).map((l) => l.trim().split(/\s+/)[0]).filter(Boolean);
   let curFail = null;
   for (const l of s.faillogs || []) {
@@ -156,6 +170,11 @@ function parseDiag(text, now) {
     o.count++; if (isCrit) { o.crit++; o.sample = line; }
     svcMap.set(unit, o);
   };
+  for (const line of r.oomEvents) {
+    const unit = extractLogUnit(line);
+    if (!seenCrit.has(line)) { seenCrit.add(line); r.critLogs.push({ unit, reason: 'OOM', line }); }
+    addSvc(unit, true, line);
+  }
   for (const line of r.sysErrors) {
     const unit = extractLogUnit(line);
     const reason = matchCritReason(line) || 'система';
@@ -191,6 +210,9 @@ function problems(d) {
   const P = [];
   if (!d.ok) return [{ level: 'error', text: 'Нет ответа диагностики (нет sh/доступа?)' }];
   if (d.failed.length) P.push({ level: 'error', text: 'Упавшие юниты: ' + d.failed.slice(0, 6).join(', ') });
+  const oomAll = [...(d.oomEvents || []), ...((d.critLogs || []).filter((x) => x.reason === 'OOM').map((x) => x.line))];
+  const oomUniq = [...new Set(oomAll)];
+  if (oomUniq.length) P.push({ level: 'error', code: 'oom', text: 'События OOM (Out of memory / Killed process): ' + oomUniq.length });
   if (d.critLogs && d.critLogs.length) {
     const units = [...new Set(d.critLogs.map((x) => x.unit))].slice(0, 4).join(', ');
     P.push({ level: 'error', text: 'Критичные ошибки в логах (' + d.critLogs.length + '): ' + units });
@@ -198,7 +220,7 @@ function problems(d) {
   for (const x of d.disks) if (x.usedPct >= 90) P.push({ level: 'error', text: 'Диск ' + x.mount + ' заполнен на ' + x.usedPct + '%' }); else if (x.usedPct >= 80) P.push({ level: 'warn', text: 'Диск ' + x.mount + ': ' + x.usedPct + '%' });
   for (const x of d.inodes) if (x.usedPct >= 90) P.push({ level: 'warn', text: 'inodes ' + x.mount + ': ' + x.usedPct + '%' });
   if (d.osEol && d.osEol.eol) P.push({ level: 'warn', text: 'ОС без поддержки обновлений безопасности: ' + d.os });
-  if (d.ntpSynced === false) P.push({ level: 'warn', text: 'Системное время не синхронизировано (NTP)' });
+  if (d.ntpSynced === false) P.push({ level: 'warn', code: 'ntp', text: 'Системное время не синхронизировано (NTP)' });
   if (d.cores && d.load[0] > d.cores * 1.5) P.push({ level: 'warn', text: 'Нагрузка ' + d.load[0] + ' при ' + d.cores + ' ядрах' });
   if (d.memTotal && d.memAvail / d.memTotal < 0.1) P.push({ level: 'warn', text: 'Свободной памяти ' + Math.round(100 * d.memAvail / d.memTotal) + '%' });
   if (d.swapUsed > 512) P.push({ level: 'warn', text: 'Используется swap: ' + d.swapUsed + ' МБ' });
@@ -217,7 +239,9 @@ function summary(d) {
   for (const x of d.disks) L.push('диск ' + x.mount + ' ' + x.usedPct + '% (' + x.fs + ')');
   if (d.ifaces && d.ifaces.length) L.push('сеть: ' + d.ifaces.map((i) => i.name + ' ' + i.addr).join(', ') + (d.gateway ? ' · gw ' + d.gateway : ''));
   if (d.tz || d.ntpSynced !== null) L.push('время: ' + (d.tz || 'n/a') + ' · NTP ' + (d.ntpSynced === true ? 'ok' : d.ntpSynced === false ? 'не синхронизировано' : 'n/a'));
+  if (d.topCpu && d.topCpu.length) L.push('топ CPU: ' + d.topCpu.slice(0, 5).map((p) => p.name + ' ' + p.cpuPct + '%').join(', '));
   if (d.topMem && d.topMem.length) L.push('топ памяти: ' + d.topMem.slice(0, 5).map((p) => p.name + ' ' + p.rssMb + ' МБ').join(', '));
+  if (d.oomEvents && d.oomEvents.length) L.push('OOM-события ядра: ' + d.oomEvents.length);
   if (d.ports.length) L.push('порты: ' + [...new Set(d.ports)].slice(0, 20).join(', '));
   if (d.containers.length) L.push('контейнеры: ' + d.containers.map((c) => c.name).join(', '));
   return L;
@@ -275,10 +299,61 @@ function diffHunks(lines, ctx) {
 function maskText(t) {
   return String(t)
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '<приватный ключ скрыт>')
-    .replace(/(\b(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?|credential)s?\b["']?\s*[=:]\s*)(?:(?:Bearer|Basic)\s+)?("[^"]*"|'[^']*'|\S+)/gi, '$1***')
+    .replace(/((?:\b|_)(?:pass(?:word|wd)?|pwd|secret|token|api[_-]?key|access[_-]?key|private[_-]?key|auth(?:orization)?|credential)s?\b["']?\s*[=:]\s*)(?:(?:Bearer|Basic)\s+)?("[^"]*"|'[^']*'|\S+)/gi, '$1***')
     .replace(/\b(Bearer|Basic)\s+[A-Za-z0-9._~+\/=-]{8,}/g, '$1 ***')
     .replace(/(:\/\/[^\s:@\/]+:)[^\s@\/]+@/g, '$1***@')
     .replace(/\b(?=[A-Za-z0-9_-]*[A-Za-z])(?=[A-Za-z0-9_-]*\d)[A-Za-z0-9_-]{32,}\b/g, (m) => (/^[a-f0-9]{64}$/.test(m) ? m : '***'));
 }
 
-module.exports = { isSecretPath, maskText, MARK, DIAG_CMD, OS_EOL, checkOsEol, parseDiag, problems, summary, ITEMS, fileHashCmd, fileCatCmd, SAFE_PATH, parseKv, diffMaps, lineDiff, diffHunks };
+// Unified Markdown RCA bundle for AI investigation (host diag, container diag, GitLab failed job, monitoring alert).
+// Always passes every dynamic section through maskText so secrets never leave the app unmasked.
+function buildRcaBundle({ kind = 'host', title = '', host = '', isProd = false, problems: probs = [], summaryLines = [], logs = '', extraSections = [], alerts = [] } = {}) {
+  const safe = (s) => maskText(String(s || ''));
+  const kindTitle = kind === 'container' ? 'Контейнер Docker' : kind === 'gitlab-job' ? 'Упавшая джоба GitLab CI' : kind === 'alert' ? 'Алерт мониторинга' : 'Диагностика хоста';
+  const out = [];
+  out.push('# Расследование инцидента (RCA): ' + safe(title || host || kindTitle));
+  out.push('');
+  out.push('**Источник:** ' + kindTitle + (host ? ' · **Хост:** `' + safe(host) + '`' : '') + (isProd ? ' · **ОКРУЖЕНИЕ: PROD**' : ''));
+  out.push('**Данные:** собраны read-only, секреты и переменные окружения замаскированы.');
+  out.push('');
+  if (isProd) {
+    out.push('> ВНИМАНИЕ: хост помечен как `prod`. Любые изменения предлагай только как безопасный пошаговый план с предварительной read-only проверкой и планом отката. Не выполняй опасные действия без явного подтверждения.');
+    out.push('');
+  }
+  out.push('## Задача для AI');
+  out.push('1. Определи наиболее вероятную первопричину (root cause) и 1-2 альтернативные гипотезы.');
+  out.push('2. Укажи, какие точечные read-only проверки подтвердят или опровергнут гипотезу.');
+  out.push('3. Предложи безопасный пошаговый план исправления (с командами и проверкой результата).');
+  out.push('');
+  if (alerts && alerts.length) {
+    out.push('## Активные алерты мониторинга');
+    for (const a of alerts) out.push('- [' + safe(a.severity || a.level || 'warn') + '] ' + safe(a.name || a.title || '') + (a.summary ? ': ' + safe(a.summary) : ''));
+    out.push('');
+  }
+  if (probs && probs.length) {
+    out.push('## Выявленные проблемы');
+    for (const p of probs) out.push('- [' + safe(p.level || 'info') + '] ' + safe(p.text || p));
+    out.push('');
+  }
+  if (summaryLines && summaryLines.length) {
+    out.push('## Сводка');
+    for (const l of summaryLines) out.push('- ' + safe(l));
+    out.push('');
+  }
+  for (const sec of extraSections || []) {
+    if (!sec || !sec.body) continue;
+    out.push('## ' + safe(sec.title || 'Детали'));
+    out.push(safe(sec.body).slice(0, 20000));
+    out.push('');
+  }
+  if (logs && String(logs).trim()) {
+    out.push('## Логи');
+    out.push('```');
+    out.push(safe(logs).slice(0, 35000));
+    out.push('```');
+    out.push('');
+  }
+  return out.join('\n');
+}
+
+module.exports = { isSecretPath, maskText, MARK, DIAG_CMD, OS_EOL, checkOsEol, parseDiag, problems, summary, buildRcaBundle, ITEMS, fileHashCmd, fileCatCmd, SAFE_PATH, parseKv, diffMaps, lineDiff, diffHunks };

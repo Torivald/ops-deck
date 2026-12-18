@@ -95,7 +95,21 @@ const desktop = {
     onEvent: (cb) => { ipcRenderer.on('update:event', (_e, ev) => { try { cb(ev); } catch (x) { console.error(x); } }); },
   },
   notification: { show: (n) => call('notify', n), close: (o) => call('notify:close', o) },
-  clipboard: { writeText: (text) => call('clipboard:writeText', text) },
+  clipboard: {
+    writeText: (text) => call('clipboard:writeText', text),
+    writeSecret: (text, clearSec) => call('clipboard:writeSecret', text, clearSec),
+  },
+  secrets: {
+    kdbxUnlock: (o) => call('secrets:kdbxUnlock', o),
+    kdbxCreateDb: (o) => call('secrets:kdbxCreateDb', o),
+    kdbxLock: (id) => call('secrets:kdbxLock', id),
+    kdbxLockAll: () => call('secrets:kdbxLockAll'),
+    kdbxStatus: () => call('secrets:kdbxStatus'),
+    kdbxSearch: (o) => call('secrets:kdbxSearch', o),
+    kdbxGet: (o) => call('secrets:kdbxGet', o),
+    kdbxCreateEntry: (o) => call('secrets:kdbxCreateEntry', o),
+    oidcWait: (o) => call('secrets:oidcWait', o),
+  },
   // OS integration (desktop/shell.js): tray, hotkey, badge, progress, jump list, links, notifications with buttons, keep-awake, secrets.
   shell: {
     ready: () => call('shell:ready'),

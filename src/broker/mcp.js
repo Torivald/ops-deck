@@ -26,15 +26,15 @@ const TOOLS = [
   },
   {
     name: 'host_run',
-    description: 'Run one shell command on a granted host through the Ops Deck app (it holds the ssh keys; you never see them). Read-only grants allow only diagnostic commands without ; & > < ` $( ). Pass a short human-readable description explaining what the command does so the user sees it in the confirmation dialog. The user may be asked to confirm the command, so it can take a while. Never try to bypass a denial.',
+    description: 'Run one shell command on a granted host through the Ops Deck app (it holds the ssh keys; you never see them). Read-only grants allow only diagnostic commands without ; & > < ` $( ). Always pass a short human-readable description explaining what the command does so the user sees it in the confirmation dialog. The user may be asked to confirm the command, so it can take a while. Never try to bypass a denial.',
     inputSchema: {
       type: 'object',
       properties: {
         host: { type: 'string', description: 'Host name exactly as listed in the Ops Deck inventory' },
         command: { type: 'string', description: 'One command (pipes into grep/head/tail/wc allowed in read-only mode)' },
-        description: { type: 'string', description: 'Short human-readable explanation of what the command does (shown to the user above the shell command in the confirmation dialog)' },
+        description: { type: 'string', description: 'Required short human-readable explanation (in the user\'s language) of what the command does, shown above the shell command in the confirmation dialog' },
       },
-      required: ['host', 'command'],
+      required: ['host', 'command', 'description'],
       additionalProperties: false,
     },
   },
@@ -68,12 +68,28 @@ const TOOLS = [
     description: 'Ansible repos the user connected in Ops Deck. Reading is immediate: repos{}, playbooks{repo}, tags{repo,playbook}, inventory{repo,inventory?} (hosts and groups), file{repo,path}. check{repo,playbook,inventory?,limit?,tags?,extra_vars?} runs --check --diff and asks the user (can be remembered). run{...same} is a real run: asks every time; on prod hosts only after a successful check with the same parameters. Never tries to bypass a refusal.',
     inputSchema: { type: 'object', properties: { action: { type: 'string' }, args: { type: 'object' } }, required: ['action'], additionalProperties: true },
   },
+  {
+    name: 'trivy_scan',
+    description: 'Run a read-only Trivy security scan through Ops Deck (image CVE scan, fs dependency/misconfig/secret scan, or IaC config scan). Returns structured vulnerability counts and top findings (raw secret values are never returned). For remote Docker hosts pass host (must be granted in host_list).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        kind: { type: 'string', enum: ['image', 'fs', 'config'], description: 'image (Docker image), fs (repository/folder), or config (Dockerfile/compose/Terraform/CI)' },
+        target: { type: 'string', description: 'Image name (e.g. nginx:1.27) or relative path inside repo (default ".")' },
+        host: { type: 'string', description: 'Optional granted SSH host for remote image scan (omit or "local" for this computer)' },
+        severity: { type: 'string', description: 'Optional comma-separated severities, e.g. CRITICAL,HIGH' },
+        ignore_unfixed: { type: 'boolean', description: 'Show only vulnerabilities with a fixed version' },
+      },
+      required: ['kind'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 async function integrationCall(params, provider = 'gitlab', kind = 'integration') {
   const id = crypto.randomUUID();
   const tmp = path.join(REQ, id + '.tmp');
-  fs.writeFileSync(tmp, JSON.stringify({ id, kind, provider, host: params.host, action: params.action, integration: params.integration, args: params.args || {}, cwd: process.cwd(), ts: Date.now() }));
+  fs.writeFileSync(tmp, JSON.stringify({ id, kind, provider, host: params.host, action: params.action, integration: params.integration, args: params.args || {}, cwd: process.cwd(), aiProvider: process.env.OPS_DECK_PROVIDER || '', session: process.env.OPS_DECK_SESSION || '', ts: Date.now() }));
   fs.renameSync(tmp, path.join(REQ, id + '.json'));
   const resFile = path.join(RES, id + '.json');
   const until = Date.now() + WAIT_MS;
@@ -100,7 +116,7 @@ async function hostRun(args) {
   if (!host || !command) return text('host and command are required', true);
   const id = crypto.randomUUID();
   const tmp = path.join(REQ, id + '.tmp');
-  const payload = { id, host, command, ts: Date.now() };
+  const payload = { id, host, command, cwd: process.cwd(), aiProvider: process.env.OPS_DECK_PROVIDER || '', session: process.env.OPS_DECK_SESSION || '', ts: Date.now() };
   if (description) payload.description = description;
   fs.writeFileSync(tmp, JSON.stringify(payload));
   fs.renameSync(tmp, path.join(REQ, id + '.json'));
@@ -130,7 +146,7 @@ async function handle(m) {
   if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
   if (method === 'tools/call') {
     const name = params && params.name;
-    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : name === 'integration_list' ? integrationList() : name === 'gitlab' || name === 'jira' || name === 'github' ? await integrationCall(params.arguments || {}, name) : name === 'docker' || name === 'ansible' ? await integrationCall(params.arguments || {}, name, name) : text('unknown tool', true);
+    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : name === 'integration_list' ? integrationList() : name === 'gitlab' || name === 'jira' || name === 'github' ? await integrationCall(params.arguments || {}, name) : name === 'docker' || name === 'ansible' ? await integrationCall(params.arguments || {}, name, name) : name === 'trivy_scan' ? await integrationCall({ host: params.arguments && params.arguments.host, action: params.arguments && params.arguments.kind, args: params.arguments || {} }, 'trivy', 'trivy') : text('unknown tool', true);
     return send({ jsonrpc: '2.0', id, result: out });
   }
   if (id !== undefined && id !== null) send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'method not found' } });

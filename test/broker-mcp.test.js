@@ -17,10 +17,10 @@ test('mcp: tools/list, and host_run round trip through request/response files', 
   assert.equal((await waitFor(1)).result.serverInfo.name, 'ops-deck-broker');
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const tools = (await waitFor(2)).result.tools;
-  assert.deepEqual(tools.map((t) => t.name), ['host_list', 'host_run', 'integration_list', 'gitlab', 'jira', 'github', 'docker', 'ansible']);
+  assert.deepEqual(tools.map((t) => t.name), ['host_list', 'host_run', 'integration_list', 'gitlab', 'jira', 'github', 'docker', 'ansible', 'trivy_scan']);
   const hostRunTool = tools.find((t) => t.name === 'host_run');
   assert.equal(hostRunTool.inputSchema.properties.description.type, 'string');
-  assert.deepEqual(hostRunTool.inputSchema.required, ['host', 'command']);
+  assert.deepEqual(hostRunTool.inputSchema.required, ['host', 'command', 'description']);
   send({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'host_run', arguments: { host: 'a.vm', command: 'uptime', description: 'Проверить аптайм сервера' } } });
   // play the app: pick up the request, answer it
   let req;

@@ -14,6 +14,7 @@ const CATALOG = {
   code: { title: 'VS Code', why: 'открытие папок, сессий и хостов в редакторе', check: ['code', ['--version']], install: { winget: 'Microsoft.VisualStudioCode', apt: null, dnf: null, brew: 'visual-studio-code', pacman: null }, manualUrl: 'https://code.visualstudio.com/' },
   node: { title: 'Node.js', why: 'установка и запуск claude CLI и MCP-серверов', check: ['node', ['--version']], min: '18', install: { winget: 'OpenJS.NodeJS.LTS', apt: 'nodejs', dnf: 'nodejs', brew: 'node', pacman: 'nodejs' } },
   agy: { title: 'Antigravity CLI (agy)', why: 'сессии Antigravity CLI, модели Gemini и работа по API-ключу', check: ['agy', ['--help']], okOnAnyOutput: true, install: { winget: null, apt: null, dnf: null, brew: null, pacman: null }, manualUrl: 'https://antigravity.google/docs/getting-started' },
+  opencode: { title: 'OpenCode CLI (opencode)', why: 'агентные AI-сессии с любыми провайдерами, включая локальные Ollama и OpenAI-серверы', check: ['opencode', ['--version']], okOnAnyOutput: true, install: { winget: null, apt: null, dnf: null, brew: 'anomalyco/tap/opencode', pacman: null }, manualUrl: 'https://opencode.ai/docs' },
 };
 
 const parseVersion = (text) => { const m = /(\d+)\.(\d+)(?:\.(\d+))?/.exec(String(text || '')); return m ? [+m[1], +m[2], +(m[3] || 0)].join('.') : ''; };

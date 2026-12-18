@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, whatsnew: WN, changelog: CHANGELOG_MD, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK, ansible: AN, sftp: FB, validate: VAL, editor: ED, worktree: WT, conflicts: CF, gitops: GO, gitgraph: GG, activity: ACT, hostdiag: HD, design: DZ, icons: IC, termscroll: TS } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, whatsnew: WN, changelog: CHANGELOG_MD, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK, ansible: AN, sftp: FB, validate: VAL, editor: ED, worktree: WT, conflicts: CF, gitops: GO, gitgraph: GG, activity: ACT, hostdiag: HD, design: DZ, icons: IC, termscroll: TS, cmdhistory: CMDH, review: RV, audit: AUD, trivy: TRV, secrets: SEC, keepass: KP, vault: VLT, passwork: PWK, dvls: DVLS, systemd: SYSD, logview: LV, report: RPT, monitoring: MON } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // el(tag, cls, text): text may start with '::name ' to put a line icon before the label ('::play Запуск').
@@ -235,6 +235,7 @@ function hostRow(r) {
   const name = el('span', 'name mono', (h.fav ? '★ ' : '') + r.alias); name.title = h.hostName || r.alias;
   d.append(dot, name);
   for (const t of h.tags.slice(0, 2)) d.appendChild(el('span', 'tag' + (t === 'prod' ? ' prod' : ''), t));
+  { const mb = monHostBadge(r.alias); if (mb) { const b = el('span', 'tag', mb.label); b.style.cssText = 'color:' + mb.color + ';border-color:' + mb.color + ';cursor:pointer'; b.title = mb.title; b.onclick = (e) => { e.stopPropagation(); openMonitoringPage({ tab: 'host', host: r.alias }); }; d.appendChild(b); } }
   { const ns = ACT.noteSummary(h.notes); if (ns.has) { const nb = el('span', 'tag'); nb.innerHTML = IC.svg('note', 11) + (ns.open ? ' ' + ns.open : ''); nb.title = 'Заметки и чек-лист' + (ns.open ? ': не отмечено ' + ns.open + ' из ' + ns.total : ''); nb.onclick = (e) => { e.stopPropagation(); hostNotesDialog(r.alias); }; d.appendChild(nb); } }
   d.ondblclick = () => openSsh(r.alias);
   d.oncontextmenu = (e) => { e.preventDefault(); hostMenu(r); };
@@ -289,6 +290,7 @@ function folderMenu(r) {
   desktop.Menu.popup([
     { label: 'Новый хост…', click: () => addHostDialog(r.id) },
     { label: 'Новый подсписок…', click: () => newFolder(r.id) },
+    { label: 'Проверить группу (мониторинг)…', click: () => openMonitoringPage({ tab: 'overview', autoSweepGroup: r.name, autoSweepHosts: T.hostsIn(state, r.id) }) },
     { label: 'Переименовать…', click: async () => { const n = await dialog({ title: 'Переименовать', value: r.name, ok: 'Сохранить' }); if (n) { T.renameFolder(state, r.id, n); save(); render(); } } },
     { type: 'separator' },
     { label: 'Свернуть всё', click: () => { T.setAllCollapsed(state, true); save(); render(); } },
@@ -328,6 +330,8 @@ function hostMenu(r) {
     { label: 'Открыть в VS Code (Remote-SSH)…', click: () => openHostInCode(r.alias) },
     { label: 'Дать Claude доступ…', click: () => grantDialog(r.alias) },
     { label: 'Диагностика хоста…', click: () => diagnoseHost(r.alias) },
+    { label: 'Мониторинг хоста…', click: () => openMonitoringPage({ tab: 'host', host: r.alias }) },
+    { label: 'Сервисы (systemd) и логи…', click: () => openSystemdLogsPage({ host: r.alias, tab: 'logs' }) },
     { label: 'Откуда этот хост…', click: () => whereDialog(r.alias) },
     { label: 'Заметки и чек-лист…', click: () => hostNotesDialog(r.alias) },
     { label: 'Журналы сессий…', click: () => sessionLogsDialog({ host: r.alias }) },
@@ -630,6 +634,8 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     const k = /^Key[A-Z]$/.test(ev.code || '') ? ev.code.slice(3).toLowerCase() : ev.key.toLowerCase();
     if (ev.shiftKey && k === 'l') { (tab.docked ? toConsole : toClaude)(); return false; }
     if (ev.shiftKey && k === 'd') { toggleDock(); return false; }
+    if (ev.shiftKey && k === 'r') { ev.preventDefault(); cmdHistoryDialog(tab); return false; }
+    if (ev.shiftKey && k === 'k') { ev.preventDefault(); quickSecretsSearchDialog(); return false; }
     if ((k === 'c' && (term.hasSelection() || ev.shiftKey))) {
       const s = term.hasSelection() ? term.getSelection() : (ev.shiftKey ? lastSelText : '');
       if (s) copySelected(s);
@@ -650,6 +656,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
       { label: 'Вставить скриншот из буфера', click: () => pasteScreenshot(tab).then((ok) => { if (!ok) note('Картинку из буфера получить не удалось.' + shotErr, 15000); else focusTabTerm(tab); }) },
       { label: 'Прикрепить файл…', click: pickFiles },
       ...(dockTab && state.ui.dockOn ? [{ label: tab.docked ? 'Выделенное → в терминал хоста  (Ctrl+Shift+L)' : 'Выделенное → в Claude рядом  (Ctrl+Shift+L)', enabled: term.hasSelection(), click: tab.docked ? toConsole : toClaude }] : []),
+      { label: 'История команд…  (Ctrl+Shift+R)', icon: 'search', click: () => cmdHistoryDialog(tab) },
       { label: 'Очистить экран', click: () => { term.clear(); focusTabTerm(tab); } },
     ], at).catch(() => {});
   });
@@ -686,7 +693,14 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     p.onError((e) => { permHint(e); term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); });
     if (lineFor) setTimeout(() => { if (tab.alive && tab.pty === p) p.write(lineFor(at.kind) + '\r').catch(() => {}); }, 700);
   };
-  term.onData((d) => { if (tab.alive && tab.pty) tab.pty.write(d).catch(() => {}); });
+  const cmdTracker = kind !== 'claude' ? CMDH.createLineTracker({
+    isSuppressed: () => CMDH.isPasswordPrompt(tab.tail || ''),
+    onCommand: (cmd) => recordCmdHistory(tab, cmd),
+  }) : null;
+  term.onData((d) => {
+    if (cmdTracker) cmdTracker.feed(d);
+    if (tab.alive && tab.pty) tab.pty.write(d).catch(() => {});
+  });
   term.onResize(({ cols, rows }) => { if (tab.alive && tab.pty) tab.pty.resize(cols, rows).catch(() => {}); });
   next();
   return tab;
@@ -954,10 +968,25 @@ async function dockerDialog(startTarget) {
       const st = statsMap[c.name]; if (st) r.appendChild(el('span', 'n', 'CPU ' + st.cpu.toFixed(1) + '%  ' + DK.fmtBytes(st.mem)));
       const ports = el('span', 'n', c.ports.length > 40 ? c.ports.slice(0, 40) + '…' : c.ports); r.appendChild(ports);
       const mk = (t, tip, f) => { const b = el('button', 'btn', t); b.title = tip; b.classList.add('small'); b.onclick = (e) => { e.stopPropagation(); f(); }; r.appendChild(b); };
+      mk('::shield', 'Диагностика контейнера (read-only)', () => diagnoseContainerDialog(target, c));
       if (c.state === 'running') { mk('::stop', 'Остановить', act(c, 'stop', 'Остановить')); mk('::refresh', 'Перезапустить', act(c, 'restart', 'Перезапустить')); mk('::terminal', 'Открыть оболочку в контейнере', () => dockerShell(c)); }
       else mk('::play', 'Запустить', act(c, 'start', 'Запустить'));
       mk('::trash', 'Удалить', act(c, 'rm', 'Удалить контейнер'));
       r.onclick = () => { sel = c.name; draw(); showDetail(); };
+      r.oncontextmenu = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        desktop.Menu.popup([
+          { label: 'Диагностика контейнера…', icon: 'shield', click: () => diagnoseContainerDialog(target, c) },
+          { label: 'Открыть логи в просмотрщике…', icon: 'scroll', click: () => { stop(); close(null); openSystemdLogsPage({ host: target, tab: 'logs', source: { kind: 'docker', container: c.name, label: 'docker: ' + c.name } }); } },
+          { label: 'Проверить образ на уязвимости (Trivy)…', icon: 'alert', click: () => trivyScanDialog({ kind: 'image', target: c.image, host: target, title: c.image }) },
+          ...(c.project ? [{ label: 'Диагностика compose-проекта «' + c.project + '»…', icon: 'box', click: () => diagnoseComposeProject(target, c.project, list.filter((x) => x.project === c.project)) }] : []),
+          { type: 'separator' },
+          ...(c.state === 'running'
+            ? [{ label: 'Остановить', click: act(c, 'stop', 'Остановить') }, { label: 'Перезапустить', click: act(c, 'restart', 'Перезапустить') }, { label: 'Оболочка в контейнере', click: () => dockerShell(c) }]
+            : [{ label: 'Запустить', click: act(c, 'start', 'Запустить') }]),
+          { label: 'Удалить контейнер…', click: act(c, 'rm', 'Удалить контейнер') },
+        ]).catch(() => {});
+      };
       return r;
     }
     function draw() {
@@ -967,7 +996,11 @@ async function dockerDialog(startTarget) {
       if (!grouped) for (const c of items) listBox.appendChild(rowFor(c));
       else for (const g of DK.groupByProject(items)) {
         const hd = el('div'); hd.style.cssText = 'display:flex;gap:8px;align-items:center;margin-top:4px'; hd.appendChild(el('b', '', g.project || 'Без compose-проекта')); hd.appendChild(el('span', 'n', g.running + '/' + g.items.length));
-        if (g.project) for (const [t, k, lb] of [['::play up', 'composeUp', 'Поднять проект'], ['::refresh', 'composeRestart', 'Перезапустить проект'], ['::down pull', 'composePull', 'Скачать образы проекта'], ['::stop down', 'composeDown', 'Остановить и удалить проект']]) { const b = el('button', 'btn', t); b.classList.add('small'); b.onclick = async () => { if (!(await dockerGuard(target, k, lb + ': ' + g.project))) return; msg.textContent = lb + '…'; const r = await dockerRun(target, DK.cmd(k, { project: g.project })); note(r.err && !r.out ? firstLine(r.err) : lb + ': готово', 8000); await load(); }; hd.appendChild(b); }
+        if (g.project) {
+          const db = el('button', 'btn small', '::shield Диагностика'); db.title = 'Собрать диагностику compose-проекта'; db.onclick = () => diagnoseComposeProject(target, g.project, g.items); hd.appendChild(db);
+          hd.oncontextmenu = (e) => { e.preventDefault(); desktop.Menu.popup([{ label: 'Диагностика compose-проекта «' + g.project + '»…', icon: 'shield', click: () => diagnoseComposeProject(target, g.project, g.items) }]).catch(() => {}); };
+          for (const [t, k, lb] of [['::play up', 'composeUp', 'Поднять проект'], ['::refresh', 'composeRestart', 'Перезапустить проект'], ['::down pull', 'composePull', 'Скачать образы проекта'], ['::stop down', 'composeDown', 'Остановить и удалить проект']]) { const b = el('button', 'btn', t); b.classList.add('small'); b.onclick = async () => { if (!(await dockerGuard(target, k, lb + ': ' + g.project))) return; msg.textContent = lb + '…'; const r = await dockerRun(target, DK.cmd(k, { project: g.project })); note(r.err && !r.out ? firstLine(r.err) : lb + ': готово', 8000); await load(); }; hd.appendChild(b); }
+        }
         listBox.appendChild(hd); for (const c of g.items) listBox.appendChild(rowFor(c));
       }
     }
@@ -987,8 +1020,9 @@ async function dockerDialog(startTarget) {
       const lv = el('select'); for (const [v, t] of [['', 'Все уровни'], ['error', 'Только ошибки'], ['error,warn', 'Ошибки и предупреждения']]) { const o = el('option', '', t); o.value = v; lv.appendChild(o); } lv.onchange = () => { logFilter.levels = lv.value ? lv.value.split(',') : null; paint(); };
       const sn = el('select'); for (const [v, t] of [['', 'Последние 500'], ['10m', 'За 10 минут'], ['1h', 'За час'], ['24h', 'За сутки']]) { const o = el('option', '', t); o.value = v; sn.appendChild(o); } sn.value = since; sn.onchange = () => { since = sn.value; pull(); };
       const fo = el('button', 'btn' + (follow ? ' primary' : ''), follow ? '● Следить' : '○ Следить'); fo.onclick = () => { follow = !follow; showDetail(); };
+      const adv = el('button', 'btn', 'Просмотрщик логов…'); adv.onclick = () => { const cName = sel; stop(); close(null); openSystemdLogsPage({ host: target, tab: 'logs', source: { kind: 'docker', container: cName, label: 'docker: ' + cName } }); };
       const sv = el('button', 'btn', 'Сохранить в файл'); sv.onclick = async () => { const p = await dialog({ title: 'Путь файла для лога', text: 'Полный путь на этом компьютере.', value: '', ok: 'Сохранить' }); if (!p) return; try { await desktop.fs.writeFile(p.trim(), logs.map((l) => (l.ts ? l.ts + ' ' : '') + l.msg).join('\n'), 'utf8'); note('Лог сохранён.'); } catch (e) { note('Не сохранилось: ' + e.message, 8000); } };
-      bar.append(f, lv, sn, fo, sv);
+      bar.append(f, lv, sn, fo, adv, sv);
       const out = el('pre'); out.style.cssText = 'flex:1;overflow:auto;background:var(--term);border-radius:8px;padding:8px;margin:0;font-size:12px;max-height:34vh;white-space:pre-wrap'; detail.appendChild(out);
       function paint() { out.textContent = ''; for (const l of DK.filterLogs(logs, logFilter)) { const s = el('div', '', (l.ts ? l.ts.slice(11, 23) + '  ' : '') + l.msg); if (l.level === 'error') s.style.color = 'var(--err)'; else if (l.level === 'warn') s.style.color = 'var(--warn)'; out.appendChild(s); } out.scrollTop = out.scrollHeight; }
       async function pull() { const r = await dockerRun(target, DK.cmd('logs', { id: sel, since, tail: 500 })); logs = (r.out + (r.err || '')).split(/\r?\n/).filter(Boolean).map(DK.parseLogLine); paint(); }
@@ -1024,14 +1058,207 @@ async function dockerDialog(startTarget) {
       if (!rows.length) pre.textContent = r.err || 'Пусто.';
       else {
         const t = DK.listTable(what, rows); const tb = el('table'); tb.style.cssText = 'font-size:12px;border-collapse:collapse;width:100%';
-        const hr = el('tr'); for (const h of t.head) { const th = el('th', '', h); th.style.cssText = 'text-align:left;padding:3px 10px 3px 0;color:var(--muted);font-weight:500;position:sticky;top:0;background:var(--term)'; hr.appendChild(th); } tb.appendChild(hr);
-        for (const row of t.rows) { const tr = el('tr'); for (const c of row) { const td = el('td', 'mono', c); td.style.cssText = 'padding:2px 10px 2px 0;white-space:nowrap;max-width:420px;overflow:hidden;text-overflow:ellipsis'; td.title = c; tr.appendChild(td); } tb.appendChild(tr); }
+        const hr = el('tr'); for (const h of t.head) { const th = el('th', '', h); th.style.cssText = 'text-align:left;padding:3px 10px 3px 0;color:var(--muted);font-weight:500;position:sticky;top:0;background:var(--term)'; hr.appendChild(th); }
+        if (what === 'images') { const th = el('th', '', 'CVE'); th.style.cssText = 'text-align:left;padding:3px 6px;color:var(--muted);font-weight:500;position:sticky;top:0;background:var(--term)'; hr.appendChild(th); }
+        tb.appendChild(hr);
+        t.rows.forEach((row, idx) => {
+          const tr = el('tr');
+          for (const c of row) { const td = el('td', 'mono', c); td.style.cssText = 'padding:2px 10px 2px 0;white-space:nowrap;max-width:420px;overflow:hidden;text-overflow:ellipsis'; td.title = c; tr.appendChild(td); }
+          if (what === 'images') {
+            const rawImg = rows[idx] || {};
+            const ref = rawImg.Repository && rawImg.Repository !== '<none>' ? (rawImg.Repository + (rawImg.Tag && rawImg.Tag !== '<none>' ? ':' + rawImg.Tag : '')) : (rawImg.ID || row[0] || '');
+            const td = el('td'); td.style.padding = '2px 4px';
+            if (ref) { const sb = el('button', 'btn small', 'Trivy'); sb.title = 'Проверить образ на уязвимости (Trivy)'; sb.onclick = () => trivyScanDialog({ kind: 'image', target: ref, host: target, title: ref }); td.appendChild(sb); }
+            tr.appendChild(td);
+          }
+          tb.appendChild(tr);
+        });
         pre.textContent = ''; pre.style.whiteSpace = 'normal'; pre.appendChild(tb);
       }
       if (what !== 'events') { const b = el('button', 'btn', 'Очистить неиспользуемое (prune)…'); b.onclick = async () => { if (!(await dockerGuard(target, 'prune', 'docker ' + (what === 'images' ? 'image' : what === 'volumes' ? 'volume' : 'system') + ' prune -f'))) return; const rr = await dockerRun(target, DK.cmd('prune', { what })); note(firstLine(rr.out || rr.err) || 'Готово', 8000); dockerList(what); }; detail.appendChild(b); }
     }
     load();
   }, 1040);
+}
+async function diagnoseContainerDialog(target, container) {
+  const cname = typeof container === 'string' ? container : container.name;
+  const project = (typeof container === 'object' && container && container.project) || '';
+  const hostLabel = target || 'Этот компьютер';
+  const isProd = !!(target && state.hosts && state.hosts[target] && (state.hosts[target].tags || []).includes('prod'));
+  return modal((box, close) => {
+    box.style.cssText += ';max-height:88vh';
+    const top = el('div', 'bar');
+    const title = el('div', 'od-title', 'Диагностика контейнера · ' + cname); title.style.margin = '0';
+    const sp = el('span'); sp.style.flex = '1';
+    const xBtn = el('button', 'btn small ghost', '::x'); xBtn.onclick = () => close(null);
+    top.append(title, sp, xBtn);
+    const body = el('div', 'dg-body');
+    const foot = el('div', 'od-foot'); foot.style.cssText = 'justify-content:flex-start;flex-wrap:wrap;align-items:center';
+    const again = el('button', 'btn', '::refresh Обновить');
+    const cp = el('button', 'btn', '::copy Копировать сводку'); cp.disabled = true;
+    const rptBtn = el('button', 'btn', '::scroll Отчёт (Jira/HTML)…'); rptBtn.disabled = true;
+    const rcaBtn = el('button', 'btn primary', '::sparkle Расследовать с AI (RCA)'); rcaBtn.disabled = true;
+    const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null);
+    const noteEl = el('span', 'dg-note', 'только чтение · Config.Env вырезан, секреты скрыты');
+    foot.append(again, cp, rptBtn, rcaBtn, cl, noteEl);
+    box.append(top, body, foot);
+
+    let lastCd = null; let lastPr = [];
+    const runProbe = async () => {
+      again.disabled = true; cp.disabled = true; rptBtn.disabled = true; rcaBtn.disabled = true;
+      body.textContent = '';
+      body.appendChild(el('div', 'dg-muted', 'Собираю inspect, логи (200 строк), события за 30 мин и статистику «' + cname + '» на ' + hostLabel + '…'));
+      const [inspR, logsR, evR, stR] = await Promise.all([
+        dockerRun(target, DK.cmd('inspect', { id: cname })),
+        dockerRun(target, DK.cmd('logs', { id: cname, tail: 200, timestamps: true })),
+        dockerRun(target, DK.cmd('eventsFor', { id: cname, since: '30m' })),
+        dockerRun(target, DK.cmd('stats', { ids: [cname] })),
+      ]);
+      const preInfo = DK.sanitizeInspect(inspR.out, HD.maskText);
+      const projName = (preInfo && preInfo.project) || project;
+      const sibR = projName ? await dockerRun(target, DK.cmd('composePs', { project: projName })) : { out: '' };
+      const cd = DK.parseContainerDiag({
+        inspectRaw: inspR.out,
+        logsRaw: (logsR.out || '') + (logsR.err ? '\n' + logsR.err : ''),
+        eventsRaw: evR.out,
+        statsRaw: stR.out,
+        siblingsRaw: sibR.out,
+      }, HD.maskText);
+      const pr = DK.containerProblems(cd);
+      lastCd = cd; lastPr = pr;
+      again.disabled = false; cp.disabled = !cd.ok; rptBtn.disabled = !cd.ok; rcaBtn.disabled = !cd.ok;
+      body.textContent = '';
+
+      const hasErr = pr.some((x) => x.level === 'error');
+      const hasWarn = pr.some((x) => x.level === 'warn');
+      const hd = el('div', 'dg-head');
+      hd.append(el('span', 'dg-host mono', cname), el('span', 'dg-addr mono', hostLabel));
+      if (isProd) hd.append(el('span', 'tag prod', 'prod'));
+      hd.append(el('span', 'dg-pill ' + (!cd.ok || hasErr ? 'err' : hasWarn ? 'warn' : 'ok'), !cd.ok ? 'ошибка чтения' : hasErr ? 'есть критичное' : hasWarn ? 'есть замечания' : 'всё в порядке'));
+      body.appendChild(hd);
+
+      if (!cd.ok) {
+        body.appendChild(el('div', '', 'Не удалось получить docker inspect: ' + (firstLine(inspR.err) || 'пустой вывод'))).style.color = 'var(--err)';
+        return;
+      }
+      const i = cd.info;
+
+      // Problem cards
+      body.appendChild(el('div', 'dg-sec', 'Проблемы и диагностика'));
+      const iss = el('div', 'dg-issues');
+      if (!pr.length) {
+        const okRow = el('div', 'dg-issue'); okRow.append(el('span', 'dg-pill ok', 'ок'), el('span', '', 'Проблем не обнаружено')); iss.appendChild(okRow);
+      } else {
+        const lab = { error: ['err', 'критично'], warn: ['warn', 'внимание'], info: ['info', 'к сведению'] };
+        for (const x of pr) {
+          const row = el('div', 'dg-issue'); const [cls, txt] = lab[x.level] || ['info', 'к сведению'];
+          row.append(el('span', 'dg-pill ' + cls, txt), el('span', '', x.text)); iss.appendChild(row);
+        }
+      }
+      body.appendChild(iss);
+
+      // Summary & limits
+      body.appendChild(el('div', 'dg-sec', 'Состояние и ресурсы'));
+      const linesBox = el('div', 'dg-lines');
+      for (const l of DK.containerSummary(cd)) linesBox.appendChild(el('div', 'dg-line mono', l));
+      body.appendChild(linesBox);
+
+      if (i.healthLogs.length) {
+        body.appendChild(el('div', 'dg-sec', 'Последние проверки healthcheck'));
+        const pre = el('pre', 'od-code mono', i.healthLogs.map((h) => '[' + (h.start || '').slice(11, 19) + ' exit=' + h.exitCode + '] ' + h.output).join('\n'));
+        pre.style.cssText = 'max-height:18vh;overflow:auto;white-space:pre-wrap;font-size:11.5px;margin:0';
+        body.appendChild(pre);
+      }
+      if (cd.events.length) {
+        body.appendChild(el('div', 'dg-sec', 'События Docker за 30 мин (' + cd.events.length + ')'));
+        const pre = el('pre', 'od-code mono', cd.events.map((e) => (e.time || '').slice(11, 19) + '  ' + e.action + (e.exitCode ? ' exit=' + e.exitCode : '') + (e.signal ? ' sig=' + e.signal : '')).join('\n'));
+        pre.style.cssText = 'max-height:16vh;overflow:auto;white-space:pre-wrap;font-size:11.5px;margin:0';
+        body.appendChild(pre);
+      }
+      if (cd.siblings.length) {
+        body.appendChild(el('div', 'dg-sec', 'Соседние контейнеры compose (' + i.project + ')'));
+        const sBox = el('div', 'dg-lines');
+        for (const s of cd.siblings) {
+          const sr = el('div', 'dg-line');
+          sr.append(el('span', 'mono', s.name), el('span', 'dg-pill ' + (s.state === 'running' && s.health !== 'unhealthy' ? 'ok' : 'warn'), s.state + (s.health ? ' · ' + s.health : '')), el('span', 'dg-muted mono', s.status));
+          sBox.appendChild(sr);
+        }
+        body.appendChild(sBox);
+      }
+      if (cd.logs.length) {
+        body.appendChild(el('div', 'dg-sec', 'Логи контейнера (последние ' + cd.logs.length + ' строк, секреты скрыты)'));
+        const pre = el('pre', 'od-code mono', cd.logs.join('\n'));
+        pre.style.cssText = 'max-height:28vh;overflow:auto;white-space:pre-wrap;font-size:11px;margin:0';
+        body.appendChild(pre); pre.scrollTop = pre.scrollHeight;
+      }
+    };
+    again.onclick = runProbe;
+    cp.onclick = () => {
+      if (!lastCd) return;
+      copyText([...lastPr.map((x) => '- ' + x.text), '', ...DK.containerSummary(lastCd), '', ...lastCd.logs.slice(-60)].join('\n'));
+      note('Сводка контейнера скопирована.', 3000);
+    };
+    rptBtn.onclick = () => {
+      if (!lastCd) return;
+      incidentReportDialog({
+        title: 'Инцидент контейнера ' + cname + ' (' + hostLabel + ')',
+        host: target || '',
+        isProd,
+        containerDiag: [...lastPr.map((x) => '- ' + x.text), '', ...DK.containerSummary(lastCd)].join('\n'),
+        logExcerpts: lastCd.logs.slice(-100).join('\n'),
+      });
+    };
+    rcaBtn.onclick = async () => {
+      if (!lastCd) return;
+      const evTxt = lastCd.events.map((e) => (e.time || '').slice(11, 19) + ' ' + e.action + (e.exitCode ? ' exit=' + e.exitCode : '')).join('\n');
+      const hlTxt = lastCd.info.healthLogs.map((h) => '[' + (h.start || '').slice(11, 19) + ' exit=' + h.exitCode + '] ' + h.output).join('\n');
+      const ok = await openRcaDialog({
+        kind: 'container',
+        title: cname + ' (' + hostLabel + ')',
+        host: target || '',
+        isProd,
+        problems: lastPr,
+        summaryLines: DK.containerSummary(lastCd),
+        extraSections: [
+          ...(hlTxt ? [{ title: 'Логи healthcheck', body: hlTxt }] : []),
+          ...(evTxt ? [{ title: 'События Docker за 30 мин', body: evTxt }] : []),
+        ],
+        logs: lastCd.logs.join('\n'),
+      });
+      if (ok) close(null);
+    };
+    runProbe();
+  }, 880);
+}
+async function diagnoseComposeProject(target, project, items) {
+  const hostLabel = target || 'Этот компьютер';
+  const isProd = !!(target && state.hosts && state.hosts[target] && (state.hosts[target].tags || []).includes('prod'));
+  const list = (items || []).slice(0, 12);
+  if (!list.length) return note('В проекте нет контейнеров.');
+  note('Собираю диагностику compose-проекта «' + project + '»…', 5000);
+  const probs = [];
+  const summaryLines = ['compose-проект: ' + project + ' на ' + hostLabel + ', контейнеров: ' + list.length];
+  const logsParts = [];
+  for (const c of list) {
+    const [inspR, logsR, stR] = await Promise.all([
+      dockerRun(target, DK.cmd('inspect', { id: c.name })),
+      dockerRun(target, DK.cmd('logs', { id: c.name, tail: 60, timestamps: true })),
+      dockerRun(target, DK.cmd('stats', { ids: [c.name] })),
+    ]);
+    const cd = DK.parseContainerDiag({ inspectRaw: inspR.out, logsRaw: (logsR.out || '') + (logsR.err ? '\n' + logsR.err : ''), statsRaw: stR.out }, HD.maskText);
+    for (const p of DK.containerProblems(cd)) probs.push({ level: p.level, text: c.name + ': ' + p.text });
+    for (const l of DK.containerSummary(cd)) summaryLines.push('[' + c.name + '] ' + l);
+    if (cd.logs.length) logsParts.push('=== ' + c.name + ' ===\n' + cd.logs.slice(-40).join('\n'));
+  }
+  await openRcaDialog({
+    kind: 'container',
+    title: 'compose · ' + project + ' (' + hostLabel + ')',
+    host: target || '',
+    isProd,
+    problems: probs,
+    summaryLines,
+    logs: logsParts.join('\n\n'),
+  });
 }
 
 /* ---------- Ansible panel: playbook repos, inventory, check-first runs, structured output, history ---------- */
@@ -1098,8 +1325,24 @@ async function ansibleSecrets(repo, P, runnerKind) {
   for (const [on, kind, title] of want) {
     if (!on) continue; if (runnerKind === 'ssh') throw new Error('Пароли vault и sudo не передаются на удалённый управляющий хост: храните их там или выберите другой способ запуска.');
     const id = 'ans-' + kind + '-' + hostSecretId(repo.name).slice(5, 40);
-    let pw = P.saveSecrets ? await readToken(id).catch(() => null) : null;
-    if (!pw) { pw = await dialog({ title, text: 'Репозиторий ' + repo.name + '. ' + (P.saveSecrets ? 'Будет сохранён зашифрованно на этом компьютере.' : 'Нигде не сохраняется, в журнал и историю не попадает.'), value: '', ok: 'Дальше', secret: true }); if (!pw) throw new Error('отменено'); if (P.saveSecrets) await saveToken(id, pw).catch(() => {}); }
+    let pw = null;
+    const purpose = kind === 'vault' ? 'ansible_vault' : 'ansible_become';
+    const bRes = await resolveSecretBinding(purpose, repo.name, { title });
+    if (bRes && bRes.cancelled) throw new Error('отменено');
+    if (bRes && bRes.value) pw = bRes.value;
+    if (!pw && P.saveSecrets) pw = await readToken(id).catch(() => null);
+    if (!pw) {
+      pw = await secretInputWithStorage({
+        title,
+        text: 'Репозиторий ' + repo.name + '. ' + (P.saveSecrets ? 'Будет сохранён зашифрованно на этом компьютере.' : 'Нигде не сохраняется, в журнал и историю не попадает.'),
+        purpose,
+        targetId: repo.name,
+        skipAutoResolve: true,
+        ok: 'Дальше',
+      });
+      if (!pw) throw new Error('отменено');
+      if (P.saveSecrets) await saveToken(id, pw).catch(() => {});
+    }
     const name = '.opsdeck-' + kind + '-' + rid; const full = joinP(repo.path, name);
     await desktop.fs.writeFile(full, kind === 'vault' ? pw + '\n' : 'ansible_become_password: ' + JSON.stringify(pw) + '\n', 'utf8'); if (!isWin) await runCmd('chmod', ['600', full]); files.push(full);
     // vault: handed to the runner (ANSIBLE_VAULT_PASSWORD_FILE, copied with mode 600 inside Docker/WSL); sudo: an extra-vars file
@@ -2088,9 +2331,25 @@ async function workspaceDialog(root) {
     };
     // ---- Claude: only reads and suggests, you apply
     const askClaude = async (g, kind, hash) => {
+      if (kind === 'review') {
+        const diff = (await gitRun(g.top, ['diff', 'HEAD', '--no-color', '-U3'])).out;
+        if (!diff.trim()) return note('Изменений для ревью нет.', 6000);
+        const changedFiles = RV.parseChangedFilesFromDiff(diff);
+        const isAnsibleRepo = await desktop.fs.exists(joinP(g.top, 'ansible.cfg')).catch(() => false);
+        return openHybridReviewDialog({
+          title: 'Ревью изменений · ' + nameOf(g.top),
+          repoKey: AN.repoKey(g.top),
+          root: g.top,
+          sourceMeta: 'Локальный репозиторий (diff HEAD)',
+          diff,
+          changedFiles,
+          isAnsibleRepo,
+          cwd: g.top,
+          onLaunch: () => minimize(),
+        });
+      }
       let title; let q; let body;
-      if (kind === 'review') { body = (await gitRun(g.top, ['diff', 'HEAD', '--no-color', '-U3'])).out; if (!body.trim()) return note('Изменений для ревью нет.', 6000); title = 'Ревью изменений'; q = 'Сделай ревью этих изменений: ошибки, риски, что упущено. Предложи правки текстом.'; }
-      else if (kind === 'log') { body = (await gitRun(g.top, ['log', '-n', '30', '--stat', '--no-color'])).out; title = 'Объяснить историю'; q = 'Кратко объясни, что происходило в этих коммитах и в каком порядке.'; }
+      if (kind === 'log') { body = (await gitRun(g.top, ['log', '-n', '30', '--stat', '--no-color'])).out; title = 'Объяснить историю'; q = 'Кратко объясни, что происходило в этих коммитах и в каком порядке.'; }
       else if (kind === 'mr') { const up = await upstreamOf(g); body = (await gitRun(g.top, ['log', '--no-color', '--stat', up ? up.full + '..HEAD' : '-n10'])).out; if (!body.trim()) body = (await gitRun(g.top, ['log', '--no-color', '--stat', '-n', '10'])).out; title = 'Описание merge request'; q = 'Напиши заголовок и описание merge request по этим коммитам: что и зачем изменено, на что обратить внимание при ревью.'; }
       else { body = (await gitRun(g.top, ['show', '--no-color', '--stat', '-p', hash])).out; title = 'Коммит ' + hash.slice(0, 7); q = 'Объясни этот коммит: что он делает и нет ли в нём проблем.'; }
       const text = ED.claudeAsk({ file: title, root: g.top, range: '', question: q, code: maskSecrets(body).slice(0, 60000), problems: [] });
@@ -2215,8 +2474,11 @@ async function workspaceDialog(root) {
           { label: 'Создать тег на текущем коммите…', click: act(opTag) },
           { label: 'Список тегов и удаление…', click: act(opTagList) },
         ] },
-        { label: 'Спросить Claude', submenu: [
-          { label: 'Ревью текущих изменений', click: act((g) => askClaude(g, 'review')) },
+        { label: 'Спросить AI', submenu: [
+          { label: 'Ревью текущих изменений…', click: act((g) => askClaude(g, 'review')) },
+          { label: 'Настроить линтеры репозитория…', click: act((g) => repoLintersDialog(AN.repoKey(g.top), g.top, nameOf(g.top))) },
+          { label: 'Проверить уязвимости (Trivy fs)…', click: act((g) => trivyScanDialog({ kind: 'fs', target: '.', cwd: g.top, title: nameOf(g.top) })) },
+          { label: 'Проверить конфиги (Trivy config)…', click: act((g) => trivyScanDialog({ kind: 'config', target: '.', cwd: g.top, title: nameOf(g.top) })) },
           { label: 'Объяснить последние коммиты', click: act((g) => askClaude(g, 'log')) },
           { label: 'Описание merge request', click: act((g) => askClaude(g, 'mr')) },
         ] },
@@ -3200,7 +3462,24 @@ async function fillSnippet(s, shell) {
     box.appendChild(el('div', 'od-title', 'Значения для «' + s.name + '»'));
     const hint = el('div', '', 'Значения подставятся только в эту команду и нигде не сохраняются. Пароли вводите здесь, а не в тексте команды.'); hint.style.cssText = 'font-size:12px;color:var(--muted)'; box.appendChild(hint);
     const inputs = {};
-    for (const n of names) { const i = el('input'); i.value = values[n] || ''; if (/pass|secret|token|key/i.test(n)) i.type = 'password'; inputs[n] = labeled(box, n, i); }
+    for (const n of names) {
+      const targetId = s.name + ':' + n;
+      const b = SEC.findBinding(state, 'snippet_var', targetId);
+      const wrap = el('div', 'bar');
+      const i = el('input'); i.style.flex = '1'; i.value = values[n] || '';
+      if (/pass|secret|token|key/i.test(n)) i.type = 'password';
+      const sb = el('button', 'btn small', '::key Из хранилища'); sb.type = 'button'; sb.title = b ? SEC.bindingSummary(b) : 'Выбрать значение из хранилища секретов';
+      sb.onclick = async () => {
+        const p = await pickSecretDialog({ title: 'Переменная ' + n, purpose: 'snippet_var', targetId });
+        if (p && p.value) i.value = p.value;
+      };
+      wrap.append(i, sb);
+      labeled(box, n + (b ? ' (' + SEC.bindingSummary(b) + ')' : ''), wrap);
+      inputs[n] = i;
+      if (b && !i.value) {
+        resolveSecretBinding('snippet_var', targetId, { title: 'Переменная ' + n }).then((r) => { if (r && r.value && !i.value) i.value = r.value; }).catch(() => {});
+      }
+    }
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between';
     const fromFile = el('button', 'btn', 'Подтянуть из файла…'); fromFile.onclick = async () => {
       const p = await dialog({ title: 'Файл с переменными (.env)', text: 'Полный путь. Формат: ИМЯ=значение, по строке на переменную. Путь запомнится в команде.', value: s.envFile || '', ok: 'Прочитать' }); if (!p) return;
@@ -3343,7 +3622,7 @@ function syncDock() {
     const host = hostOfTab(activeTab);
     const dProv = providers()[dockTab.provider || defaultProviderId()];
     const dCli = PV.cliOf(dProv);
-    bar.appendChild(el('b', '', dCli === 'agy' ? 'Antigravity' : 'Claude')).style.fontWeight = '600';
+    bar.appendChild(el('b', '', dCli === 'agy' ? 'Antigravity' : dCli === 'opencode' ? 'OpenCode' : 'Claude')).style.fontWeight = '600';
     if (host) {
       const g = BRK.findGrant(grants(), host, Date.now());
       const tag = el('span', 'tag', g ? 'доступ к ' + host + ': ' + (g.mode === 'rw' ? 'чтение и запись' : 'чтение') : 'нет доступа к ' + host); tag.style.cssText = g ? '' : 'color:var(--warn);background:var(--warnbg)'; bar.appendChild(tag);
@@ -3351,7 +3630,7 @@ function syncDock() {
     }
     bar.appendChild(el('span')).style.flex = '1';
     const dm = el('button', 'btn', '::sparkle ' + shortModelLabel(dockTab)); dm.classList.add('small'); dm.title = 'Сменить модель для текущей AI-сессии'; dm.onclick = () => openModelMenu(dockTab); bar.appendChild(dm);
-    const dh = el('button', 'btn', dCli === 'agy' ? 'В Claude' : 'В Antigravity'); dh.classList.add('small'); dh.title = 'Продолжить эту сессию в другом AI с историей и контекстом'; dh.onclick = () => handoffActiveTab(dockTab); bar.appendChild(dh);
+    const dh = el('button', 'btn', dCli === 'agy' ? 'В Claude' : dCli === 'opencode' ? 'Передать…' : 'В Antigravity'); dh.classList.add('small'); dh.title = 'Продолжить эту сессию в другом AI с историей и контекстом'; dh.onclick = () => handoffActiveTab(dockTab); bar.appendChild(dh);
     const tc = el('button', 'btn', 'В консоль'); tc.classList.add('small'); tc.title = 'Выделенное в окне AI вставить в терминал хоста (Ctrl+Shift+L)'; tc.onclick = toConsole; bar.appendChild(tc);
     const pos = el('button', 'btn', bottom ? '::layout Справа' : '::layout Снизу'); pos.classList.add('small'); pos.title = 'Где показывать AI: справа от терминала или под ним'; pos.onclick = () => { state.ui.dockPos = bottom ? 'right' : 'bottom'; state.ui.dockSize = 0; save(); syncDock(); }; bar.appendChild(pos);
     const hide = el('button', 'btn', 'Скрыть'); hide.classList.add('small'); hide.onclick = () => { state.ui.dockOn = false; save(); syncDock(); }; bar.appendChild(hide);
@@ -3502,7 +3781,12 @@ async function sshInfo(alias) {
 async function sshCovers(alias) { return (await sshInfo(alias)).covered; }
 // Background ssh, scp and rsync (Docker, Files, copying, Claude requests) reach the host exactly like the terminal tab:
 // the login asked once, the address, port, key and jump host Ops Deck knows are passed as -o options.
-async function sshTarget(alias) { const info = await sshInfo(alias).catch(() => ({})); return [...(await sshF()), ...SSH.targetOpts(alias, info, state.hosts[alias], (state.ui.sshUsers || {})[alias], cfg().defaultSshKey)]; }
+async function sshTarget(alias) {
+  const vc = await ensureVaultSshCertForHost(alias).catch(() => ({ certFile: '', keyFile: '' }));
+  const info = await sshInfo(alias).catch(() => ({}));
+  const h = Object.assign({}, state.hosts[alias] || {}, vc.certFile ? { certFile: vc.certFile } : {}, vc.keyFile ? { keyFile: vc.keyFile } : {});
+  return [...(await sshF()), ...SSH.targetOpts(alias, info, h, (state.ui.sshUsers || {})[alias], cfg().defaultSshKey)];
+}
 // Ops Deck's own ssh config (~/.ops-deck/ssh/config): reads ~/.ssh/config first, then the hosts Ops Deck generated.
 // Every ssh, scp and rsync the app starts gets `-F <it>`; ~/.ssh/config and ~/.ssh/config.d are never written.
 // A managed file left in ~/.ssh/config.d by older versions (ours, recognised by its header) moves here once.
@@ -3629,6 +3913,39 @@ async function hostFormDialog({ mode, alias = '', host = {}, folderId = null, in
     const authSlot = el('div'); authSlot.append(keyWrap, pwWrap);
     grid.append(authLabel, authSlot);
 
+    // SSH CertificateFile & Vault SSH auto-signing (optional)
+    const certIn = el('input'); certIn.value = host.certFile || ''; certIn.placeholder = '~/.ops-deck/ssh/certs/…-cert.pub (опционально)'; certIn.style.flex = '1';
+    const certRow = el('div', 'bar');
+    const certBr = el('button', 'btn small', 'Обзор…'); certBr.type = 'button';
+    certBr.onclick = async () => { const p = await pickFile({ title: 'Выберите SSH-сертификат (-cert.pub)' }); if (p) certIn.value = p; };
+    certRow.append(certIn, certBr);
+    const vaults = SEC.listStorages(state, 'vault');
+    const vsSel = el('select'); vsSel.appendChild(Object.assign(el('option', '', 'Без автоподписи Vault'), { value: '' }));
+    for (const v of vaults) vsSel.appendChild(Object.assign(el('option', '', 'Vault: ' + v.name), { value: v.id }));
+    vsSel.value = (host.vaultSsh && host.vaultSsh.storageId) || '';
+    const vsRole = el('input'); vsRole.placeholder = 'SSH-роль Vault (напр. devops)'; vsRole.value = (host.vaultSsh && host.vaultSsh.role) || ''; vsRole.style.flex = '1';
+    const vsRow = el('div', 'bar'); vsRow.append(vsSel, vsRole);
+    if (!isConnect) {
+      row('SSH-сертификат', certRow);
+      row('Vault SSH-роль', vsRow);
+      const secRow = el('div', 'bar'); secRow.style.flexWrap = 'wrap';
+      const sshPwB = el('button', 'btn small', '::key Пароль SSH из хранилища…'); sshPwB.type = 'button';
+      sshPwB.onclick = async () => {
+        const aName = isAdd ? (aliasIn.value.trim() || addrIn.value.trim()) : alias;
+        if (!aName) return note('Сначала укажите имя хоста.', 4000);
+        const p = await pickSecretDialog({ title: 'Пароль SSH · ' + aName, purpose: 'ssh_password', targetId: aName });
+        if (p && p.value) { pwIn.value = p.value; authMode = 'password'; syncAuthUi(); }
+      };
+      const sudoPwB = el('button', 'btn small', '::key Пароль sudo из хранилища…'); sudoPwB.type = 'button';
+      sudoPwB.onclick = async () => {
+        const aName = isAdd ? (aliasIn.value.trim() || addrIn.value.trim()) : alias;
+        if (!aName) return note('Сначала укажите имя хоста.', 4000);
+        await pickSecretDialog({ title: 'Пароль sudo · ' + aName, purpose: 'host_sudo', targetId: aName });
+      };
+      secRow.append(sshPwB, sudoPwB);
+      row('Хранилище', secRow);
+    }
+
     const tags = new Set(host.tags || []);
     if (!isConnect) {
       const tw = el('div'); tw.style.cssText = 'display:flex;gap:14px;flex-wrap:wrap;font-size:13px';
@@ -3675,6 +3992,8 @@ async function hostFormDialog({ mode, alias = '', host = {}, folderId = null, in
         folderId: isAdd ? folderSel.value : undefined,
         authMode,
         keyFile,
+        certFile: isConnect ? (host.certFile || '') : certIn.value.trim(),
+        vaultSsh: (!isConnect && vsSel.value && vsRole.value.trim()) ? { storageId: vsSel.value, role: vsRole.value.trim(), keyFile } : (isConnect ? host.vaultSsh : undefined),
         password: authMode === 'password' ? pwIn.value : '',
         savePassword: authMode === 'password' && savePwCb.checked,
         remember: isConnect ? rememberCb.checked : true,
@@ -3707,6 +4026,8 @@ async function addHostDialog(folderId) {
     port: res.port,
     proxyJump: res.proxyJump || undefined,
     keyFile: res.keyFile || undefined,
+    certFile: res.certFile || undefined,
+    vaultSsh: res.vaultSsh || undefined,
     authMode: res.authMode,
     authChosen: true,
     tags: res.tags,
@@ -3730,6 +4051,8 @@ async function editHostDialog(alias) {
   h.proxyJump = res.proxyJump || undefined;
   h.authMode = res.authMode;
   h.keyFile = res.authMode === 'key' ? (res.keyFile || undefined) : undefined;
+  h.certFile = res.certFile || undefined;
+  h.vaultSsh = res.vaultSsh || undefined;
   h.authChosen = true;
   h.tags = res.tags;
   if (res.user) state.ui.lastUser = res.user;
@@ -3747,7 +4070,9 @@ async function openSsh(alias, force, forward) {
   let port = h.port || info.port;
   let authMode = h.authMode || '';
   const defKey = (cfg().defaultSshKey || '').trim();
-  let keyFile = authMode === 'password' ? '' : (h.keyFile || defKey || '');
+  const vc = await ensureVaultSshCertForHost(alias).catch(() => ({ certFile: '', keyFile: '' }));
+  let keyFile = authMode === 'password' ? '' : (vc.keyFile || h.keyFile || defKey || '');
+  const certFile = authMode === 'password' ? '' : (vc.certFile || h.certFile || '');
   let oncePw = (force && force.oncePw) || '';
   let proxyJump = h.proxyJump || '';
 
@@ -3794,9 +4119,9 @@ async function openSsh(alias, force, forward) {
   if (/\.ppk$/i.test(keyFile || '')) note('Ключ «' + keyFile + '» в формате PuTTY (.ppk): OpenSSH его не читает. Конвертируйте в PuTTYgen: Conversions → Export OpenSSH key.', 12000);
   let line; const F = await sshF();
   if (info.covered) {
-    const a = ['ssh', ...F]; if (user && !info.user) a.push('-l', user); if (addr && (!info.hostName || (force && force.addr)) && addr !== alias) a.push('-o', 'HostName=' + addr); if (keyFile && !(info.keyFile)) a.push('-i', keyFile, '-o', 'IdentitiesOnly=yes'); if (authMode === 'password') a.push('-o', 'PubkeyAuthentication=no'); a.push(alias); line = a.map(q).join(' ');
+    const a = ['ssh', ...F]; if (user && !info.user) a.push('-l', user); if (addr && (!info.hostName || (force && force.addr)) && addr !== alias) a.push('-o', 'HostName=' + addr); if (keyFile && !(info.keyFile)) a.push('-i', keyFile, '-o', 'IdentitiesOnly=yes'); if (certFile) a.push('-o', 'CertificateFile=' + certFile); if (authMode === 'password') a.push('-o', 'PubkeyAuthentication=no'); a.push(alias); line = a.map(q).join(' ');
   } else {
-    const a = ['ssh', ...F]; if (proxyJump) a.push('-J', proxyJump); if (port) a.push('-p', String(port)); if (keyFile) a.push('-i', keyFile, '-o', 'IdentitiesOnly=yes'); if (authMode === 'password') a.push('-o', 'PubkeyAuthentication=no');
+    const a = ['ssh', ...F]; if (proxyJump) a.push('-J', proxyJump); if (port) a.push('-p', String(port)); if (keyFile) a.push('-i', keyFile, '-o', 'IdentitiesOnly=yes'); if (certFile) a.push('-o', 'CertificateFile=' + certFile); if (authMode === 'password') a.push('-o', 'PubkeyAuthentication=no');
     a.push((user ? user + '@' : '') + (addr || alias)); line = a.map(q).join(' ');
   }
   if (forward) line = line.replace(/^ssh\b/, 'ssh -N -o ExitOnForwardFailure=yes -L ' + forward.spec);
@@ -3819,27 +4144,29 @@ async function openClaude(providerId, opts, inWorktree) {
   const pid = providerId || defaultProviderId();
   const prov = providers()[pid] || providers().claude;
   const label = provName(pid);
-  const cwd = await dialog({ title: label + ': папка проекта' + (inWorktree ? ' (в отдельном worktree)' : ''), text: 'Рабочая папка для ' + (PV.cliOf(prov) === 'agy' ? 'Antigravity CLI' : 'claude') + '. Пусто, домашняя.', value: state.ui.lastCwd || '', browse: true, ok: 'Запустить' });
+  const cli = PV.cliOf(prov);
+  const cliTitle = cli === 'agy' ? 'Antigravity CLI' : cli === 'opencode' ? 'OpenCode' : 'claude';
+  const cwd = await dialog({ title: label + ': папка проекта' + (inWorktree ? ' (в отдельном worktree)' : ''), text: 'Рабочая папка для ' + cliTitle + '. Пусто, домашняя.', value: state.ui.lastCwd || '', browse: true, ok: 'Запустить' });
   if (cwd === null) return;
   state.ui.lastCwd = cwd; save();
   let dir = cwd.trim() || undefined;
   const name = (dir || '~').replace(/\\/g, '/').split('/').filter(Boolean).pop() || '~';
-  const agyModel = opts && opts.model && PV.cliOf(prov) === 'agy' ? opts.model : undefined;
-  let spec; try { spec = await providerSpec(pid, agyModel ? { modelOverride: agyModel } : undefined); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+  const overrideModel = opts && opts.model && (cli === 'agy' || cli === 'opencode') ? opts.model : undefined;
+  let spec; try { spec = await providerSpec(pid, overrideModel ? { modelOverride: overrideModel } : undefined); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
   let wt = null;
   if (dir && (inWorktree || cfg().worktreeAlways)) { wt = await createWorktree(dir); if (wt === false) return; if (wt) dir = wt.path; }
   const sid = newSessionId(pid);
-  const agyKnown = PV.cliOf(prov) === 'agy' ? await snapshotAgyIds() : null;
-  const args = [...spec.prefix, ...PV.cliArgs(prov, { sessionId: sid, model: agyModel ? undefined : (opts && opts.model) })];
+  const agyKnown = cli === 'agy' ? await snapshotAgyIds() : cli === 'opencode' ? await snapshotOpencodeIds() : null;
+  const args = [...spec.prefix, ...PV.cliArgs(prov, { sessionId: sid, model: overrideModel ? undefined : (opts && opts.model) })];
   const tab = runClaude(spec.command, args, dir, label + ' · ' + name + (wt ? ' · ' + wt.branch.replace(/^claude\//, '') : ''), opts);
   if (wt && tab) tab.worktree = wt;
   markAiTab(tab, pid, sid || '', (opts && opts.model) || prov.model || '', agyKnown);
 }
 // A known session id for a new claude tab, so that the tab can be restored with its conversation after a restart.
-// Launchers and Antigravity CLI do not accept --session-id: they get none.
+// Launchers, Antigravity CLI and OpenCode do not accept --session-id: they get none.
 function newSessionId(providerId) {
   const p = providers()[providerId || defaultProviderId()] || providers().claude;
-  if (!p || p.kind === 'launcher' || PV.cliOf(p) === 'agy') return null;
+  if (!p || p.kind === 'launcher' || PV.cliOf(p) !== 'claude') return null;
   try { return crypto.randomUUID(); } catch (e) { return null; }
 }
 function claudeMoreMenu() {
@@ -3884,39 +4211,3789 @@ async function askClaudeAbout(title, body, hint) {
   const tb = runClaude(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt: 'Прочитай файл ' + fp + ' и разбери данные из него. Ничего не меняй и не подключайся к хостам: только анализ и предложения.' })], undefined, title);
   markAiTab(tb, pid, '');
 }
-async function actionJournal() {
-  let all = [];
-  try { const txt = await desktop.fs.readFile(BROKER + '/journal.log', 'utf8'); all = ACT.parseJournal(txt.split('\n').slice(-6000).join('\n')); } catch (e) { /* no journal yet */ }
+// Unified «Расследовать с AI (RCA)»: builds masked Markdown bundle, lets user preview & pick provider (Claude / Antigravity / OpenCode).
+async function openRcaDialog(opts) {
+  const o = opts || {};
+  const host = String(o.host || '').trim();
+  const isProd = o.isProd !== undefined ? !!o.isProd : !!(host && state.hosts && state.hosts[host] && (state.hosts[host].tags || []).includes('prod'));
+  const alerts = o.alerts || (host && typeof window.__opsAlertsForHost === 'function' ? window.__opsAlertsForHost(host) : []);
+  const bundle = HD.buildRcaBundle({ ...o, host, isProd, alerts });
   return modal((box, close) => {
-    box.appendChild(el('div', 'od-title', 'Журнал действий'));
-    box.appendChild(el('div', '', 'Что запускалось на хостах, в Docker и Ansible: вами и Claude (через брокер), что запрещено правилами и что отклонили вы. Хранится на этом компьютере.')).style.cssText = 'color:var(--muted);font-size:12px';
-    const bar = el('div'); bar.classList.add('bar');
-    const q = el('input'); q.placeholder = 'Поиск: хост, команда'; q.style.flex = '1'; q.setAttribute('aria-label', 'Поиск в журнале');
-    const mk = (opts) => { const x = el('select'); for (const [v, l] of opts) { const o = el('option', '', l); o.value = v; x.appendChild(o); } return x; };
-    const by = mk([['', 'Кто: все'], ['Claude', 'Claude'], ['вы', 'вы']]); const oc = mk([['', 'Итог: любой'], ['выполнено', 'выполнено'], ['запрещено правилами', 'запрещено правилами'], ['отклонено вами', 'отклонено вами']]); const dy = mk([['1', 'за сутки'], ['7', 'за 7 дней'], ['30', 'за 30 дней'], ['0', 'всё']]); dy.value = '7';
-    const cp = el('button', 'btn', 'Копировать отчёт'); const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null);
-    bar.append(q, by, oc, dy); const list = el('div'); list.style.cssText = 'display:flex;flex-direction:column;gap:3px;max-height:56vh;overflow:auto;font-size:12px';
-    const cnt = el('div', '', ''); cnt.classList.add('od-sub');
-    const row = el('div'); row.classList.add('od-foot'); row.append(cp, cl); box.append(bar, cnt, list, row);
-    let shown = [];
-    const draw = () => {
-      shown = ACT.filterJournal(all, { q: q.value, by: by.value, outcome: oc.value, since: +dy.value ? Date.now() - +dy.value * 86400e3 : 0 }).slice().reverse();
-      list.textContent = ''; cnt.textContent = 'Записей: ' + shown.length + ' из ' + all.length;
-      for (const e of shown.slice(0, 400)) {
-        const r = el('div'); r.style.cssText = 'display:flex;gap:8px;background:var(--bg);border-radius:6px;padding:4px 8px;align-items:baseline';
-        const col = e.outcome === 'выполнено' ? 'var(--accent)' : e.outcome === 'отклонено вами' ? 'var(--warn)' : 'var(--err)';
-        const when = el('span', 'mono', new Date(e.at).toLocaleString()); when.style.cssText = 'color:var(--muted);min-width:128px';
-        const who = el('span', '', e.by); who.style.cssText = 'min-width:46px;color:' + (e.by === 'Claude' ? 'var(--accent)' : 'var(--text)');
-        const out = el('span', '', e.outcome); out.style.cssText = 'min-width:130px;color:' + col;
-        const tx = el('span', 'mono', (e.host ? e.host + '  ' : '') + e.kind.toLowerCase() + '  ' + e.text); tx.style.cssText = 'flex:1;word-break:break-all';
-        r.append(when, who, out, tx); list.appendChild(r);
-      }
-      if (!shown.length) list.appendChild(el('div', '', 'Записей нет.')).style.color = 'var(--muted)';
+    box.appendChild(el('div', 'od-title', 'Расследовать с AI (RCA)'));
+    const meta = el('div', 'bar');
+    meta.append(el('span', 'tag', o.title || host || 'инцидент'));
+    if (isProd) meta.append(el('span', 'tag prod', 'prod: безопасный режим'));
+    if (alerts && alerts.length) meta.append(el('span', 'tag', 'активных алертов: ' + alerts.length));
+    box.appendChild(meta);
+    box.appendChild(el('div', 'od-sub', 'Ниже точный текст, который получит AI (секреты и Config.Env уже скрыты). Выберите провайдера и при желании отредактируйте контекст перед отправкой.'));
+    const pSel = labeled(box, 'AI-провайдер', el('select'));
+    for (const p of Object.values(providers())) {
+      const cli = PV.cliOf(p);
+      const tag = cli === 'agy' ? 'Antigravity' : cli === 'opencode' ? 'OpenCode' : 'Claude';
+      const opt = el('option', '', p.name + ' (' + tag + ')'); opt.value = p.id; pSel.appendChild(opt);
+    }
+    pSel.value = defaultProviderId();
+    const ta = el('textarea', 'mono');
+    ta.value = bundle;
+    ta.style.cssText = 'width:100%;height:44vh;font-size:12px;line-height:1.45;resize:vertical';
+    box.appendChild(ta);
+    const foot = el('div', 'od-foot');
+    const cp = el('button', 'btn', '::copy Копировать Markdown');
+    cp.onclick = () => { copyText(ta.value); note('RCA-бандл скопирован.', 3000); };
+    const no = el('button', 'btn', 'Отмена'); no.onclick = () => close(false);
+    const go = el('button', 'btn primary', '::sparkle Открыть в AI');
+    go.onclick = async () => {
+      const pid = pSel.value || defaultProviderId();
+      const prov = providers()[pid] || providers().claude;
+      let spec; try { spec = await providerSpec(pid); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+      await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {});
+      const fp = await opsPath('handoff/rca-' + Date.now() + '.md');
+      await desktop.fs.writeFile(fp, HD.maskText(ta.value), 'utf8');
+      const prodNote = isProd ? ' Хост помечен как prod: не выполняй изменяющих команд, предложи только анализ и безопасный план с проверками и откатом.' : ' Сначала проанализируй и предложи безопасный план действий, ничего не меняй без подтверждения.';
+      const tabTitle = 'RCA · ' + String(o.title || host || 'инцидент').slice(0, 32);
+      const tb = runClaude(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt: 'Прочитай файл ' + fp + ' и проведи root-cause analysis (RCA) инцидента.' + prodNote })], o.cwd || undefined, tabTitle);
+      markAiTab(tb, pid, '');
+      close(true);
     };
-    for (const x of [q, by, oc, dy]) x.oninput = draw; for (const x of [by, oc, dy]) x.onchange = draw;
-    cp.onclick = () => { copyText(ACT.journalReport(shown)); note('Отчёт скопирован: ' + shown.length + ' записей.'); };
+    foot.append(cp, no, go);
+    box.appendChild(foot);
+  }, 860);
+}
+/* ---------- Hybrid review: linters + AI + security checklist ---------- */
+function repoLinterStore() {
+  const c = cfg();
+  c.repoLinters = c.repoLinters || {};
+  return c.repoLinters;
+}
+async function loadRepoLinters(repoKey, root) {
+  let repoLinters = []; let repoCfgErr = '';
+  if (root) {
+    try {
+      const fp = joinP(root, RV.REPO_CONFIG_FILE);
+      if (await desktop.fs.exists(fp)) {
+        const parsed = RV.parseRepoLintersConfig(await desktop.fs.readFile(fp, 'utf8'));
+        repoLinters = parsed.linters;
+        if (parsed.error) repoCfgErr = parsed.error;
+      }
+    } catch (e) { /* optional file */ }
+  }
+  const store = repoLinterStore();
+  const userLinters = Array.isArray(store[repoKey]) ? store[repoKey] : [];
+  return { repoLinters, userLinters, merged: RV.mergeCustomLinters(repoLinters, userLinters), repoCfgErr };
+}
+async function repoLintersDialog(repoKey, root, label) {
+  const store = repoLinterStore();
+  const cur = await loadRepoLinters(repoKey, root);
+  let userList = cur.userLinters.map((x) => Object.assign({}, x));
+  return modal((box, close) => {
+    box.appendChild(el('div', 'od-title', 'Линтеры репозитория · ' + (label || repoKey)));
+    box.appendChild(el('div', 'od-sub', 'Настройте проектные команды линтеров (например для Ansible-репозиториев). Также поддерживается файл ' + RV.REPO_CONFIG_FILE + ' в корне репозитория.'));
+    const listBox = el('div', 'panel'); listBox.style.cssText = 'max-height:38vh;overflow:auto;display:flex;flex-direction:column;gap:6px;padding:8px';
+    box.appendChild(listBox);
+
+    const editLinter = async (existing) => {
+      const it = existing ? Object.assign({}, existing) : { name: '', command: '', patterns: ['*.yml', '*.yaml'], runner: 'local', image: '', passFiles: true, enabled: true };
+      const res = await modal((b2, c2) => {
+        b2.appendChild(el('div', 'od-title', existing ? 'Изменить линтер' : 'Новый линтер'));
+        const nm = labeled(b2, 'Название', el('input'), 'Например cmss-lint или custom-ansible-lint.'); nm.value = it.name || '';
+        const cmd = labeled(b2, 'Команда', el('input'), 'Например python3 scripts/lint.py {files}. Если {files} не указан и включена передача файлов, список файлов добавится в конец.'); cmd.value = it.command || '';
+        const pat = labeled(b2, 'Маска файлов (через запятую)', el('input'), 'Например *.yml, roles/**, playbooks/*.yaml или * для любых файлов.'); pat.value = RV.splitPatterns(it.patterns).join(', ') || '*';
+        const runSel = el('select');
+        for (const [v, t] of [['local', 'Локально'], ['ansible', 'Как Ansible (из настроек Ansible)'], ['docker', 'Docker'], ['wsl', 'WSL']]) {
+          const o = el('option', '', t); o.value = v; runSel.appendChild(o);
+        }
+        runSel.value = it.runner || 'local';
+        labeled(b2, 'Способ запуска', runSel);
+        const img = labeled(b2, 'Docker-образ (для режима Docker)', el('input'), 'Если пусто, используется Docker-образ из настроек Ansible.'); img.value = it.image || '';
+        const pfLbl = el('label', 'chk'); const pfChk = el('input'); pfChk.type = 'checkbox'; pfChk.checked = it.passFiles !== false; pfLbl.append(pfChk, el('span', 't', 'Передавать изменённые файлы аргументами в команду')); b2.appendChild(pfLbl);
+        const ft2 = el('div', 'od-foot');
+        const no2 = el('button', 'btn', 'Отмена'); no2.onclick = () => c2(null);
+        const ok2 = el('button', 'btn primary', 'Сохранить');
+        ok2.onclick = () => {
+          if (!cmd.value.trim()) return note('Укажите команду запуска линтера.', 4000);
+          const norm = RV.normalizeCustomLinter({
+            id: existing && existing.id,
+            name: nm.value.trim(),
+            command: cmd.value.trim(),
+            patterns: RV.splitPatterns(pat.value),
+            runner: runSel.value,
+            image: img.value.trim(),
+            passFiles: pfChk.checked,
+            enabled: it.enabled !== false,
+            source: 'user',
+          });
+          c2(norm);
+        };
+        ft2.append(no2, ok2); b2.appendChild(ft2);
+      }, 560);
+      return res;
+    };
+
+    const draw = () => {
+      listBox.textContent = '';
+      if (cur.repoLinters.length) {
+        for (const l of cur.repoLinters) {
+          const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:4px 6px';
+          const info = el('div'); info.style.flex = '1';
+          info.append(el('div', '', l.name), el('div', 'od-sub mono', l.command + ' · [' + l.patterns.join(', ') + '] · ' + l.runner));
+          r.append(info, el('span', 'tag', RV.REPO_CONFIG_FILE));
+          listBox.appendChild(r);
+        }
+      }
+      if (cur.repoCfgErr) listBox.appendChild(el('div', 'od-sub', 'Ошибка чтения ' + RV.REPO_CONFIG_FILE + ': ' + cur.repoCfgErr));
+      if (!userList.length && !cur.repoLinters.length) {
+        listBox.appendChild(el('div', 'od-sub', 'Пользовательские линтеры для этого репозитория не настроены. Стандартные линтеры (ansible-lint, yamllint, hadolint, shellcheck, trivy config) определяются автоматически по типам файлов.'));
+      }
+      userList.forEach((l, idx) => {
+        const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:4px 6px';
+        const en = el('input'); en.type = 'checkbox'; en.checked = l.enabled !== false;
+        en.onchange = () => { l.enabled = en.checked; };
+        const info = el('div'); info.style.flex = '1';
+        info.append(el('div', '', l.name), el('div', 'od-sub mono', l.command + ' · [' + RV.splitPatterns(l.patterns).join(', ') + '] · ' + l.runner));
+        const ed = el('button', 'btn small', 'Изменить');
+        ed.onclick = async () => { const u = await editLinter(l); if (u) { userList[idx] = u; draw(); } };
+        const del = el('button', 'btn small', 'Удалить');
+        del.onclick = () => { userList.splice(idx, 1); draw(); };
+        r.append(en, info, ed, del);
+        listBox.appendChild(r);
+      });
+    };
     draw();
-  }, 980);
+    const ft = el('div', 'od-foot');
+    const addBtn = el('button', 'btn', '::plus Добавить линтер');
+    addBtn.onclick = async () => { const u = await editLinter(null); if (u) { userList.push(u); draw(); } };
+    const cancel = el('button', 'btn', 'Отмена'); cancel.onclick = () => close(false);
+    const saveBtn = el('button', 'btn primary', 'Сохранить');
+    saveBtn.onclick = () => {
+      if (userList.length) store[repoKey] = userList; else delete store[repoKey];
+      save();
+      close(true);
+    };
+    ft.append(addBtn, cancel, saveBtn);
+    box.appendChild(ft);
+  }, 680);
+}
+async function runReviewLinters(opts) {
+  const o = opts || {};
+  const results = [];
+  const workdir = o.workdir || '';
+  const files = (o.changedFiles || []).filter((f) => !ED.isSecretFile(f));
+  // 1. Built-in zero-dependency structural validation (YAML/JSON/Jinja/nginx)
+  const contentMap = {};
+  if (o.fileContents) {
+    Object.assign(contentMap, o.fileContents);
+  } else if (workdir) {
+    for (const rel of files.slice(0, 40)) {
+      if (!/\.(ya?ml|json|j2|conf|cfg|ini)$/i.test(rel)) continue;
+      try {
+        const full = joinP(workdir, rel);
+        const st = await desktop.fs.stat(full).catch(() => null);
+        if (st && st.size < 300000) contentMap[rel] = await desktop.fs.readFile(full, 'utf8');
+      } catch (e) { /* skip unreadable */ }
+    }
+  }
+  const builtIn = RV.runBuiltinValidate(contentMap, VAL.check);
+  if (builtIn) results.push(builtIn);
+
+  // 2. External standard & custom linters
+  const plan = RV.planLinters({ changedFiles: files, isAnsibleRepo: !!o.isAnsibleRepo, customLinters: o.customLinters || [] });
+  if (!plan.length || !workdir) return results;
+  let aRunner = { kind: 'local' };
+  try { aRunner = await ansibleRunner(workdir); } catch (e) { aRunner = { kind: 'local' }; }
+
+  for (const item of plan) {
+    let runner = RV.runnerConfig(item, aRunner);
+    if (item.kind === 'standard' && item.preferAnsibleRunner && runner.kind === 'docker' && !runner.image) runner = { kind: 'local' };
+    if (runner.kind === 'docker' && !runner.image) {
+      results.push({ id: item.id, name: item.name, status: 'error', exitCode: 1, count: 0, output: 'Не задан Docker-образ для линтера и в настройках Ansible.', note: 'Не задан Docker-образ' });
+      continue;
+    }
+    try {
+      const wrapped = AN.wrap(runner, item.argv, workdir);
+      const r = await runCmd(wrapped.file, wrapped.args, { cwd: wrapped.cwd || workdir, timeout: 60000 });
+      results.push(RV.parseLinterOutput(item, r.code, r.out, r.err));
+    } catch (e) {
+      results.push(RV.parseLinterOutput(item, 127, '', (e && e.message) || String(e), { missing: /ENOENT/i.test(String(e && e.message || '')) }));
+    }
+  }
+  return results;
+}
+async function openHybridReviewDialog(opts) {
+  const o = opts || {};
+  const maskAll = (s) => HD.maskText(maskSecrets(String(s || '')));
+  const repoKey = o.repoKey || (o.root ? AN.repoKey(o.root) : 'review');
+  const changedFiles = (o.changedFiles && o.changedFiles.length) ? o.changedFiles : RV.parseChangedFilesFromDiff(o.diff || '');
+  let linterCfg = await loadRepoLinters(repoKey, o.root);
+  let plan = RV.planLinters({ changedFiles, isAnsibleRepo: !!o.isAnsibleRepo, customLinters: linterCfg.merged });
+  const hasBuiltinCandidates = changedFiles.some((f) => /\.(ya?ml|json|j2|conf|cfg|ini)$/i.test(f));
+  let linterResults = [];
+  let lintersRunning = false;
+  let runSeq = 0;
+
+  return modal((box, close) => {
+    box.appendChild(el('div', 'od-title', 'Ревью изменений с AI'));
+    const meta = el('div', 'bar');
+    meta.append(el('span', 'tag', o.title || 'Ревью'), el('span', 'tag', 'файлов: ' + changedFiles.length));
+    const planTag = el('span', 'tag', 'линтеров по типам: ' + (plan.length + (hasBuiltinCandidates ? 1 : 0)));
+    meta.append(planTag);
+    box.appendChild(meta);
+
+    const optsBar = el('div', 'bar'); optsBar.style.cssText = 'flex-wrap:wrap;gap:12px;align-items:center';
+    const lintLbl = el('label', 'chk'); const lintChk = el('input'); lintChk.type = 'checkbox'; lintChk.checked = plan.length > 0 || hasBuiltinCandidates;
+    lintLbl.append(lintChk, el('span', 't', 'Прогнать линтеры перед ревью'));
+    const secLbl = el('label', 'chk'); const secChk = el('input'); secChk.type = 'checkbox'; secChk.checked = false;
+    secLbl.append(secChk, el('span', 't', 'Security-аудит (чеклист безопасности)'));
+    const cfgBtn = el('button', 'btn small', '::gear Настроить линтеры…');
+    const rerunBtn = el('button', 'btn small', '::refresh Запустить линтеры');
+    optsBar.append(lintLbl, secLbl, cfgBtn, rerunBtn);
+    if (o.root) {
+      const trvBtn = el('button', 'btn small', '::alert Trivy (CVE/конфиги)…');
+      trvBtn.onclick = () => trivyScanDialog({ kind: 'fs', target: '.', cwd: o.root, title: o.title || nameOf(o.root) });
+      optsBar.appendChild(trvBtn);
+    }
+    box.appendChild(optsBar);
+
+    const resBox = el('div', 'panel'); resBox.style.cssText = 'max-height:28vh;overflow:auto;padding:8px;display:flex;flex-direction:column;gap:6px';
+    box.appendChild(resBox);
+
+    const pSel = labeled(box, 'AI-провайдер', el('select'));
+    for (const p of Object.values(providers())) {
+      const cli = PV.cliOf(p);
+      const tag = cli === 'agy' ? 'Antigravity' : cli === 'opencode' ? 'OpenCode' : 'Claude';
+      const opt = el('option', '', p.name + ' (' + tag + ')'); opt.value = p.id; pSel.appendChild(opt);
+    }
+    pSel.value = defaultProviderId();
+
+    const prevDet = el('details'); prevDet.style.cssText = 'margin-top:4px';
+    const prevSum = el('summary', 'od-sub', 'Предпросмотр промпта и бандла для AI (секреты скрыты)');
+    prevSum.style.cursor = 'pointer';
+    const prevTa = el('textarea', 'mono');
+    prevTa.readOnly = true;
+    prevTa.style.cssText = 'width:100%;height:22vh;margin-top:6px;font-size:11px;line-height:1.4;resize:vertical';
+    prevDet.append(prevSum, prevTa);
+    box.appendChild(prevDet);
+
+    const secHits = RV.quickSecurityScan(o.diff || '');
+    const buildBundle = () => RV.buildReviewBundle({
+      title: o.title || 'Ревью изменений',
+      root: o.root || '',
+      sourceMeta: o.sourceMeta || '',
+      description: o.description || '',
+      changedFiles,
+      diff: o.diff || '',
+      linterResults: lintChk.checked ? linterResults : [],
+      securityAudit: secChk.checked,
+      securityHits: secHits,
+      maskFn: maskAll,
+    });
+
+    const renderResults = () => {
+      resBox.textContent = '';
+      if (lintChk.checked) {
+        if (lintersRunning) {
+          resBox.appendChild(el('div', 'od-sub', 'Запускаю линтеры по изменённым файлам…'));
+        } else if (!linterResults.length) {
+          resBox.appendChild(el('div', 'od-sub', plan.length ? 'Нажмите «Запустить линтеры», чтобы выполнить проверки.' : 'Для изменённых типов файлов подходящие линтеры не найдены. Вы можете добавить проектный линтер кнопкой «Настроить линтеры…».'));
+        } else {
+          for (const r of linterResults) {
+            const rowEl = el('div'); rowEl.style.cssText = 'border:1px solid var(--line2);border-radius:6px;padding:6px 8px;background:var(--bg)';
+            const top = el('div', 'bar'); top.style.cssText = 'justify-content:space-between;gap:8px';
+            const badge = el('span', 'tag', r.status === 'clean' ? 'OK' : r.status === 'issues' ? ('замечаний: ' + r.count) : r.status === 'missing' ? 'не установлен' : 'ошибка');
+            if (r.status === 'issues') badge.style.cssText = 'color:var(--warn);border-color:var(--warn)';
+            else if (r.status === 'clean') badge.style.cssText = 'color:var(--accent);border-color:var(--accent)';
+            else if (r.status === 'error') badge.style.cssText = 'color:var(--err);border-color:var(--err)';
+            top.append(el('span', 'mono', r.name), badge);
+            rowEl.appendChild(top);
+            if (r.note && r.status !== 'issues') {
+              const nt = el('div', 'od-sub', r.note); nt.style.marginTop = '2px'; rowEl.appendChild(nt);
+            }
+            if ((r.status === 'issues' || r.status === 'error') && r.output) {
+              const det = el('details'); det.open = r.status === 'issues';
+              const sum = el('summary', 'od-sub', 'Показать вывод (' + r.output.split('\n').length + ' строк)'); sum.style.cursor = 'pointer';
+              const pre = el('pre', 'mono'); pre.style.cssText = 'margin:6px 0 0;max-height:140px;overflow:auto;font-size:11px;white-space:pre-wrap;word-break:break-word';
+              pre.textContent = maskAll(r.output);
+              det.append(sum, pre);
+              rowEl.appendChild(det);
+            }
+            resBox.appendChild(rowEl);
+          }
+        }
+      } else {
+        resBox.appendChild(el('div', 'od-sub', 'Прогон линтеров отключён. В AI отправится только diff' + (secChk.checked ? ' и чеклист Security-аудита.' : '.')));
+      }
+      if (secChk.checked) {
+        const sCard = el('div'); sCard.style.cssText = 'border:1px solid var(--line2);border-radius:6px;padding:6px 8px;background:var(--bg)';
+        if (secHits.length) {
+          sCard.appendChild(el('div', '', 'Предварительные сигналы Security-аудита (' + secHits.length + '):'));
+          for (const h of secHits) {
+            const ln = el('div', 'od-sub mono', h.file + ': ' + h.label + ' (' + maskAll(h.sample) + ')');
+            ln.style.color = 'var(--warn)';
+            sCard.appendChild(ln);
+          }
+        } else {
+          sCard.appendChild(el('div', 'od-sub', 'Security-аудит включён: явных типовых рисков в добавленных строках не обнаружено, AI проверит весь diff по полному чеклисту безопасности.'));
+        }
+        resBox.appendChild(sCard);
+      }
+      prevTa.value = buildBundle();
+    };
+
+    const executeLinters = async () => {
+      if (!lintChk.checked) { renderResults(); return; }
+      const seq = ++runSeq;
+      lintersRunning = true;
+      rerunBtn.disabled = true;
+      renderResults();
+      let tmpDir = '';
+      try {
+        let workdir = o.root || '';
+        let fileContents = null;
+        if (!workdir && typeof o.prepareTempFiles === 'function') {
+          const prep = await o.prepareTempFiles();
+          if (prep) { tmpDir = prep.dir || ''; workdir = tmpDir; fileContents = prep.contents || null; }
+        }
+        const res = await runReviewLinters({ workdir, changedFiles, isAnsibleRepo: !!o.isAnsibleRepo, customLinters: linterCfg.merged, fileContents });
+        if (seq !== runSeq) return;
+        linterResults = res;
+      } catch (e) {
+        if (seq !== runSeq) return;
+        linterResults = [{ id: 'runner', name: 'Линтеры', status: 'error', exitCode: 1, count: 0, output: (e && e.message) || String(e), note: 'Ошибка запуска' }];
+      } finally {
+        if (tmpDir) await desktop.fs.rm(tmpDir, { recursive: true, force: true }).catch(() => {});
+        if (seq === runSeq) { lintersRunning = false; rerunBtn.disabled = false; renderResults(); }
+      }
+    };
+
+    lintChk.onchange = () => { if (lintChk.checked && !linterResults.length) executeLinters(); else renderResults(); };
+    secChk.onchange = () => renderResults();
+    rerunBtn.onclick = () => executeLinters();
+    cfgBtn.onclick = async () => {
+      const changed = await repoLintersDialog(repoKey, o.root, o.title);
+      if (changed) {
+        linterCfg = await loadRepoLinters(repoKey, o.root);
+        plan = RV.planLinters({ changedFiles, isAnsibleRepo: !!o.isAnsibleRepo, customLinters: linterCfg.merged });
+        planTag.textContent = 'линтеров по типам: ' + (plan.length + (hasBuiltinCandidates ? 1 : 0));
+        if (lintChk.checked) executeLinters(); else renderResults();
+      }
+    };
+
+    const foot = el('div', 'od-foot');
+    const cp = el('button', 'btn', '::copy Копировать бандл');
+    cp.onclick = () => { copyText(buildBundle()); note('Бандл ревью скопирован.', 3000); };
+    const no = el('button', 'btn', 'Отмена'); no.onclick = () => close(false);
+    const go = el('button', 'btn primary', '::sparkle Открыть в AI');
+    go.onclick = async () => {
+      if (lintersRunning) return note('Дождитесь завершения линтеров.', 3000);
+      const pid = pSel.value || defaultProviderId();
+      const prov = providers()[pid] || providers().claude;
+      let spec; try { spec = await providerSpec(pid); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+      await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {});
+      const fp = await opsPath('handoff/review-' + Date.now() + '.md');
+      await desktop.fs.writeFile(fp, buildBundle(), 'utf8');
+      if (typeof o.onLaunch === 'function') o.onLaunch();
+      const tabTitle = provShort(pid) + ' · ' + String(o.title || 'Ревью').slice(0, 32);
+      const tb = runClaude(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt: 'Прочитай файл ' + fp + ' и выполни ревью по инструкциям из него. Ничего не меняй в файлах.' })], o.cwd || undefined, tabTitle);
+      markAiTab(tb, pid, '');
+      close(true);
+    };
+    foot.append(cp, no, go);
+    box.appendChild(foot);
+
+    if (lintChk.checked) executeLinters();
+    else renderResults();
+  }, 880);
+}
+async function reviewGitLabMr(integrationId, project, mr, onLaunch) {
+  note('Загружаю diff MR !' + mr.iid + '…', 5000);
+  const res = await glUser(integrationId, 'gl_mr_changes', { project, iid: mr.iid });
+  if (!res.ok) return note('Не удалось загрузить изменения MR: ' + res.error, 9000);
+  const formatted = RV.formatGitLabChangesDiff((res.data && res.data.changes) || []);
+  if (!formatted.diff.trim()) return note('В этом MR нет текстового diff для ревью.', 6000);
+  const projNorm = String(project || '').toLowerCase();
+  const isAnsibleRepo = formatted.files.some((f) => RV.isAnsibleFile(f));
+  return openHybridReviewDialog({
+    title: 'MR !' + mr.iid + ' · ' + mr.title,
+    repoKey: 'gitlab:' + projNorm,
+    root: '',
+    sourceMeta: 'GitLab ' + project + ' (' + mr.source + ' → ' + mr.target + ')',
+    description: (res.data && res.data.description) || '',
+    diff: formatted.diff,
+    changedFiles: formatted.files,
+    isAnsibleRepo,
+    onLaunch,
+    prepareTempFiles: async () => {
+      const tmpDir = await opsPath('tmp/mr-review-' + Date.now());
+      await desktop.fs.mkdir(tmpDir, { recursive: true });
+      const contents = {};
+      const safeFiles = formatted.files.filter((f) => !ED.isSecretFile(f) && !f.includes('..') && !f.startsWith('/')).slice(0, 30);
+      for (const rel of safeFiles) {
+        const f = await glUser(integrationId, 'gl_file', { project, path: rel, ref: mr.source });
+        if (!f.ok || typeof f.raw !== 'string' || f.raw.length > 300000) continue;
+        const full = joinP(tmpDir, rel);
+        const dir = full.replace(/[\\/][^\\/]+$/, '');
+        if (dir && dir !== tmpDir) await desktop.fs.mkdir(dir, { recursive: true }).catch(() => {});
+        await desktop.fs.writeFile(full, f.raw, 'utf8').catch(() => {});
+        contents[rel] = f.raw;
+      }
+      return { dir: tmpDir, contents };
+    },
+  });
+}
+/* ---------- Trivy CVE & IaC scanner (Docker images, local/SSH, Repositories) ---------- */
+async function trivyRun(host, argv, cwd) {
+  if (!host) {
+    return runCmd(argv[0], argv.slice(1), { cwd: cwd || undefined, timeout: 240000 });
+  }
+  const sshOpts = await sshTarget(host);
+  return runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=15', ...sshOpts, host, TRV.shellLine(argv)], { timeout: 240000 });
+}
+async function trivyScanDialog(opts) {
+  const o = opts || {};
+  let mode = ['image', 'fs', 'config'].includes(o.kind) ? o.kind : 'image';
+  const host = String(o.host || '').trim();
+  const targetVal = String(o.target || (mode === 'image' ? '' : '.')).trim();
+  const label = o.title || targetVal || (host || 'репозиторий');
+  let parsed = null;
+  let scanning = false;
+  const activeSev = new Set(['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']);
+  let onlyFixable = false;
+  let filterText = '';
+  let kindTab = 'all';
+
+  return modal((box, close) => {
+    box.style.cssText += ';max-height:88vh';
+    const hd = el('div', 'bar'); hd.style.cssText = 'justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap';
+    hd.appendChild(el('div', 'od-title', 'Проверка Trivy · ' + label));
+    hd.appendChild(el('span', 'tag', host ? ('SSH: ' + host) : 'Локально'));
+    box.appendChild(hd);
+
+    const topBar = el('div', 'bar'); topBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+    const modeSel = el('select');
+    const modes = mode === 'image' ? [['image', 'Образ Docker (trivy image)']] : [['fs', 'Зависимости + конфиги (trivy fs)'], ['config', 'Только конфиги (trivy config)']];
+    for (const [v, t] of modes) { const opt = el('option', '', t); opt.value = v; modeSel.appendChild(opt); }
+    modeSel.value = mode;
+    const tgtIn = el('input'); tgtIn.value = targetVal; tgtIn.style.cssText = 'flex:1;min-width:180px'; tgtIn.placeholder = mode === 'image' ? 'nginx:1.27' : '.';
+    const runBtn = el('button', 'btn primary', '::refresh Сканировать');
+    topBar.append(modeSel, tgtIn, runBtn);
+    box.appendChild(topBar);
+
+    const fltBar = el('div', 'bar'); fltBar.style.cssText = 'flex-wrap:wrap;gap:8px;align-items:center';
+    for (const sev of ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']) {
+      const lb = el('label', 'chk'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = true;
+      cb.onchange = () => { if (cb.checked) activeSev.add(sev); else activeSev.delete(sev); render(); };
+      lb.append(cb, el('span', 't', sev)); fltBar.appendChild(lb);
+    }
+    const fixLb = el('label', 'chk'); const fixCb = el('input'); fixCb.type = 'checkbox';
+    fixCb.onchange = () => { onlyFixable = fixCb.checked; render(); };
+    fixLb.append(fixCb, el('span', 't', 'Только с фикс-версией'));
+    const qIn = el('input'); qIn.placeholder = 'Фильтр: CVE, пакет, файл'; qIn.style.cssText = 'flex:1;min-width:150px';
+    qIn.oninput = () => { filterText = qIn.value; render(); };
+    fltBar.append(fixLb, qIn);
+    box.appendChild(fltBar);
+
+    const statLine = el('div', 'bar'); statLine.style.cssText = 'flex-wrap:wrap;gap:6px';
+    const tabRow = el('div', 'bar'); tabRow.style.gap = '6px';
+    const outBox = el('div', 'panel'); outBox.style.cssText = 'flex:1;max-height:48vh;overflow:auto;padding:8px;font-size:12px';
+    box.append(statLine, tabRow, outBox);
+
+    const sevColor = (s) => (s === 'CRITICAL' ? 'var(--err)' : s === 'HIGH' ? 'var(--warn)' : s === 'MEDIUM' ? 'var(--accent)' : 'var(--muted)');
+
+    const render = () => {
+      statLine.textContent = ''; tabRow.textContent = ''; outBox.textContent = '';
+      if (scanning) {
+        outBox.appendChild(el('div', 'od-sub', 'Выполняю trivy ' + modeSel.value + ' (при первом запуске может обновляться база уязвимостей)…'));
+        return;
+      }
+      if (!parsed) {
+        outBox.appendChild(el('div', 'od-sub', 'Нажмите «Сканировать», чтобы запустить Trivy.'));
+        return;
+      }
+      if (!parsed.ok) {
+        const err = el('div', 'mono', parsed.error || 'Не удалось выполнить Trivy.');
+        err.style.cssText = 'color:var(--err);white-space:pre-wrap';
+        outBox.appendChild(err);
+        return;
+      }
+      const c = parsed.counts;
+      for (const s of ['CRITICAL', 'HIGH', 'MEDIUM', 'LOW']) {
+        const tg = el('span', 'tag', s + ': ' + (c[s] || 0));
+        if (c[s]) tg.style.color = sevColor(s);
+        statLine.appendChild(tg);
+      }
+      statLine.appendChild(el('span', 'tag', 'CVE с фиксом: ' + c.fixableVulns + '/' + c.totalVulns));
+      if (c.totalMisconfigs) statLine.appendChild(el('span', 'tag', 'Конфиги: ' + c.totalMisconfigs));
+      if (c.totalSecrets) statLine.appendChild(el('span', 'tag', 'Секреты: ' + c.totalSecrets));
+
+      const f = TRV.filterFindings(parsed, { severities: [...activeSev], onlyFixable, query: filterText, kind: kindTab });
+      for (const [k, nm, cnt] of [['all', 'Всё', f.vulnerabilities.length + f.misconfigs.length + f.secrets.length], ['vuln', 'CVE', parsed.counts.totalVulns], ['misconfig', 'Конфиги', parsed.counts.totalMisconfigs], ['secret', 'Секреты', parsed.counts.totalSecrets]]) {
+        if (k !== 'all' && !cnt) continue;
+        const b = el('button', 'btn small' + (kindTab === k ? ' primary' : ''), nm + ' (' + cnt + ')');
+        b.onclick = () => { kindTab = k; render(); };
+        tabRow.appendChild(b);
+      }
+
+      if (f.vulnerabilities.length) {
+        const tb = el('table', 'dg-table');
+        const hr = el('tr');
+        for (const h of ['Уровень', 'CVE', 'Пакет', 'Установлено', 'Фикс-версия', 'Описание']) hr.appendChild(el('th', '', h));
+        tb.appendChild(hr);
+        for (const v of f.vulnerabilities.slice(0, 300)) {
+          const tr = el('tr');
+          const sTd = el('td', 'mono', v.severity); sTd.style.cssText = 'font-weight:600;color:' + sevColor(v.severity);
+          const idTd = el('td', 'mono', v.id);
+          const pkTd = el('td', 'mono', v.pkg);
+          const inTd = el('td', 'mono', v.installed);
+          const fxTd = el('td', 'mono', v.hasFix ? v.fixed : 'нет'); fxTd.style.color = v.hasFix ? 'var(--accent)' : 'var(--muted)';
+          const tiTd = el('td', '', v.title || v.target); tiTd.style.maxWidth = '340px';
+          tr.append(sTd, idTd, pkTd, inTd, fxTd, tiTd);
+          tb.appendChild(tr);
+        }
+        outBox.appendChild(tb);
+        if (f.vulnerabilities.length > 300) outBox.appendChild(el('div', 'od-sub', 'Показаны первые 300 из ' + f.vulnerabilities.length + ' CVE.'));
+      }
+      if (f.misconfigs.length) {
+        const h = el('div', 'dg-sec', 'Ошибки конфигурации (' + f.misconfigs.length + ')'); outBox.appendChild(h);
+        for (const m of f.misconfigs.slice(0, 100)) {
+          const r = el('div'); r.style.cssText = 'padding:5px 0;border-bottom:1px solid var(--line)';
+          const ln = el('div', 'mono', '[' + m.severity + '] ' + m.id + ' · ' + m.target + (m.line ? ':' + m.line : '') + ' · ' + m.title);
+          ln.style.color = sevColor(m.severity);
+          r.appendChild(ln);
+          if (m.resolution) r.appendChild(el('div', 'od-sub', 'Решение: ' + m.resolution));
+          outBox.appendChild(r);
+        }
+      }
+      if (f.secrets.length) {
+        const h = el('div', 'dg-sec', 'Потенциальные секреты (' + f.secrets.length + ', значения скрыты)'); outBox.appendChild(h);
+        for (const s of f.secrets.slice(0, 50)) {
+          const ln = el('div', 'mono', '[' + s.severity + '] ' + s.target + (s.line ? ':' + s.line : '') + ' · ' + s.title + ' (' + s.id + ')');
+          ln.style.color = 'var(--err)';
+          outBox.appendChild(ln);
+        }
+      }
+      if (!f.vulnerabilities.length && !f.misconfigs.length && !f.secrets.length) {
+        outBox.appendChild(el('div', 'od-sub', 'По текущему фильтру находок нет.'));
+      }
+    };
+
+    const doScan = async () => {
+      mode = modeSel.value;
+      const tVal = tgtIn.value.trim() || (mode === 'image' ? '' : '.');
+      let argv;
+      try { argv = TRV.buildArgv(mode, tVal); } catch (e) { return note('Trivy: ' + e.message, 6000); }
+      scanning = true; runBtn.disabled = true; render();
+      try {
+        const r = await trivyRun(host, argv, o.cwd);
+        const missing = r.code === 127 || /enoent|not recognized|command not found/i.test((r.err || '') + '\n' + (r.out || ''));
+        if (missing) {
+          parsed = { ok: false, error: 'Утилита trivy не найдена' + (host ? ' на хосте ' + host : ' на этом компьютере') + '. Установите trivy и повторите сканирование.' };
+        } else {
+          const p = TRV.parseJson(r.out);
+          parsed = p.ok ? p : { ok: false, error: firstLine(r.err || r.out) || p.error };
+        }
+      } catch (e) {
+        parsed = { ok: false, error: (e && e.message) || String(e) };
+      } finally {
+        scanning = false; runBtn.disabled = false; render();
+      }
+    };
+
+    runBtn.onclick = doScan;
+    modeSel.onchange = doScan;
+
+    const foot = el('div', 'od-foot');
+    const cpBtn = el('button', 'btn', '::copy Копировать Markdown');
+    cpBtn.onclick = () => {
+      if (!parsed || !parsed.ok) return note('Сначала выполните сканирование.', 3000);
+      copyText(TRV.toMarkdown(parsed, { label: tgtIn.value.trim() || label, host, kind: mode, filter: { severities: [...activeSev], onlyFixable, query: filterText } }));
+      note('Отчёт Trivy скопирован.', 3000);
+    };
+    const aiBtn = el('button', 'btn primary', '::sparkle Отдать в AI');
+    aiBtn.onclick = () => {
+      if (!parsed || !parsed.ok) return note('Сначала выполните сканирование.', 3000);
+      const md = TRV.toMarkdown(parsed, { label: tgtIn.value.trim() || label, host, kind: mode, filter: { severities: [...activeSev], onlyFixable, query: filterText } });
+      openRcaDialog({
+        kind: 'trivy',
+        title: 'Trivy · ' + (tgtIn.value.trim() || label),
+        host,
+        cwd: o.cwd || '',
+        rawText: md,
+        summaryLines: [
+          'Анализ результатов сканирования Trivy: приоритизируй реальные риски, предложи безопасный план обновления пакетов/базового образа и исправления мисконфигураций.',
+        ],
+      });
+    };
+    const clBtn = el('button', 'btn', 'Закрыть'); clBtn.onclick = () => close(null);
+    foot.append(cpBtn, aiBtn, clBtn);
+    box.appendChild(foot);
+    doScan();
+  }, 1020);
+}
+/* ---------- Unified Secrets, Passwords & HashiCorp Vault Subsystem (User-only, never exposed to AI) ---------- */
+const secretSessions = {
+  passwork: new Map(), // storageId -> { token, masterHash, expiresAt }
+  dvls: new Map(),     // storageId -> { token, expiresAt }
+  kpCli: new Map(),    // storageId -> { password, timer }
+  dbLeases: [],        // active Vault DB creds leases in memory
+};
+async function copySecretText(text, clearSec = 30) {
+  const val = String(text || '');
+  if (!val) return false;
+  try {
+    if (desktop && desktop.clipboard && desktop.clipboard.writeSecret) {
+      await desktop.clipboard.writeSecret(val, clearSec);
+    } else {
+      await copyText(val);
+    }
+    note('Скопировано в буфер' + (clearSec ? ' (автоочистка через ' + clearSec + ' с).' : '.'), 3500);
+    return true;
+  } catch (e) {
+    note('Не удалось скопировать: ' + e.message, 6000);
+    return false;
+  }
+}
+function lockAllSecretMemory() {
+  if (desktop && desktop.secrets && desktop.secrets.kdbxLockAll) desktop.secrets.kdbxLockAll().catch(() => {});
+  for (const [, rec] of secretSessions.kpCli.entries()) { if (rec.timer) clearTimeout(rec.timer); rec.password = ''; }
+  secretSessions.kpCli.clear();
+  secretSessions.passwork.clear();
+  secretSessions.dvls.clear();
+}
+async function secretHttp(st, method, fullUrl, opts = {}) {
+  const dir = await opsPath('tmp'); await desktop.fs.mkdir(dir, { recursive: true }).catch(() => {});
+  const stamp = Date.now() + '-' + (++tmpN);
+  const hf = dir + (isWin ? '\\' : '/') + 'sh-' + stamp;
+  const bf = dir + (isWin ? '\\' : '/') + 'sb-' + stamp;
+  const headers = { Accept: 'application/json', ...(opts.headers || {}) };
+  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  try {
+    await desktop.fs.writeFile(hf, '', 'utf8'); if (!isWin) await runCmd('chmod', ['600', hf]);
+    await desktop.fs.writeFile(hf, Object.entries(headers).map(([k, v]) => k + ': ' + v).join('\n') + '\n', 'utf8');
+    const args = ['-sS', '-m', String(opts.timeout || 25), '-X', method, '-H', '@' + hf, '-w', '#HTTP#%{http_code}'];
+    if (opts.body !== undefined) { await desktop.fs.writeFile(bf, JSON.stringify(opts.body), 'utf8'); args.push('--data-binary', '@' + bf); }
+    if (st && st.certPem) { const pf = dir + (isWin ? '\\' : '/') + 'sc-' + st.id + '.pem'; await desktop.fs.writeFile(pf, st.certPem, 'utf8'); args.push('--cacert', pf); }
+    args.push(fullUrl);
+    const r = await runCmd('curl', args);
+    const m = /#HTTP#(\d{3})\s*$/.exec(r.out);
+    if (!m) return { ok: false, status: 0, error: firstLine(r.err) || 'нет ответа', certProblem: /SSL certificate|self[- ]signed|unable to get local issuer|certificate verify/i.test(r.err) };
+    const text = r.out.slice(0, m.index); const status = +m[1]; let json = null; try { json = JSON.parse(text); } catch (e) { /* raw */ }
+    const errMsg = status >= 400 ? ((json && (json.errors?.[0] || json.message || json.error || json.status)) || ('HTTP ' + status)) : undefined;
+    return { ok: status >= 200 && status < 300, status, json, text, error: errMsg };
+  } finally {
+    await desktop.fs.rm(hf, { force: true }).catch(() => {});
+    await desktop.fs.rm(bf, { force: true }).catch(() => {});
+  }
+}
+async function trustStorageCert(st) {
+  if (!st || !st.url) return false;
+  const r = await runCmd('curl', ['-sk', '-m', '20', '-o', isWin ? 'NUL' : '/dev/null', '-w', '%{certs}', st.url]);
+  const pem = pemFirst(r.out);
+  if (!pem) { note('Не удалось получить сертификат сервера. ' + firstLine(r.err), 10000); return false; }
+  const fp = await fingerprintOf(pem);
+  const ok = await confirmBox('Доверять сертификату сервера?', ['Хранилище: ' + st.name, 'URL: ' + st.url, 'SHA-256: ' + fp, 'Сверьте отпечаток с администратором.'], 'Доверять');
+  if (!ok) return false;
+  SEC.updateStorage(state, st.id, { certPem: pem, certFp: fp }); save();
+  st.certPem = pem; st.certFp = fp;
+  return true;
+}
+async function secretHttpRetryCert(st, method, fullUrl, opts = {}) {
+  let r = await secretHttp(st, method, fullUrl, opts);
+  if (r.certProblem && (await trustStorageCert(st))) r = await secretHttp(st, method, fullUrl, opts);
+  return r;
+}
+
+/* ---- KeePass (.kdbx via kdbxweb or keepassxc-cli) ---- */
+async function kdbxUnlockedSet() {
+  const set = new Set(secretSessions.kpCli.keys());
+  if (desktop && desktop.secrets && desktop.secrets.kdbxStatus) {
+    try { const s = await desktop.secrets.kdbxStatus(); for (const id of (s.unlockedIds || [])) set.add(id); } catch (e) { /* ignore */ }
+  }
+  return set;
+}
+async function kpCliExec(st, args, password) {
+  // Pass master password via temp stdin file or pipe without putting it in command arguments
+  const dir = await opsPath('tmp'); await desktop.fs.mkdir(dir, { recursive: true }).catch(() => {});
+  const pf = dir + (isWin ? '\\' : '/') + 'kp-' + Date.now() + '-' + (++tmpN);
+  try {
+    await desktop.fs.writeFile(pf, String(password || '') + '\n', 'utf8');
+    if (!isWin) await runCmd('chmod', ['600', pf]);
+    if (isWin) {
+      const ps = "Get-Content -Raw -LiteralPath '" + pf.replace(/'/g, "''") + "' | & keepassxc-cli " + args.map((a) => "'" + String(a).replace(/'/g, "''") + "'").join(' ');
+      return await runCmd('powershell', ['-NoProfile', '-Command', ps], { timeout: 25000 });
+    }
+    const shCmd = 'keepassxc-cli ' + args.map((a) => "'" + String(a).replace(/'/g, "'\\''") + "'").join(' ') + ' < ' + "'" + pf.replace(/'/g, "'\\''") + "'";
+    return await runCmd('sh', ['-c', shCmd], { timeout: 25000 });
+  } finally {
+    await desktop.fs.rm(pf, { force: true }).catch(() => {});
+  }
+}
+async function kdbxUnlock(st) {
+  if (!st || st.kind !== 'keepass') return false;
+  const pw = await dialog({ title: 'Разблокировать KeePass · ' + st.name, text: 'Файл: ' + st.filePath + (st.keyFilePath ? ' (ключевой файл: ' + st.keyFilePath + ')' : '') + '. Мастер-пароль хранится только в памяти и очищается по таймеру автоблокировки.', value: '', ok: 'Разблокировать', secret: true });
+  if (pw === null) return false;
+  if (st.engine === 'keepassxc-cli') {
+    const r = await kpCliExec(st, KP.buildCliArgs('ls', { dbPath: st.filePath, keyFile: st.keyFilePath }), pw);
+    if (r.code) { note('KeePassXC CLI: ' + (firstLine(r.err || r.out) || 'не удалось открыть базу'), 9000); return false; }
+    const old = secretSessions.kpCli.get(st.id); if (old && old.timer) clearTimeout(old.timer);
+    const timer = st.autoLockMin > 0 ? setTimeout(() => { const x = secretSessions.kpCli.get(st.id); if (x) x.password = ''; secretSessions.kpCli.delete(st.id); }, st.autoLockMin * 60000) : null;
+    secretSessions.kpCli.set(st.id, { password: pw, timer });
+    note('KeePass «' + st.name + '» разблокирован (keepassxc-cli).', 3500);
+    return true;
+  }
+  if (!desktop || !desktop.secrets || !desktop.secrets.kdbxUnlock) { note('Встроенный движок kdbxweb недоступен в этом окружении.', 8000); return false; }
+  try {
+    const res = await desktop.secrets.kdbxUnlock({ id: st.id, filePath: st.filePath, keyFilePath: st.keyFilePath, password: pw, autoLockMin: st.autoLockMin });
+    note('KeePass «' + st.name + '» разблокирован (записей: ' + (res.entryCount || 0) + ').', 3500);
+    return true;
+  } catch (e) {
+    note('Не удалось открыть KeePass: ' + e.message, 9000);
+    return false;
+  }
+}
+async function kdbxLockStorage(st) {
+  if (st.engine === 'keepassxc-cli') {
+    const rec = secretSessions.kpCli.get(st.id);
+    if (rec) { if (rec.timer) clearTimeout(rec.timer); rec.password = ''; secretSessions.kpCli.delete(st.id); }
+  } else if (desktop && desktop.secrets && desktop.secrets.kdbxLock) {
+    await desktop.secrets.kdbxLock(st.id).catch(() => {});
+  }
+}
+async function kdbxSearchEntries(st, query) {
+  if (st.engine === 'keepassxc-cli') {
+    const rec = secretSessions.kpCli.get(st.id); if (!rec || !rec.password) return [];
+    const args = KP.buildCliArgs(query ? 'search' : 'ls', { dbPath: st.filePath, keyFile: st.keyFilePath, query });
+    const r = await kpCliExec(st, args, rec.password);
+    if (r.code) return [];
+    return KP.parseCliSearch(r.out).slice(0, 120).map((p) => ({
+      uuid: p, path: p, title: p.split('/').pop() || p, group: p.split('/').slice(0, -1).join('/'),
+      username: '', url: '', tags: [], attachments: [], hasPassword: true, customKeys: [],
+    }));
+  }
+  if (!desktop || !desktop.secrets || !desktop.secrets.kdbxSearch) return [];
+  return desktop.secrets.kdbxSearch({ id: st.id, query: query || '' });
+}
+async function kdbxGetSecret(st, opts) {
+  if (st.engine === 'keepassxc-cli') {
+    const rec = secretSessions.kpCli.get(st.id); if (!rec || !rec.password) throw new Error('база KeePass заблокирована');
+    if (opts.attachment) {
+      const dir = await opsPath('tmp'); await desktop.fs.mkdir(dir, { recursive: true }).catch(() => {});
+      const outF = dir + (isWin ? '\\' : '/') + 'kpa-' + Date.now() + '-' + (++tmpN);
+      try {
+        const r = await kpCliExec(st, KP.buildCliArgs('attachment-export', { dbPath: st.filePath, keyFile: st.keyFilePath, entryPath: opts.path || opts.uuid, attachmentName: opts.attachment, outFile: outF }), rec.password);
+        if (r.code) throw new Error(firstLine(r.err || r.out) || 'не удалось извлечь вложение');
+        const txt = await desktop.fs.readFile(outF, 'utf8');
+        return { title: opts.path || opts.uuid, attachment: opts.attachment, text: txt };
+      } finally { await desktop.fs.rm(outF, { force: true }).catch(() => {}); }
+    }
+    const r = await kpCliExec(st, KP.buildCliArgs('show', { dbPath: st.filePath, keyFile: st.keyFilePath, entryPath: opts.path || opts.uuid }), rec.password);
+    if (r.code) throw new Error(firstLine(r.err || r.out) || 'запись не найдена');
+    const parsed = KP.parseCliShow(r.out);
+    if (opts.field) {
+      const val = opts.field === 'password' ? parsed.password : opts.field === 'username' ? parsed.username : opts.field === 'url' ? parsed.url : (parsed.custom[opts.field] || '');
+      return { title: parsed.title, field: opts.field, value: val };
+    }
+    return parsed;
+  }
+  return desktop.secrets.kdbxGet({ id: st.id, uuid: opts.uuid, path: opts.path, field: opts.field, attachment: opts.attachment });
+}
+
+/* ---- HashiCorp Vault (OIDC + Token + DB creds + SSH Certs + KV v1/v2) ---- */
+async function vaultRequest(st, reqSpec, overrideToken) {
+  const token = overrideToken !== undefined ? overrideToken : (await readToken(SEC.secretTokenId(st.id)).catch(() => null));
+  const url = VLT.apiUrl(st, reqSpec.path);
+  return secretHttpRetryCert(st, reqSpec.method, url, { headers: VLT.headers(token, st.namespace), body: reqSpec.body });
+}
+async function vaultOidcLogin(st) {
+  if (st.oidcViaCli) {
+    note('Открываю вход Vault OIDC через vault CLI…', 5000);
+    const args = ['login', '-method=oidc', '-path=' + (st.oidcMount || 'oidc'), '-format=json', '-no-store'];
+    if (st.oidcRole) args.push('role=' + st.oidcRole);
+    const env = { VAULT_ADDR: st.url, ...(st.namespace ? { VAULT_NAMESPACE: st.namespace } : {}) };
+    const r = await runCmd('vault', args, { timeout: 120000, env });
+    if (r.code) throw new Error(firstLine(r.err || r.out) || 'vault login завершился с ошибкой');
+    const j = JSON.parse(r.out || '{}');
+    const tok = j && j.auth && j.auth.client_token;
+    if (!tok) throw new Error('Vault не вернул client_token');
+    await saveToken(SEC.secretTokenId(st.id), tok);
+    return { token: tok, leaseDuration: (j.auth && j.auth.lease_duration) || 0 };
+  }
+  const port = st.oidcPort || 8250;
+  const redirectUri = 'http://localhost:' + port + '/oidc/callback';
+  const authReq = VLT.oidcAuthUrlReq({ mount: st.oidcMount, role: st.oidcRole, redirectUri });
+  const r1 = await vaultRequest(st, authReq, '');
+  if (!r1.ok || !r1.json || !r1.json.data || !r1.json.data.auth_url) {
+    throw new Error(r1.error || 'Vault не вернул auth_url для OIDC');
+  }
+  const authUrl = r1.json.data.auth_url;
+  let nonce = '';
+  try { nonce = new URL(authUrl).searchParams.get('nonce') || ''; } catch (e) { /* ignore */ }
+  note('Открываю браузер для входа в Vault (OIDC)…', 6000);
+  const cb = await desktop.secrets.oidcWait({ port, callbackPath: '/oidc/callback', authUrl, timeoutMs: 120000 });
+  const cbReq = VLT.oidcCallbackReq({ mount: st.oidcMount, state: cb.state, nonce, code: cb.code });
+  const r2 = await vaultRequest(st, cbReq, '');
+  if (!r2.ok || !r2.json || !r2.json.auth || !r2.json.auth.client_token) {
+    throw new Error(r2.error || 'Vault не выдал токен по OIDC callback');
+  }
+  const tok = r2.json.auth.client_token;
+  await saveToken(SEC.secretTokenId(st.id), tok);
+  return { token: tok, leaseDuration: r2.json.auth.lease_duration || 0 };
+}
+async function vaultCertPath(stId, role) {
+  await desktop.fs.mkdir('~/.ops-deck/ssh/certs', { recursive: true }).catch(() => {});
+  return opsPath('ssh/certs/' + VLT.certFileName(stId, role));
+}
+async function vaultInspectCert(certPath) {
+  if (!certPath || !(await desktop.fs.exists(certPath).catch(() => false))) return null;
+  const r = await runCmd('ssh-keygen', ['-Lf', certPath], { timeout: 8000 });
+  if (r.code) return null;
+  return VLT.parseSshKeygenLf(r.out, Date.now());
+}
+async function vaultSignSshKey(st, opts) {
+  const o = opts || {};
+  const keyFile = String(o.keyFile || '').trim();
+  if (!keyFile) throw new Error('укажите приватный SSH-ключ');
+  const pubPath = keyFile.endsWith('.pub') ? keyFile : keyFile + '.pub';
+  if (!(await desktop.fs.exists(pubPath).catch(() => false))) throw new Error('не найден публичный ключ: ' + pubPath);
+  const pubKey = (await desktop.fs.readFile(pubPath, 'utf8')).trim();
+  const reqSpec = VLT.signSshKeyReq({ mount: st.sshMount, role: o.role, publicKey: pubKey, validPrincipals: o.principals, ttl: o.ttl });
+  const r = await vaultRequest(st, reqSpec);
+  if (!r.ok) {
+    const err = new Error(r.error || 'ошибка подписи SSH-ключа в Vault');
+    err.authError = r.status === 403 || r.status === 401;
+    throw err;
+  }
+  const parsed = VLT.parseSshSignedCert(r.json);
+  if (!parsed.signedKey) throw new Error('Vault не вернул подписанный сертификат');
+  const dest = await vaultCertPath(st.id, o.role);
+  await desktop.fs.writeFile(dest, parsed.signedKey + '\n', 'utf8');
+  if (!isWin) await runCmd('chmod', ['600', dest]);
+  const info = await vaultInspectCert(dest);
+  return { certPath: dest, serial: parsed.serialNumber, info };
+}
+async function ensureVaultSshCertForHost(alias) {
+  const h = (state.hosts || {})[alias];
+  if (!h || !h.vaultSsh || !h.vaultSsh.storageId || !h.vaultSsh.role) return { certFile: (h && h.certFile) || '', keyFile: (h && h.keyFile) || '' };
+  const vs = h.vaultSsh;
+  const st = SEC.listStorages(state, 'vault').find((x) => x.id === vs.storageId);
+  if (!st) return { certFile: h.certFile || '', keyFile: h.keyFile || '' };
+  const certPath = await vaultCertPath(st.id, vs.role);
+  const keyFile = h.keyFile || vs.keyFile || (cfg().defaultSshKey || '').trim();
+  const info = await vaultInspectCert(certPath);
+  if (!VLT.certNeedsRenewal(info, Number(vs.renewMarginSec) || 300, Date.now())) {
+    if (h.certFile !== certPath) { h.certFile = certPath; save(); }
+    return { certFile: certPath, keyFile };
+  }
+  const signNow = async () => {
+    note('Переподписываю SSH-сертификат в Vault (' + st.name + ' / ' + vs.role + ')…', 4000);
+    const res = await vaultSignSshKey(st, { role: vs.role, keyFile, principals: vs.principals || h.user || '', ttl: vs.ttl || '' });
+    h.certFile = res.certPath; save();
+    return { certFile: res.certPath, keyFile };
+  };
+  try {
+    return await signNow();
+  } catch (e) {
+    if (e.authError || /permission denied|missing client token|expired/i.test(e.message || '')) {
+      const ok = await confirmBox('Сессия Vault истекла', ['Для подключения к «' + alias + '» нужно переподписать SSH-сертификат в Vault «' + st.name + '».', 'Войти заново через OIDC и продолжить подключение?'], 'Войти в Vault');
+      if (ok) {
+        try {
+          if (st.authMethod === 'oidc') await vaultOidcLogin(st);
+          else {
+            const t = await dialog({ title: 'Токен Vault · ' + st.name, text: 'Введите новый токен Vault.', value: '', ok: 'Сохранить', secret: true });
+            if (!t) throw new Error('отменено');
+            await saveToken(SEC.secretTokenId(st.id), t.trim());
+          }
+          return await signNow();
+        } catch (e2) {
+          note('Vault SSH: ' + e2.message, 9000);
+        }
+      }
+    } else {
+      note('Не удалось переподписать SSH-сертификат Vault: ' + e.message, 9000);
+    }
+    return { certFile: h.certFile || '', keyFile };
+  }
+}
+
+/* ---- Passwork REST API v4 ---- */
+async function passworkEnsureToken(st) {
+  const cur = secretSessions.passwork.get(st.id);
+  if (cur && cur.token && (!cur.expiresAt || cur.expiresAt > Date.now() + 30000)) return cur;
+  const apiKey = await readToken(SEC.secretTokenId(st.id)).catch(() => null);
+  if (!apiKey) throw new Error('нет API-ключа Passwork «' + st.name + '»');
+  const req = PWK.loginReq(apiKey);
+  const r = await secretHttpRetryCert(st, req.method, PWK.apiUrl(st, req.path), { body: req.body });
+  if (!r.ok) throw new Error('Passwork login: ' + (r.error || 'ошибка входа'));
+  const parsed = PWK.parseLogin(r.json);
+  if (!parsed.token) throw new Error('Passwork не вернул сессионный токен');
+  const sess = { token: parsed.token, expiresAt: parsed.tokenExpired ? parsed.tokenExpired * 1000 : Date.now() + 1800e3 };
+  secretSessions.passwork.set(st.id, sess);
+  return sess;
+}
+async function passworkCall(st, reqSpec) {
+  const sess = await passworkEnsureToken(st);
+  let r = await secretHttpRetryCert(st, reqSpec.method, PWK.apiUrl(st, reqSpec.path), { headers: PWK.headers(sess.token, sess.masterHash), body: reqSpec.body });
+  if (r.status === 401) {
+    secretSessions.passwork.delete(st.id);
+    const sess2 = await passworkEnsureToken(st);
+    r = await secretHttpRetryCert(st, reqSpec.method, PWK.apiUrl(st, reqSpec.path), { headers: PWK.headers(sess2.token, sess2.masterHash), body: reqSpec.body });
+  }
+  return r;
+}
+
+/* ---- Devolutions Server (DVLS /api/v1) ---- */
+async function dvlsEnsureToken(st) {
+  if (st.authMode === 'pat') {
+    const pat = await readToken(SEC.secretTokenId(st.id)).catch(() => null);
+    if (!pat) throw new Error('нет Personal API Key для DVLS «' + st.name + '»');
+    return pat;
+  }
+  const cur = secretSessions.dvls.get(st.id);
+  if (cur && cur.token && cur.expiresAt > Date.now() + 30000) return cur.token;
+  const appSecret = await readToken(SEC.secretTokenId(st.id)).catch(() => null);
+  if (!appSecret) throw new Error('нет App Secret для DVLS «' + st.name + '»');
+  const req = DVLS.loginReq(st.appId, appSecret);
+  const r = await secretHttpRetryCert(st, req.method, DVLS.apiUrl(st, req.path), { body: req.body });
+  if (!r.ok) throw new Error('DVLS login: ' + (r.error || 'ошибка входа'));
+  const parsed = DVLS.parseLogin(r.json, Date.now());
+  if (!parsed.token) throw new Error('DVLS не вернул токен');
+  secretSessions.dvls.set(st.id, parsed);
+  return parsed.token;
+}
+async function dvlsCall(st, reqSpec) {
+  const tok = await dvlsEnsureToken(st);
+  let r = await secretHttpRetryCert(st, reqSpec.method, DVLS.apiUrl(st, reqSpec.path), { headers: DVLS.headers(tok), body: reqSpec.body });
+  if (r.status === 401 && st.authMode === 'app') {
+    secretSessions.dvls.delete(st.id);
+    const tok2 = await dvlsEnsureToken(st);
+    r = await secretHttpRetryCert(st, reqSpec.method, DVLS.apiUrl(st, reqSpec.path), { headers: DVLS.headers(tok2), body: reqSpec.body });
+  }
+  return r;
+}
+
+/* ---- Unified Parallel Search across all active/unlocked storages ---- */
+async function unifiedSecretsSearch(query) {
+  const q = String(query || '').trim();
+  const storages = SEC.listStorages(state).filter((s) => s.enabled !== false);
+  const unlockedKp = await kdbxUnlockedSet();
+  const tasks = storages.map(async (st) => {
+    try {
+      if (st.kind === 'keepass') {
+        if (!unlockedKp.has(st.id)) return [];
+        const entries = await kdbxSearchEntries(st, q);
+        return entries.map((e) => ({
+          storageId: st.id, storageType: 'keepass', storageName: st.name,
+          entryId: e.uuid, path: e.path || e.title, title: e.title, username: e.username, url: e.url,
+          tags: e.tags || [], attachments: e.attachments || [], customKeys: e.customKeys || [],
+        }));
+      }
+      if (st.kind === 'passwork') {
+        if (!q && !secretSessions.passwork.has(st.id)) return [];
+        const has = await hasToken(SEC.secretTokenId(st.id)).catch(() => false);
+        if (!has) return [];
+        const r = await passworkCall(st, PWK.searchReq({ query: q || 'a' }));
+        if (!r.ok) return [];
+        return PWK.parseSearch(r.json).slice(0, 60).map((e) => ({
+          storageId: st.id, storageType: 'passwork', storageName: st.name,
+          entryId: e.id, vaultId: e.vaultId, path: e.path || e.title, title: e.title, username: e.username, url: e.url, tags: e.tags || [],
+        }));
+      }
+      if (st.kind === 'dvls') {
+        const has = await hasToken(SEC.secretTokenId(st.id)).catch(() => false);
+        if (!has) return [];
+        const vr = await dvlsCall(st, DVLS.vaultsReq());
+        if (!vr.ok) return [];
+        const vaults = DVLS.parseVaults(vr.json).slice(0, 6);
+        const hits = [];
+        for (const v of vaults) {
+          const er = await dvlsCall(st, DVLS.entriesReq(v.id, q));
+          if (!er.ok) continue;
+          for (const e of DVLS.parseEntries(er.json, v.id).slice(0, 30)) {
+            hits.push({
+              storageId: st.id, storageType: 'dvls', storageName: st.name,
+              entryId: e.id, vaultId: v.id, path: (v.name ? v.name + '/' : '') + (e.path ? e.path + '/' : '') + e.title,
+              title: e.title, username: e.username, url: e.url, tags: e.tags || [],
+            });
+          }
+        }
+        return hits;
+      }
+      if (st.kind === 'vault') {
+        const has = await hasToken(SEC.secretTokenId(st.id)).catch(() => false);
+        if (!has) return [];
+        const kr = await vaultRequest(st, VLT.kvListReq({ mount: st.kvMount, path: '', version: st.kvVersion }));
+        if (!kr.ok) return [];
+        return VLT.parseKvList(kr.json).filter((x) => !x.isFolder).map((x) => ({
+          storageId: st.id, storageType: 'vault', storageName: st.name,
+          entryId: x.name, path: st.kvMount + '/' + x.name, title: x.name, username: '', url: st.url, tags: ['kv'],
+        }));
+      }
+    } catch (e) { /* skip unavailable storage in parallel search */ }
+    return [];
+  });
+  const all = (await Promise.all(tasks)).flat();
+  return SEC.rankSearchHits(all, q);
+}
+
+async function fetchSecretValue(ref) {
+  const st = SEC.listStorages(state).find((x) => x.id === ref.storageId);
+  if (!st) throw new Error('хранилище не найдено (возможно, удалено)');
+  const field = ref.field || 'password';
+  if (st.kind === 'keepass') {
+    const u = await kdbxUnlockedSet();
+    if (!u.has(st.id)) {
+      const ok = await kdbxUnlock(st);
+      if (!ok) throw new Error('база KeePass заблокирована');
+    }
+    const res = await kdbxGetSecret(st, { uuid: ref.entryId, path: ref.path, field: ref.attachment ? '' : field, attachment: ref.attachment || '' });
+    if (ref.attachment) return { value: res.text || '', username: '', title: res.title || ref.label };
+    return { value: res.value !== undefined ? res.value : (res.password || ''), username: res.username || '', title: res.title || ref.label };
+  }
+  if (st.kind === 'vault') {
+    const rel = String(ref.path || ref.entryId || '').replace(new RegExp('^' + st.kvMount + '/'), '');
+    const r = await vaultRequest(st, VLT.kvReadReq({ mount: st.kvMount, path: rel, version: st.kvVersion }));
+    if (!r.ok) throw new Error('Vault: ' + (r.error || 'нет доступа к секрету'));
+    const parsed = VLT.parseKvRead(r.json, st.kvVersion);
+    const data = parsed.data || {};
+    const val = data[field] !== undefined ? data[field] : (data.password || data.secret || data.token || Object.values(data)[0] || '');
+    return { value: String(val), username: String(data.username || data.user || ''), title: rel, data };
+  }
+  if (st.kind === 'passwork') {
+    const r = await passworkCall(st, PWK.itemReq(ref.entryId));
+    if (!r.ok) throw new Error('Passwork: ' + (r.error || 'запись не найдена'));
+    const it = PWK.parseItem(r.json, { clientEncryption: st.clientEncryption });
+    if (it.encrypted) throw new Error('запись зашифрована мастер-паролем Passwork (клиентское шифрование)');
+    const val = field === 'password' ? it.password : field === 'username' ? it.username : (it.custom[field] || '');
+    return { value: String(val || ''), username: it.username, title: it.title };
+  }
+  if (st.kind === 'dvls') {
+    const r = await dvlsCall(st, DVLS.entryReq(ref.vaultId, ref.entryId));
+    if (!r.ok) throw new Error('DVLS: ' + (r.error || 'запись не найдена'));
+    const it = DVLS.parseEntry(r.json);
+    const val = field === 'password' ? it.password : field === 'username' ? it.username : field === 'privateKey' ? it.privateKey : (it.custom[field] || '');
+    return { value: String(val || ''), username: it.username, title: it.title };
+  }
+  throw new Error('неподдерживаемый тип хранилища');
+}
+
+/* ---- Pick a secret from any storage (with optional «Запомнить источник» binding) ---- */
+async function pickSecretDialog(opts = {}) {
+  const allowRemember = !!(opts.purpose && opts.targetId);
+  return modal((box, close) => {
+    box.appendChild(el('div', 'od-title', opts.title || 'Выбрать секрет из хранилища'));
+    const storages = SEC.listStorages(state);
+    if (!storages.length) {
+      box.appendChild(el('div', 'od-sub', 'Ни одного хранилища секретов ещё не подключено. Добавьте KeePass, HashiCorp Vault, Passwork или DVLS.'));
+      const ft0 = el('div', 'od-foot');
+      const addB = el('button', 'btn primary', 'Настроить хранилища…'); addB.onclick = async () => { close(null); await secretsDialog('storages'); };
+      const c0 = el('button', 'btn', 'Закрыть'); c0.onclick = () => close(null);
+      ft0.append(c0, addB); box.appendChild(ft0); return;
+    }
+    const bar = el('div', 'bar');
+    const qIn = el('input'); qIn.placeholder = 'Поиск по названию, логину, пути…'; qIn.style.flex = '1';
+    const fIn = el('input'); fIn.placeholder = 'Поле (по умолчанию password)'; fIn.value = opts.field || 'password'; fIn.style.width = '180px';
+    const goB = el('button', 'btn', 'Искать');
+    bar.append(qIn, fIn, goB); box.appendChild(bar);
+    const stBar = el('div', 'bar'); stBar.style.flexWrap = 'wrap'; box.appendChild(stBar);
+    const list = el('div', 'panel'); list.style.cssText = 'max-height:42vh;overflow:auto;padding:6px;display:flex;flex-direction:column;gap:4px'; box.appendChild(list);
+    let remChk = null;
+    if (allowRemember) {
+      const lb = el('label', 'chk'); remChk = el('input'); remChk.type = 'checkbox'; remChk.checked = true;
+      lb.append(remChk, el('span', 't', 'Запомнить источник (сохранится только ссылка, не сам секрет)'));
+      box.appendChild(lb);
+    }
+    const ft = el('div', 'od-foot');
+    const cfgB = el('button', 'btn', 'Хранилища…'); cfgB.onclick = async () => { await secretsDialog('storages'); drawSt(); doSearch(); };
+    const noB = el('button', 'btn', 'Отмена'); noB.onclick = () => close(null);
+    ft.append(cfgB, noB); box.appendChild(ft);
+
+    const drawSt = async () => {
+      stBar.textContent = '';
+      const u = await kdbxUnlockedSet();
+      for (const st of SEC.listStorages(state)) {
+        if (st.kind === 'keepass' && !u.has(st.id)) {
+          const b = el('button', 'btn small', '::lock Разблокировать ' + st.name);
+          b.onclick = async () => { if (await kdbxUnlock(st)) { drawSt(); doSearch(); } };
+          stBar.appendChild(b);
+        } else {
+          stBar.appendChild(el('span', 'tag', SEC.KINDS[st.kind].badge + ': ' + st.name));
+        }
+      }
+    };
+    const doSearch = async () => {
+      list.textContent = ''; list.appendChild(el('div', 'od-sub', 'Ищу…'));
+      const hits = await unifiedSecretsSearch(qIn.value);
+      list.textContent = '';
+      if (!hits.length) { list.appendChild(el('div', 'od-sub', 'Ничего не найдено. Проверьте, что нужный KeePass разблокирован или уточните запрос.')); return; }
+      for (const h of hits.slice(0, 80)) {
+        const r = el('div', 'row host'); r.style.cssText = 'cursor:pointer;display:flex;gap:8px;align-items:center;padding:5px 7px';
+        r.append(el('span', 'tag', SEC.KINDS[h.storageType].badge), el('span', 'name', h.title), el('span', 'n mono', h.username || h.path));
+        const pick = el('button', 'btn small primary', 'Выбрать');
+        const choose = async () => {
+          const ref = {
+            storageId: h.storageId, storageType: h.storageType, storageName: h.storageName,
+            entryId: h.entryId, vaultId: h.vaultId || '', path: h.path || h.title,
+            field: fIn.value.trim() || 'password', label: h.title,
+            purpose: opts.purpose || '', targetId: opts.targetId || '',
+          };
+          try {
+            const got = await fetchSecretValue(ref);
+            if (!got.value) return note('Поле «' + ref.field + '» пустое в этой записи.', 5000);
+            if (allowRemember && remChk && remChk.checked) { SEC.setBinding(state, ref); save(); }
+            close({ value: got.value, username: got.username, ref });
+          } catch (e) {
+            note('Не удалось получить секрет: ' + e.message, 8000);
+          }
+        };
+        pick.onclick = (e) => { e.stopPropagation(); choose(); };
+        r.onclick = choose;
+        r.appendChild(pick); list.appendChild(r);
+      }
+    };
+    goB.onclick = doSearch;
+    qIn.onkeydown = (e) => { if (e.key === 'Enter') doSearch(); };
+    drawSt(); doSearch();
+    setTimeout(() => qIn.focus(), 0);
+  }, 700);
+}
+
+/* ---- Resolve remembered Secret Binding with graceful error recovery ---- */
+async function resolveSecretBinding(purpose, targetId, opts = {}) {
+  const b = SEC.findBinding(state, purpose, targetId);
+  if (!b) return null;
+  try {
+    const got = await fetchSecretValue(b);
+    if (!got || !got.value) throw new Error('получено пустое значение');
+    note('Секрет подтянут (' + SEC.bindingSummary(b) + ').', 2500);
+    return { value: got.value, binding: b };
+  } catch (e) {
+    const act = await modal((box, close) => {
+      box.appendChild(el('div', 'od-title', 'Не удалось получить запомненный секрет'));
+      box.appendChild(el('div', 'od-sub', (SEC.PURPOSES[purpose] || purpose) + ' · ' + targetId));
+      box.appendChild(el('div', 'mono', 'Источник: ' + SEC.bindingSummary(b)));
+      const er = el('div', 'od-sub', 'Причина: ' + e.message); er.style.color = 'var(--err)'; box.appendChild(er);
+      const ft = el('div', 'od-foot'); ft.style.flexWrap = 'wrap';
+      const mk = (t, v, cls) => { const bt = el('button', 'btn' + (cls ? ' ' + cls : ''), t); bt.onclick = () => close(v); return bt; };
+      ft.append(mk('Забыть привязку', 'forget'), mk('Ввести вручную разово', 'manual'), mk('Выбрать другую запись…', 'repick', 'primary'), mk('Отмена', 'cancel'));
+      box.appendChild(ft);
+    }, 580);
+    if (act === 'forget') { SEC.removeBinding(state, purpose, targetId); save(); return null; }
+    if (act === 'repick') {
+      const p = await pickSecretDialog({ title: opts.title || SEC.PURPOSES[purpose], purpose, targetId, field: b.field });
+      return p ? { value: p.value, binding: p.ref } : { cancelled: true };
+    }
+    if (act === 'manual') return null;
+    return { cancelled: true };
+  }
+}
+
+async function secretInputWithStorage(opts) {
+  const o = opts || {};
+  const existing = (o.purpose && o.targetId) ? SEC.findBinding(state, o.purpose, o.targetId) : null;
+  if (existing && !o.skipAutoResolve) {
+    const res = await resolveSecretBinding(o.purpose, o.targetId, o);
+    if (res && res.cancelled) return null;
+    if (res && res.value) return res.value;
+  }
+  return modal((box, close) => {
+    box.appendChild(el('div', 'od-title', o.title || 'Введите секрет'));
+    if (o.text) box.appendChild(el('div', 'od-sub', o.text));
+    if (existing) box.appendChild(el('div', 'tag', SEC.bindingSummary(existing)));
+    const inp = el('input'); inp.type = 'password'; inp.style.cssText = 'width:100%';
+    box.appendChild(inp);
+    const ft = el('div', 'od-foot'); ft.style.justifyContent = 'space-between';
+    const fromB = el('button', 'btn', '::key Из хранилища…');
+    fromB.onclick = async () => {
+      const p = await pickSecretDialog({ title: o.title, purpose: o.purpose, targetId: o.targetId, field: o.field || 'password' });
+      if (p && p.value) close(p.value);
+    };
+    const right = el('div', 'bar');
+    const no = el('button', 'btn', 'Отмена'); no.onclick = () => close(null);
+    const ok = el('button', 'btn primary', o.ok || 'Дальше'); ok.onclick = () => close(inp.value || null);
+    inp.onkeydown = (e) => { if (e.key === 'Enter') close(inp.value || null); };
+    right.append(no, ok); ft.append(fromB, right); box.appendChild(ft);
+    setTimeout(() => inp.focus(), 0);
+  }, 540);
+}
+
+/* ---- Quick Unified Secrets Search Overlay (Ctrl+Shift+K) ---- */
+async function quickSecretsSearchDialog() {
+  return modal((box, close) => {
+    box.style.cssText += ';max-height:84vh';
+    const hd = el('div', 'bar'); hd.style.justifyContent = 'space-between';
+    hd.appendChild(el('div', 'od-title', 'Быстрый поиск секретов (Ctrl+Shift+K)'));
+    const fullB = el('button', 'btn small', 'Все хранилища и Vault…');
+    fullB.onclick = () => { close(null); secretsDialog(); };
+    const lockB = el('button', 'btn small', '::lock Заблокировать всё');
+    lockB.onclick = () => { lockAllSecretMemory(); note('Все хранилища в памяти заблокированы.', 3000); drawSt(); doSearch(); };
+    const rhd = el('div', 'bar'); rhd.append(lockB, fullB); hd.appendChild(rhd);
+    box.appendChild(hd);
+    const qIn = el('input'); qIn.placeholder = 'Искать по всем подключённым хранилищам (KeePass, Vault, Passwork, DVLS)…';
+    box.appendChild(qIn);
+    const stBar = el('div', 'bar'); stBar.style.flexWrap = 'wrap'; box.appendChild(stBar);
+    const list = el('div', 'panel'); list.style.cssText = 'max-height:52vh;overflow:auto;padding:6px;display:flex;flex-direction:column;gap:4px';
+    box.appendChild(list);
+    const ft = el('div', 'od-foot');
+    const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null); ft.appendChild(cl); box.appendChild(ft);
+
+    const drawSt = async () => {
+      stBar.textContent = '';
+      const u = await kdbxUnlockedSet();
+      const sts = SEC.listStorages(state);
+      if (!sts.length) { stBar.appendChild(el('span', 'od-sub', 'Хранилища не подключены. Нажмите «Все хранилища и Vault…».')); return; }
+      for (const st of sts) {
+        if (st.kind === 'keepass' && !u.has(st.id)) {
+          const b = el('button', 'btn small', '::lock Разблокировать ' + st.name);
+          b.onclick = async () => { if (await kdbxUnlock(st)) { drawSt(); doSearch(); } };
+          stBar.appendChild(b);
+        } else {
+          stBar.appendChild(el('span', 'tag', SEC.KINDS[st.kind].badge + ': ' + st.name));
+        }
+      }
+    };
+    const doSearch = async () => {
+      list.textContent = ''; list.appendChild(el('div', 'od-sub', 'Ищу…'));
+      const hits = await unifiedSecretsSearch(qIn.value);
+      list.textContent = '';
+      if (!hits.length) { list.appendChild(el('div', 'od-sub', 'Ничего не найдено.')); return; }
+      for (const h of hits.slice(0, 80)) {
+        const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:5px 7px;flex-wrap:wrap';
+        const revBox = el('span', 'mono'); revBox.style.cssText = 'display:none;color:var(--accent);font-size:12px';
+        const bCopy = el('button', 'btn small primary', '::copy Пароль');
+        bCopy.onclick = async () => { try { const g = await fetchSecretValue({ ...h, field: 'password' }); await copySecretText(g.value, 30); } catch (e) { note(e.message, 6000); } };
+        const bEye = el('button', 'btn small', '::eye'); bEye.title = 'Показать / скрыть значение';
+        bEye.onclick = async () => {
+          if (revBox.style.display !== 'none') { revBox.style.display = 'none'; revBox.textContent = ''; return; }
+          try { const g = await fetchSecretValue({ ...h, field: 'password' }); revBox.textContent = g.value || '(пусто)'; revBox.style.display = ''; } catch (e) { note(e.message, 6000); }
+        };
+        const bUser = h.username ? el('button', 'btn small', 'Логин') : null;
+        if (bUser) bUser.onclick = () => { copyText(h.username); note('Логин скопирован.', 2500); };
+        r.append(el('span', 'tag', SEC.KINDS[h.storageType].badge), el('span', 'name', h.title), el('span', 'n mono', h.username || h.path), revBox, ...(bUser ? [bUser] : []), bEye, bCopy);
+        list.appendChild(r);
+      }
+    };
+    let deb = null;
+    qIn.oninput = () => { clearTimeout(deb); deb = setTimeout(doSearch, 180); };
+    qIn.onkeydown = (e) => { if (e.key === 'Enter') doSearch(); };
+    drawSt(); doSearch();
+    setTimeout(() => qIn.focus(), 0);
+  }, 820);
+}
+
+/* ---- Full «Хранилища и секреты» Management & Operations Dialog ---- */
+async function secretsDialog(startTab = 'vault') {
+  let tab = startTab;
+  return modal((box, close) => {
+    box.style.cssText += ';max-height:88vh';
+    const hd = el('div', 'bar'); hd.style.justifyContent = 'space-between';
+    hd.appendChild(el('div', 'od-title', 'Хранилища и секреты'));
+    const lockAllB = el('button', 'btn small', '::lock Заблокировать всё');
+    lockAllB.onclick = () => { lockAllSecretMemory(); note('Память хранилищ очищена.', 3000); draw(); };
+    const srchB = el('button', 'btn small', '::search Быстрый поиск (Ctrl+Shift+K)');
+    srchB.onclick = () => { close(null); quickSecretsSearchDialog(); };
+    const rhd = el('div', 'bar'); rhd.append(srchB, lockAllB); hd.appendChild(rhd);
+    box.appendChild(hd);
+    box.appendChild(el('div', 'od-sub', 'Работает только для вас и внутренних механизмов Ops Deck: AI-агентам доступ к хранилищам, Vault и паролям строго закрыт.'));
+
+    const nav = el('div', 'bar'); nav.style.flexWrap = 'wrap';
+    const body = el('div', 'panel'); body.style.cssText = 'flex:1;max-height:60vh;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:8px';
+    const ft = el('div', 'od-foot');
+    const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null); ft.appendChild(cl);
+    box.append(nav, body, ft);
+
+    const editStorageModal = async (existing) => {
+      const st = existing ? Object.assign({}, existing) : { kind: 'vault', name: '', url: '', authMethod: 'oidc', oidcMount: 'oidc', oidcPort: 8250, sshMount: 'ssh-client-signer', dbMount: 'database', kvMount: 'secret', kvVersion: 2, autoLockMin: 15, engine: 'kdbxweb', authMode: 'pat' };
+      return modal((b2, c2) => {
+        b2.appendChild(el('div', 'od-title', existing ? 'Изменить хранилище' : 'Подключить хранилище секретов'));
+        const kSel = el('select');
+        for (const k of Object.values(SEC.KINDS)) { const o = el('option', '', k.title); o.value = k.id; kSel.appendChild(o); }
+        kSel.value = st.kind; if (existing) kSel.disabled = true;
+        labeled(b2, 'Тип хранилища', kSel);
+        const nm = labeled(b2, 'Название', el('input'), 'Например Личный KeePass или Корпоративный Vault.'); nm.value = st.name || '';
+        const dyn = el('div'); dyn.style.cssText = 'display:flex;flex-direction:column;gap:8px'; b2.appendChild(dyn);
+        let refs = {};
+        const paint = () => {
+          dyn.textContent = ''; refs = {};
+          const k = kSel.value;
+          if (k === 'keepass') {
+            const fpRow = el('div', 'bar'); const fpIn = el('input'); fpIn.style.flex = '1'; fpIn.value = st.filePath || '';
+            const fpBr = el('button', 'btn small', 'Обзор…'); fpBr.onclick = async () => { const p = await pickFile({ title: 'Выберите .kdbx' }); if (p) fpIn.value = p; };
+            fpRow.append(fpIn, fpBr); labeled(dyn, 'Файл базы (.kdbx)', fpRow); refs.filePath = fpIn;
+            const kfRow = el('div', 'bar'); const kfIn = el('input'); kfIn.style.flex = '1'; kfIn.value = st.keyFilePath || '';
+            const kfBr = el('button', 'btn small', 'Обзор…'); kfBr.onclick = async () => { const p = await pickFile({ title: 'Ключевой файл (.keyx/.key)' }); if (p) kfIn.value = p; };
+            kfRow.append(kfIn, kfBr); labeled(dyn, 'Ключевой файл (опционально)', kfRow); refs.keyFilePath = kfIn;
+            const eng = el('select'); for (const [v, t] of [['kdbxweb', 'Встроенный kdbxweb (KDBX4/Argon2, чтение и запись)'], ['keepassxc-cli', 'Внешний keepassxc-cli']]) { const o = el('option', '', t); o.value = v; eng.appendChild(o); }
+            eng.value = st.engine || 'kdbxweb'; labeled(dyn, 'Движок', eng); refs.engine = eng;
+            const al = labeled(dyn, 'Автоблокировка (минут, 0 = выкл)', el('input')); al.value = String(st.autoLockMin ?? 15); refs.autoLockMin = al;
+          } else {
+            const urlIn = labeled(dyn, 'URL сервера', el('input'), 'Например https://vault.example.internal'); urlIn.value = st.url || ''; refs.url = urlIn;
+            if (k === 'vault') {
+              const ns = labeled(dyn, 'Namespace (опционально)', el('input')); ns.value = st.namespace || ''; refs.namespace = ns;
+              const am = el('select'); for (const [v, t] of [['oidc', 'OIDC-логин (браузер)'], ['token', 'Токен Vault']]) { const o = el('option', '', t); o.value = v; am.appendChild(o); }
+              am.value = st.authMethod || 'oidc'; labeled(dyn, 'Способ входа', am); refs.authMethod = am;
+              const om = labeled(dyn, 'OIDC mount / роль / порт callback', el('input'), 'Формат: oidc, роль (опц.), порт 8250'); om.value = [st.oidcMount || 'oidc', st.oidcRole || '', st.oidcPort || 8250].join(', '); refs.oidcSpec = om;
+              const mnt = labeled(dyn, 'Mount-пути: SSH, DB, KV (через запятую)', el('input'), 'Например: ssh-client-signer, database, secret'); mnt.value = [st.sshMount || 'ssh-client-signer', st.dbMount || 'database', st.kvMount || 'secret'].join(', '); refs.mounts = mnt;
+              const kv = el('select'); for (const [v, t] of [['2', 'KV v2'], ['1', 'KV v1']]) { const o = el('option', '', t); o.value = v; kv.appendChild(o); }
+              kv.value = String(st.kvVersion || 2); labeled(dyn, 'Версия KV', kv); refs.kvVersion = kv;
+              const cliL = el('label', 'chk'); const cliC = el('input'); cliC.type = 'checkbox'; cliC.checked = !!st.oidcViaCli; cliL.append(cliC, el('span', 't', 'Использовать vault CLI для OIDC вместо встроенного callback')); dyn.appendChild(cliL); refs.oidcViaCli = cliC;
+              const tok = labeled(dyn, 'Токен Vault (если вход по токену; хранится зашифрованно)', el('input')); tok.type = 'password'; refs.secretVal = tok;
+            } else if (k === 'passwork') {
+              const keyIn = labeled(dyn, 'API-ключ Passwork (хранится зашифрованно)', el('input')); keyIn.type = 'password'; refs.secretVal = keyIn;
+              const ceL = el('label', 'chk'); const ceC = el('input'); ceC.type = 'checkbox'; ceC.checked = !!st.clientEncryption; ceL.append(ceC, el('span', 't', 'Включено клиентское шифрование Passwork')); dyn.appendChild(ceL); refs.clientEncryption = ceC;
+            } else if (k === 'dvls') {
+              const dm = el('select'); for (const [v, t] of [['pat', 'Personal API Key (Bearer)'], ['app', 'Application Identity (App ID + App Secret)']]) { const o = el('option', '', t); o.value = v; dm.appendChild(o); }
+              dm.value = st.authMode || 'pat'; labeled(dyn, 'Режим авторизации DVLS', dm); refs.authMode = dm;
+              const appIn = labeled(dyn, 'Application ID (для Application Identity)', el('input')); appIn.value = st.appId || ''; refs.appId = appIn;
+              const secIn = labeled(dyn, 'Personal API Key или App Secret (хранится зашифрованно)', el('input')); secIn.type = 'password'; refs.secretVal = secIn;
+            }
+          }
+        };
+        kSel.onchange = paint; paint();
+        const f2 = el('div', 'od-foot');
+        const no2 = el('button', 'btn', 'Отмена'); no2.onclick = () => c2(false);
+        const ok2 = el('button', 'btn primary', 'Сохранить');
+        ok2.onclick = async () => {
+          const k = kSel.value;
+          const payload = { kind: k, name: nm.value.trim() };
+          if (k === 'keepass') {
+            payload.filePath = refs.filePath.value.trim();
+            payload.keyFilePath = refs.keyFilePath.value.trim();
+            payload.engine = refs.engine.value;
+            payload.autoLockMin = Number(refs.autoLockMin.value) || 0;
+          } else {
+            payload.url = refs.url.value.trim();
+            if (k === 'vault') {
+              payload.namespace = refs.namespace.value.trim();
+              payload.authMethod = refs.authMethod.value;
+              const [om, orl, op] = refs.oidcSpec.value.split(',').map((x) => x.trim());
+              payload.oidcMount = om || 'oidc'; payload.oidcRole = orl || ''; payload.oidcPort = Number(op) || 8250;
+              const [sm, dm, km] = refs.mounts.value.split(',').map((x) => x.trim());
+              payload.sshMount = sm || 'ssh-client-signer'; payload.dbMount = dm || 'database'; payload.kvMount = km || 'secret';
+              payload.kvVersion = Number(refs.kvVersion.value) || 2;
+              payload.oidcViaCli = refs.oidcViaCli.checked;
+            } else if (k === 'passwork') {
+              payload.clientEncryption = refs.clientEncryption.checked;
+            } else if (k === 'dvls') {
+              payload.authMode = refs.authMode.value;
+              payload.appId = refs.appId.value.trim();
+            }
+          }
+          const res = existing ? SEC.updateStorage(state, existing.id, payload) : SEC.addStorage(state, payload);
+          if (res.error) return note(res.error, 6000);
+          const id = existing ? existing.id : res.id;
+          if (refs.secretVal && refs.secretVal.value.trim()) {
+            await saveToken(SEC.secretTokenId(id), refs.secretVal.value.trim()).catch((e) => note('Секрет не сохранён: ' + e.message, 8000));
+          }
+          save(); c2(true);
+        };
+        f2.append(no2, ok2); b2.appendChild(f2);
+      }, 620);
+    };
+
+    const draw = async () => {
+      nav.textContent = ''; body.textContent = '';
+      for (const [id, t] of [['vault', 'HashiCorp Vault'], ['keepass', 'KeePass (.kdbx)'], ['corp', 'Passwork / DVLS'], ['bindings', 'Запомненные привязки'], ['storages', 'Подключения']]) {
+        const b = el('button', 'btn small' + (tab === id ? ' primary' : ''), t);
+        b.onclick = () => { tab = id; draw(); };
+        nav.appendChild(b);
+      }
+
+      if (tab === 'storages') {
+        const top = el('div', 'bar');
+        const addB = el('button', 'btn primary', '::plus Подключить хранилище…');
+        addB.onclick = async () => { if (await editStorageModal(null)) draw(); };
+        top.appendChild(addB); body.appendChild(top);
+        const sts = SEC.listStorages(state);
+        if (!sts.length) body.appendChild(el('div', 'od-sub', 'Подключённых хранилищ пока нет.'));
+        for (const st of sts) {
+          const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:6px 8px;flex-wrap:wrap';
+          const info = el('div'); info.style.flex = '1';
+          info.append(el('div', '', st.name), el('div', 'od-sub mono', (st.url || st.filePath) + (st.certFp ? ' · CA закреплён' : '')));
+          const certB = st.url ? el('button', 'btn small', 'Сертификат CA') : null;
+          if (certB) certB.onclick = async () => { if (await trustStorageCert(st)) { note('Сертификат закреплён.', 3000); draw(); } };
+          const edB = el('button', 'btn small', 'Изменить'); edB.onclick = async () => { if (await editStorageModal(st)) draw(); };
+          const delB = el('button', 'btn small', 'Удалить');
+          delB.onclick = async () => {
+            if (!(await confirmBox('Удалить хранилище «' + st.name + '»?', ['Связанные привязки будут удалены, файлы и сервер не затрагиваются.'], 'Удалить'))) return;
+            await deleteToken(SEC.secretTokenId(st.id)).catch(() => {});
+            SEC.removeStorage(state, st.id); save(); draw();
+          };
+          r.append(el('span', 'tag', SEC.KINDS[st.kind].badge), info, ...(certB ? [certB] : []), edB, delB);
+          body.appendChild(r);
+        }
+        return;
+      }
+
+      if (tab === 'bindings') {
+        const bs = SEC.listBindings(state);
+        body.appendChild(el('div', 'od-sub', 'В state.json хранятся только ссылки на записи, сами секреты никогда не записываются на диск.'));
+        if (!bs.length) { body.appendChild(el('div', 'od-sub', 'Запомненных привязок пока нет. Они создаются при выборе «Из хранилища» с галочкой «Запомнить источник».')); return; }
+        for (const b of bs) {
+          const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:6px 8px;flex-wrap:wrap';
+          const info = el('div'); info.style.flex = '1';
+          info.append(el('div', '', (SEC.PURPOSES[b.purpose] || b.purpose) + ' · ' + b.targetId), el('div', 'od-sub mono', SEC.bindingSummary(b)));
+          const chkB = el('button', 'btn small', 'Проверить');
+          chkB.onclick = async () => { try { const g = await fetchSecretValue(b); note(g && g.value ? 'Привязка работает (значение получено).' : 'Получено пустое значение.', 4000); } catch (e) { note('Ошибка привязки: ' + e.message, 8000); } };
+          const chgB = el('button', 'btn small', 'Изменить');
+          chgB.onclick = async () => { await pickSecretDialog({ title: SEC.PURPOSES[b.purpose] || b.purpose, purpose: b.purpose, targetId: b.targetId, field: b.field }); draw(); };
+          const delB = el('button', 'btn small', 'Удалить');
+          delB.onclick = () => { SEC.removeBinding(state, b.id); save(); draw(); };
+          r.append(info, chkB, chgB, delB);
+          body.appendChild(r);
+        }
+        return;
+      }
+
+      if (tab === 'keepass') {
+        const kps = SEC.listStorages(state, 'keepass');
+        const uSet = await kdbxUnlockedSet();
+        const top = el('div', 'bar'); top.style.flexWrap = 'wrap';
+        const newDbB = el('button', 'btn small', '::plus Создать новую базу .kdbx…');
+        newDbB.onclick = async () => {
+          const p = await dialog({ title: 'Новый файл KeePass (.kdbx)', text: 'Полный путь, например ~/.ops-deck/my-secrets.kdbx', value: await opsPath('my-secrets.kdbx'), ok: 'Дальше' });
+          if (!p) return;
+          const pw = await dialog({ title: 'Мастер-пароль для новой базы', text: 'Запомните этот пароль: восстановить его невозможно.', value: '', ok: 'Создать базу', secret: true });
+          if (!pw) return;
+          const added = SEC.addStorage(state, { kind: 'keepass', name: 'KeePass · ' + p.split(/[\\/]/).pop(), filePath: p.trim(), engine: 'kdbxweb', autoLockMin: 15 });
+          if (added.error) return note(added.error, 6000);
+          try {
+            await desktop.secrets.kdbxCreateDb({ id: added.id, filePath: p.trim(), password: pw, name: added.storage.name, autoLockMin: 15 });
+            save(); note('База KeePass создана и разблокирована.', 4000); draw();
+          } catch (e) { SEC.removeStorage(state, added.id); note('Не удалось создать базу: ' + e.message, 9000); }
+        };
+        const connB = el('button', 'btn small', 'Подключить существующую…'); connB.onclick = async () => { if (await editStorageModal({ kind: 'keepass', engine: 'kdbxweb', autoLockMin: 15 })) draw(); };
+        top.append(connB, newDbB); body.appendChild(top);
+        if (!kps.length) { body.appendChild(el('div', 'od-sub', 'Нет подключённых баз KeePass.')); return; }
+        for (const st of kps) {
+          const unlocked = uSet.has(st.id);
+          const card = el('div'); card.style.cssText = 'border:1px solid var(--line2);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px';
+          const ch = el('div', 'bar'); ch.style.justifyContent = 'space-between';
+          ch.append(el('b', '', st.name), el('span', 'tag', unlocked ? 'разблокирована' : 'заблокирована'));
+          const actRow = el('div', 'bar');
+          if (!unlocked) {
+            const uB = el('button', 'btn small primary', 'Разблокировать…'); uB.onclick = async () => { if (await kdbxUnlock(st)) draw(); }; actRow.appendChild(uB);
+          } else {
+            const addE = el('button', 'btn small primary', '+ Запись');
+            addE.onclick = async () => {
+              const ok = await modal((b2, c2) => {
+                b2.appendChild(el('div', 'od-title', 'Новая запись в KeePass · ' + st.name));
+                const ti = labeled(b2, 'Название', el('input'));
+                const gr = labeled(b2, 'Папка (опционально)', el('input'));
+                const us = labeled(b2, 'Логин', el('input'));
+                const pw = labeled(b2, 'Пароль / токен', el('input')); pw.type = 'password';
+                const ur = labeled(b2, 'URL', el('input'));
+                const nt = labeled(b2, 'Заметки', el('textarea'));
+                const f2 = el('div', 'od-foot');
+                const no2 = el('button', 'btn', 'Отмена'); no2.onclick = () => c2(false);
+                const sv2 = el('button', 'btn primary', 'Сохранить');
+                sv2.onclick = async () => {
+                  if (!ti.value.trim()) return note('Укажите название записи.', 4000);
+                  try {
+                    await desktop.secrets.kdbxCreateEntry({ id: st.id, group: gr.value.trim(), title: ti.value.trim(), username: us.value.trim(), password: pw.value, url: ur.value.trim(), notes: nt.value });
+                    c2(true);
+                  } catch (e) { note('Ошибка записи в KeePass: ' + e.message, 8000); }
+                };
+                f2.append(no2, sv2); b2.appendChild(f2);
+              }, 520);
+              if (ok) { note('Запись добавлена в .kdbx.', 3000); draw(); }
+            };
+            const lB = el('button', 'btn small', 'Заблокировать'); lB.onclick = async () => { await kdbxLockStorage(st); draw(); };
+            actRow.append(addE, lB);
+          }
+          ch.appendChild(actRow); card.appendChild(ch);
+          if (unlocked) {
+            const q = el('input'); q.placeholder = 'Поиск в ' + st.name + '…';
+            const elist = el('div'); elist.style.cssText = 'display:flex;flex-direction:column;gap:3px;max-height:24vh;overflow:auto';
+            const loadEntries = async () => {
+              const items = await kdbxSearchEntries(st, q.value);
+              elist.textContent = '';
+              for (const it of items.slice(0, 60)) {
+                const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:3px 6px';
+                const cpB = el('button', 'btn small', '::copy Пароль');
+                cpB.onclick = async () => { try { const g = await kdbxGetSecret(st, { uuid: it.uuid, path: it.path, field: 'password' }); await copySecretText(g.value, 30); } catch (e) { note(e.message, 6000); } };
+                r.append(el('span', 'name', it.title), el('span', 'n mono', it.username || it.group), ...(it.attachments && it.attachments.length ? [el('span', 'tag', 'вложений: ' + it.attachments.length)] : []), cpB);
+                elist.appendChild(r);
+              }
+              if (!items.length) elist.appendChild(el('div', 'od-sub', 'Записей нет.'));
+            };
+            q.oninput = loadEntries; card.append(q, elist); loadEntries();
+          }
+          body.appendChild(card);
+        }
+        return;
+      }
+
+      if (tab === 'corp') {
+        const corps = SEC.listStorages(state).filter((x) => x.kind === 'passwork' || x.kind === 'dvls');
+        if (!corps.length) {
+          body.appendChild(el('div', 'od-sub', 'Passwork и Devolutions Server ещё не подключены. Добавьте их во вкладке «Подключения».'));
+          return;
+        }
+        for (const st of corps) {
+          const card = el('div'); card.style.cssText = 'border:1px solid var(--line2);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px';
+          const q = el('input'); q.placeholder = 'Поиск в ' + st.name + '…';
+          const sBtn = el('button', 'btn small primary', 'Найти');
+          const top = el('div', 'bar'); top.append(el('span', 'tag', SEC.KINDS[st.kind].badge), el('b', '', st.name), q, sBtn); q.style.flex = '1';
+          const resBox = el('div'); resBox.style.cssText = 'display:flex;flex-direction:column;gap:3px;max-height:24vh;overflow:auto';
+          const run = async () => {
+            resBox.textContent = ''; resBox.appendChild(el('div', 'od-sub', 'Ищу…'));
+            try {
+              const items = [];
+              if (st.kind === 'passwork') {
+                const r = await passworkCall(st, PWK.searchReq({ query: q.value.trim() || 'a' }));
+                if (!r.ok) throw new Error(r.error || 'HTTP ' + r.status);
+                items.push(...PWK.parseSearch(r.json).map((x) => ({ ...x, storageId: st.id, storageType: 'passwork', entryId: x.id })));
+              } else {
+                const vr = await dvlsCall(st, DVLS.vaultsReq());
+                if (!vr.ok) throw new Error(vr.error || 'HTTP ' + vr.status);
+                for (const v of DVLS.parseVaults(vr.json).slice(0, 6)) {
+                  const er = await dvlsCall(st, DVLS.entriesReq(v.id, q.value.trim()));
+                  if (er.ok) items.push(...DVLS.parseEntries(er.json, v.id).map((x) => ({ ...x, storageId: st.id, storageType: 'dvls', entryId: x.id, vaultId: v.id })));
+                }
+              }
+              resBox.textContent = '';
+              if (!items.length) resBox.appendChild(el('div', 'od-sub', 'Ничего не найдено.'));
+              for (const it of items.slice(0, 50)) {
+                const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:3px 6px';
+                const cp = el('button', 'btn small', '::copy Пароль');
+                cp.onclick = async () => { try { const g = await fetchSecretValue({ ...it, field: 'password' }); await copySecretText(g.value, 30); } catch (e) { note(e.message, 8000); } };
+                r.append(el('span', 'name', it.title), el('span', 'n mono', it.username || it.path), cp);
+                resBox.appendChild(r);
+              }
+            } catch (e) {
+              resBox.textContent = ''; const er = el('div', 'od-sub', 'Ошибка: ' + e.message); er.style.color = 'var(--err)'; resBox.appendChild(er);
+            }
+          };
+          sBtn.onclick = run; q.onkeydown = (e) => { if (e.key === 'Enter') run(); };
+          card.append(top, resBox); body.appendChild(card);
+        }
+        return;
+      }
+
+      // Default tab: HashiCorp Vault (Token/OIDC + DB creds + SSH Certs + KV)
+      const vaults = SEC.listStorages(state, 'vault');
+      if (!vaults.length) {
+        body.appendChild(el('div', 'od-sub', 'Серверы HashiCorp Vault не подключены. Добавьте сервер во вкладке «Подключения».'));
+        const addV = el('button', 'btn primary', '::plus Подключить HashiCorp Vault…');
+        addV.onclick = async () => { if (await editStorageModal({ kind: 'vault', authMethod: 'oidc', oidcMount: 'oidc', oidcPort: 8250, sshMount: 'ssh-client-signer', dbMount: 'database', kvMount: 'secret', kvVersion: 2 })) draw(); };
+        body.appendChild(addV); return;
+      }
+      const vSel = el('select');
+      for (const v of vaults) { const o = el('option', '', v.name + ' (' + v.url + ')'); o.value = v.id; vSel.appendChild(o); }
+      const vBar = el('div', 'bar'); vBar.style.flexWrap = 'wrap';
+      const ttlTag = el('span', 'tag', 'проверяю токен…');
+      const oidcB = el('button', 'btn small primary', 'Войти (OIDC)');
+      const tokB = el('button', 'btn small', 'Войти по токену');
+      const renB = el('button', 'btn small', 'Продлить токен');
+      const outB = el('button', 'btn small', 'Выйти');
+      vBar.append(vSel, ttlTag, oidcB, tokB, renB, outB);
+      body.appendChild(vBar);
+
+      const subNav = el('div', 'bar'); let vSub = 'ssh';
+      const subBox = el('div'); subBox.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+      body.append(subNav, subBox);
+      const curV = () => vaults.find((x) => x.id === vSel.value) || vaults[0];
+
+      const refreshTokenStatus = async () => {
+        const st = curV();
+        const has = await hasToken(SEC.secretTokenId(st.id)).catch(() => false);
+        if (!has) { ttlTag.textContent = 'не авторизован'; return; }
+        const r = await vaultRequest(st, VLT.lookupSelfReq());
+        if (!r.ok) { ttlTag.textContent = 'токен истёк / недоступен'; return; }
+        const info = VLT.parseTokenInfo(r.json);
+        const mins = Math.max(0, Math.round(info.ttlSec / 60));
+        ttlTag.textContent = (info.displayName || 'токен активен') + ' · TTL ' + (mins >= 60 ? Math.floor(mins / 60) + 'ч ' + (mins % 60) + 'м' : mins + 'м');
+      };
+      oidcB.onclick = async () => { try { await vaultOidcLogin(curV()); note('Вход в Vault (OIDC) выполнен.', 4000); refreshTokenStatus(); drawSub(); } catch (e) { note('OIDC: ' + e.message, 9000); } };
+      tokB.onclick = async () => { const t = await dialog({ title: 'Токен Vault · ' + curV().name, text: 'Сохраняется зашифрованно в ~/.ops-deck/secrets/.', value: '', ok: 'Сохранить', secret: true }); if (!t) return; await saveToken(SEC.secretTokenId(curV().id), t.trim()); refreshTokenStatus(); drawSub(); };
+      renB.onclick = async () => { const r = await vaultRequest(curV(), VLT.renewSelfReq()); note(r.ok ? 'Токен продлён.' : ('Ошибка: ' + r.error), 5000); refreshTokenStatus(); };
+      outB.onclick = async () => { await vaultRequest(curV(), VLT.revokeSelfReq()).catch(() => {}); await deleteToken(SEC.secretTokenId(curV().id)); note('Выход из Vault выполнен.', 3000); refreshTokenStatus(); };
+
+      const drawSub = async () => {
+        subNav.textContent = ''; subBox.textContent = '';
+        for (const [k, nm] of [['ssh', 'SSH-сертификаты'], ['db', 'БД (динамические креды)'], ['kv', 'KV-секреты']]) {
+          const b = el('button', 'btn small' + (vSub === k ? ' primary' : ''), nm);
+          b.onclick = () => { vSub = k; drawSub(); };
+          subNav.appendChild(b);
+        }
+        const st = curV();
+        if (vSub === 'ssh') {
+          const roleIn = labeled(subBox, 'SSH-роль (mount: ' + st.sshMount + ')', el('input'));
+          const rolesBar = el('div', 'bar'); rolesBar.style.flexWrap = 'wrap';
+          const loadRoles = el('button', 'btn small', 'Загрузить роли');
+          loadRoles.onclick = async () => {
+            const r = await vaultRequest(st, VLT.listSshRolesReq(st.sshMount));
+            rolesBar.textContent = '';
+            const keys = (r.ok && r.json && r.json.data && r.json.data.keys) || [];
+            if (!keys.length) rolesBar.appendChild(el('span', 'od-sub', r.ok ? 'Ролей не найдено' : ('Не удалось получить список: ' + r.error)));
+            for (const k of keys) { const b = el('button', 'btn small', k); b.onclick = () => { roleIn.value = k; }; rolesBar.appendChild(b); }
+          };
+          subBox.append(loadRoles, rolesBar);
+          const keys = await listSshKeys();
+          const kSel = el('select');
+          for (const k of keys) { const o = el('option', '', k.name + ' (' + k.path + ')'); o.value = k.path; kSel.appendChild(o); }
+          if (!keys.length) { const o = el('option', '', 'Нет ключей в ~/.ssh'); o.value = ''; kSel.appendChild(o); }
+          labeled(subBox, 'Пара SSH-ключей (публичный берётся из .pub)', kSel);
+          const prIn = labeled(subBox, 'Valid principals (опционально, через запятую)', el('input'), 'Например ubuntu, ops');
+          const ttlIn = labeled(subBox, 'TTL (опционально)', el('input'), 'Например 8h или 30m');
+          const certOut = el('div', 'od-sub mono');
+          const actBar = el('div', 'bar');
+          const signB = el('button', 'btn primary', 'Подписать SSH-ключ');
+          signB.onclick = async () => {
+            if (!roleIn.value.trim()) return note('Укажите имя SSH-роли.', 4000);
+            try {
+              const res = await vaultSignSshKey(st, { role: roleIn.value.trim(), keyFile: kSel.value, principals: prIn.value.trim(), ttl: ttlIn.value.trim() });
+              const left = res.info && res.info.remainingSec !== Infinity ? Math.max(0, Math.round(res.info.remainingSec / 60)) + ' мин' : 'ok';
+              certOut.textContent = 'Сертификат сохранён: ' + res.certPath + ' · действует ещё ' + left + (res.info && res.info.principals.length ? ' · principals: ' + res.info.principals.join(', ') : '');
+              note('SSH-сертификат подписан и сохранён.', 5000);
+            } catch (e) { certOut.textContent = 'Ошибка: ' + e.message; }
+          };
+          const genB = el('button', 'btn', 'Создать новую пару ed25519…');
+          genB.onclick = async () => {
+            const nm = await dialog({ title: 'Имя нового SSH-ключа', text: 'Сохранится в ~/.ssh/<имя> (ed25519 без пароля).', value: 'id_ed25519_vault', ok: 'Создать' });
+            if (!nm || !/^[\w.-]+$/.test(nm.trim())) return;
+            const home = String((await resolveHome()) || '').replace(/[\\/]+$/, '');
+            const dest = home + (isWin ? '\\.ssh\\' : '/.ssh/') + nm.trim();
+            const r = await runCmd('ssh-keygen', ['-t', 'ed25519', '-N', '', '-f', dest]);
+            if (r.code) return note('ssh-keygen: ' + firstLine(r.err || r.out), 8000);
+            note('Ключ создан: ' + dest, 4000); drawSub();
+          };
+          actBar.append(signB, genB); subBox.append(actBar, certOut);
+          return;
+        }
+        if (vSub === 'db') {
+          const roleIn = labeled(subBox, 'Роль БД (mount: ' + st.dbMount + ')', el('input'));
+          const rolesBar = el('div', 'bar'); rolesBar.style.flexWrap = 'wrap';
+          const loadB = el('button', 'btn small', 'Загрузить роли БД');
+          loadB.onclick = async () => {
+            const r = await vaultRequest(st, VLT.listDbRolesReq(st.dbMount));
+            rolesBar.textContent = '';
+            const keys = (r.ok && r.json && r.json.data && r.json.data.keys) || [];
+            if (!keys.length) rolesBar.appendChild(el('span', 'od-sub', r.ok ? 'Ролей не найдено' : ('Не удалось: ' + r.error)));
+            for (const k of keys) { const b = el('button', 'btn small', k); b.onclick = () => { roleIn.value = k; }; rolesBar.appendChild(b); }
+          };
+          const issueB = el('button', 'btn primary', 'Получить временные креды');
+          const leasesBox = el('div'); leasesBox.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+          const drawLeases = () => {
+            leasesBox.textContent = '';
+            for (const ls of secretSessions.dbLeases.filter((x) => x.storageId === st.id)) {
+              const leftMin = ls.expiresAt ? Math.max(0, Math.round((ls.expiresAt - Date.now()) / 60000)) : 0;
+              const rowEl = el('div', 'row'); rowEl.style.cssText = 'display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:6px';
+              rowEl.append(el('span', 'tag', ls.role), el('span', 'mono', ls.username), el('span', 'tag', 'TTL ~' + leftMin + 'м'));
+              const cpP = el('button', 'btn small', '::copy Пароль'); cpP.onclick = () => copySecretText(ls.password, 30);
+              const cpPg = el('button', 'btn small', 'psql'); cpPg.onclick = () => copySecretText(VLT.dbConnectionString(ls, { dialect: 'psql' }), 30);
+              const cpMy = el('button', 'btn small', 'mysql'); cpMy.onclick = () => copySecretText(VLT.dbConnectionString(ls, { dialect: 'mysql' }), 30);
+              const rnB = el('button', 'btn small', 'Продлить');
+              rnB.onclick = async () => { const r = await vaultRequest(st, VLT.renewLeaseReq(ls.leaseId)); if (r.ok) { ls.expiresAt = Date.now() + ((r.json && r.json.lease_duration) || 3600) * 1000; note('Lease продлён.', 3000); drawLeases(); } else note('Ошибка: ' + r.error, 7000); };
+              const rvB = el('button', 'btn small', 'Отозвать');
+              rvB.onclick = async () => { await vaultRequest(st, VLT.revokeLeaseReq(ls.leaseId)); secretSessions.dbLeases = secretSessions.dbLeases.filter((x) => x !== ls); note('Lease отозван.', 3000); drawLeases(); };
+              rowEl.append(cpP, cpPg, cpMy, rnB, rvB); leasesBox.appendChild(rowEl);
+            }
+          };
+          issueB.onclick = async () => {
+            if (!roleIn.value.trim()) return note('Укажите роль БД.', 4000);
+            const r = await vaultRequest(st, VLT.getDbCredsReq(st.dbMount, roleIn.value.trim()));
+            if (!r.ok) return note('Vault DB: ' + r.error, 8000);
+            const creds = VLT.parseDbCreds(r.json, roleIn.value.trim(), Date.now());
+            secretSessions.dbLeases.unshift({ storageId: st.id, ...creds });
+            drawLeases();
+          };
+          subBox.append(loadB, rolesBar, issueB, leasesBox);
+          drawLeases(); return;
+        }
+        // KV browser
+        let kvPath = '';
+        const pBar = el('div', 'bar'); const kvList = el('div'); kvList.style.cssText = 'display:flex;flex-direction:column;gap:4px';
+        const kvVal = el('div'); kvVal.style.cssText = 'display:flex;flex-direction:column;gap:4px';
+        const loadKv = async () => {
+          pBar.textContent = ''; kvList.textContent = ''; kvVal.textContent = '';
+          pBar.appendChild(el('span', 'mono', st.kvMount + '/' + kvPath));
+          if (kvPath) { const up = el('button', 'btn small', 'Вверх'); up.onclick = () => { kvPath = kvPath.split('/').slice(0, -1).join('/'); loadKv(); }; pBar.appendChild(up); }
+          const r = await vaultRequest(st, VLT.kvListReq({ mount: st.kvMount, path: kvPath, version: st.kvVersion }));
+          if (!r.ok) { kvList.appendChild(el('div', 'od-sub', 'Не удалось прочитать список: ' + r.error)); return; }
+          for (const it of VLT.parseKvList(r.json)) {
+            const rowEl = el('div', 'row'); rowEl.style.cssText = 'cursor:pointer;padding:4px 6px';
+            rowEl.textContent = (it.isFolder ? '▸ ' : '· ') + it.name;
+            rowEl.onclick = async () => {
+              if (it.isFolder) { kvPath = (kvPath ? kvPath + '/' : '') + it.name.replace(/\/$/, ''); loadKv(); }
+              else {
+                const full = (kvPath ? kvPath + '/' : '') + it.name;
+                const rr = await vaultRequest(st, VLT.kvReadReq({ mount: st.kvMount, path: full, version: st.kvVersion }));
+                kvVal.textContent = '';
+                if (!rr.ok) { kvVal.appendChild(el('div', 'od-sub', 'Ошибка: ' + rr.error)); return; }
+                const d = VLT.parseKvRead(rr.json, st.kvVersion).data || {};
+                kvVal.appendChild(el('div', 'dg-sec', 'Секрет: ' + full));
+                for (const [k, v] of Object.entries(d)) {
+                  const kr = el('div', 'row'); kr.style.cssText = 'display:flex;gap:8px;align-items:center;padding:3px 6px';
+                  const cp = el('button', 'btn small', '::copy Копировать'); cp.onclick = () => copySecretText(String(v), 30);
+                  kr.append(el('span', 'mono', k), el('span', 'od-sub', '••••••'), cp); kvVal.appendChild(kr);
+                }
+              }
+            };
+            kvList.appendChild(rowEl);
+          }
+        };
+        subBox.append(pBar, kvList, kvVal); loadKv();
+      };
+      vSel.onchange = () => { refreshTokenStatus(); drawSub(); };
+      refreshTokenStatus(); drawSub();
+    };
+    draw();
+  }, 940);
+}
+/* ---------- Task 7: systemd panel + unified advanced log viewer (host & Docker) with sudo & auto-discovery ---------- */
+const sudoMemCache = new Map(); // hostKey -> { password, expiresAt, timer }
+const SUDO_CACHE_MIN = 15;
+function clearSudoCache(hostKey) {
+  if (hostKey !== undefined) {
+    const rec = sudoMemCache.get(hostKey);
+    if (rec) { if (rec.timer) clearTimeout(rec.timer); rec.password = ''; sudoMemCache.delete(hostKey); }
+    return;
+  }
+  for (const [, rec] of sudoMemCache.entries()) { if (rec.timer) clearTimeout(rec.timer); rec.password = ''; }
+  sudoMemCache.clear();
+}
+function getCachedSudo(hostKey) {
+  const rec = sudoMemCache.get(hostKey);
+  if (!rec) return '';
+  if (rec.expiresAt && rec.expiresAt < Date.now()) { clearSudoCache(hostKey); return ''; }
+  return rec.password || '';
+}
+function setCachedSudo(hostKey, password) {
+  clearSudoCache(hostKey);
+  if (!password) return;
+  const ttlMs = SUDO_CACHE_MIN * 60000;
+  const timer = setTimeout(() => clearSudoCache(hostKey), ttlMs);
+  sudoMemCache.set(hostKey, { password, expiresAt: Date.now() + ttlMs, timer });
+}
+async function acquireSudoPassword(hostKey) {
+  const cached = getCachedSudo(hostKey);
+  if (cached) return cached;
+  const targetId = hostKey || 'localhost';
+  const bRes = await resolveSecretBinding('host_sudo', targetId, { title: 'Пароль sudo · ' + targetId });
+  if (bRes && bRes.cancelled) return null;
+  if (bRes && bRes.value) { setCachedSudo(hostKey, bRes.value); return bRes.value; }
+  const pw = await secretInputWithStorage({
+    title: 'Пароль sudo · ' + targetId,
+    text: 'Хранится только в памяти ' + SUDO_CACHE_MIN + ' мин, передаётся через stdin (sudo -S) и не попадает в логи и историю.',
+    purpose: 'host_sudo',
+    targetId,
+    skipAutoResolve: true,
+    ok: 'Продолжить',
+  });
+  if (!pw) return null;
+  setCachedSudo(hostKey, pw);
+  return pw;
+}
+async function execHostCmd(host, cmd, opts = {}) {
+  const useSudo = !!opts.useSudo;
+  const isRoot = !!opts.isRoot;
+  const nopass = !!opts.nopass;
+  const timeout = opts.timeout || 30000;
+  const needPw = useSudo && !isRoot && !nopass;
+  let pw = '';
+  if (needPw) {
+    pw = await acquireSudoPassword(host || 'localhost');
+    if (pw === null) return { out: '', err: 'Отменено пользователем', code: 1, cancelled: true };
+  }
+  const finalCmd = SYSD.wrapSudo(cmd, { useSudo, isRoot, withPassword: needPw });
+  if (!host) {
+    if (!needPw) return runCmd(isWin ? 'wsl.exe' : 'sh', isWin ? ['--', 'sh', '-c', finalCmd] : ['-c', finalCmd], { timeout });
+    const dir = await opsPath('tmp'); await desktop.fs.mkdir(dir, { recursive: true }).catch(() => {});
+    const pf = dir + (isWin ? '\\' : '/') + 'sd-' + Date.now() + '-' + (++tmpN);
+    try {
+      await desktop.fs.writeFile(pf, pw + '\n', 'utf8'); if (!isWin) await runCmd('chmod', ['600', pf]);
+      return await runCmd('sh', ['-c', finalCmd + " < '" + pf.replace(/'/g, "'\\''") + "'"], { timeout });
+    } finally { await desktop.fs.rm(pf, { force: true }).catch(() => {}); }
+  }
+  const target = await sshArgsFor(host);
+  if (!needPw) {
+    const r = await runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', ...target, finalCmd], { timeout });
+    return { out: fixOctal(r.out), err: fixOctal(r.err), code: r.code };
+  }
+  const dir = await opsPath('tmp'); await desktop.fs.mkdir(dir, { recursive: true }).catch(() => {});
+  const pf = dir + (isWin ? '\\' : '/') + 'sd-' + Date.now() + '-' + (++tmpN);
+  try {
+    await desktop.fs.writeFile(pf, pw + '\n', 'utf8'); if (!isWin) await runCmd('chmod', ['600', pf]);
+    const sshArgs = ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', ...target, finalCmd];
+    let r;
+    if (isWin) {
+      const ps = "Get-Content -Raw -LiteralPath '" + pf.replace(/'/g, "''") + "' | & ssh " + sshArgs.map((a) => "'" + String(a).replace(/'/g, "''") + "'").join(' ');
+      r = await runCmd('powershell', ['-NoProfile', '-Command', ps], { timeout });
+    } else {
+      const shCmd = 'ssh ' + sshArgs.map((a) => "'" + String(a).replace(/'/g, "'\\''") + "'").join(' ') + " < '" + pf.replace(/'/g, "'\\''") + "'";
+      r = await runCmd('sh', ['-c', shCmd], { timeout });
+    }
+    if (/incorrect password|sorry, try again|authentication failure/i.test(r.err || r.out)) clearSudoCache(host || 'localhost');
+    return { out: fixOctal(r.out), err: fixOctal(r.err), code: r.code };
+  } finally {
+    await desktop.fs.rm(pf, { force: true }).catch(() => {});
+  }
+}
+let lastLogViewerExcerpt = { host: '', source: '', text: '', at: 0 };
+function openSystemdLogsPage(opts = {}) {
+  pageTarget = $('page');
+  $('page').classList.add('on');
+  $('side').style.display = D().nav !== 'side' ? 'none' : '';
+  return systemdLogsDialog(opts);
+}
+async function systemdLogsDialog(startOpts = {}) {
+  const hostsList = Object.keys(state.hosts || {}).sort();
+  let curHost = startOpts.host !== undefined ? String(startOpts.host || '') : (hostOfTab(activeTab) || hostsList[0] || '');
+  let curTab = startOpts.tab || 'logs';
+  let useSudo = false;
+  let sudoInfo = { isRoot: false, nopass: false, canSudo: true, mode: '' };
+  let discovered = { units: [], files: [], containers: [] };
+  let activeSource = startOpts.source || { kind: 'journal-all', label: 'Системный журнал (journalctl)' };
+  let rawLines = [];
+  let parsedLines = [];
+  let followOn = false;
+  let paused = false;
+  let wrapOn = true;
+  let streamHandle = null;
+  let tailN = 400;
+  let sinceVal = '';
+  const activeLevels = new Set(['error', 'warn', 'info', 'debug', 'other']);
+  let qText = '';
+  let useRegex = false;
+  let onlyMatch = false;
+  let invText = '';
+  let matchCursor = 0;
+  let matchIndices = [];
+  let unitsList = [];
+  let unitFilter = 'all';
+  let unitQuery = '';
+  let selectedUnit = '';
+  let unitFileText = '';
+  let timersList = [];
+  let cronList = [];
+
+  const stopStream = () => {
+    if (streamHandle) {
+      try { if (typeof streamHandle === 'object' && streamHandle.kill) streamHandle.kill(); else clearInterval(streamHandle); } catch (e) { /* ignore */ }
+      streamHandle = null;
+    }
+    followOn = false;
+  };
+  const customLogKey = () => curHost || 'localhost';
+  const getCustomLogs = () => { const c = cfg(); c.customLogs = c.customLogs || {}; return (c.customLogs[customLogKey()] = c.customLogs[customLogKey()] || []); };
+
+  return modal((box, close) => {
+    box.style.cssText += ';max-height:none;height:100%;display:flex;flex-direction:column;gap:8px;overflow:hidden';
+    const top = el('div', 'bar'); top.style.cssText = 'flex-wrap:wrap;gap:8px;align-items:center;flex:0 0 auto';
+    top.appendChild(el('div', 'od-title', 'Сервисы (systemd) и логи'));
+    const hSel = el('select');
+    hSel.appendChild(Object.assign(el('option', '', 'Этот компьютер (localhost)'), { value: '' }));
+    for (const h of hostsList) {
+      const pr = (state.hosts[h].tags || []).includes('prod') ? ' [prod]' : '';
+      hSel.appendChild(Object.assign(el('option', '', h + pr), { value: h }));
+    }
+    hSel.value = curHost;
+    const prodTag = el('span', 'tag prod', 'prod'); prodTag.style.display = 'none';
+    const sudoLbl = el('label', 'chk'); const sudoChk = el('input'); sudoChk.type = 'checkbox';
+    sudoLbl.append(sudoChk, el('span', 't', 'От root (sudo)'));
+    const sudoTag = el('span', 'tag', '');
+    const clearSudoB = el('button', 'btn small', 'Сбросить sudo');
+    clearSudoB.onclick = () => { clearSudoCache(); note('Кэш sudo-паролей в памяти очищен.', 3000); };
+    const closeB = el('button', 'btn small', 'Закрыть');
+    closeB.style.marginLeft = 'auto';
+    closeB.onclick = () => { stopStream(); close(null); if (state.ui.mode !== 'hosts') setMode('hosts', true); };
+    top.append(hSel, prodTag, sudoLbl, sudoTag, clearSudoB, closeB);
+    box.appendChild(top);
+
+    const tabsBar = el('div', 'bar'); tabsBar.style.cssText = 'flex:0 0 auto;gap:6px';
+    const content = el('div'); content.style.cssText = 'flex:1;min-height:0;display:flex;flex-direction:column;gap:8px;overflow:hidden';
+    box.append(tabsBar, content);
+
+    const isProdHost = () => !!(curHost && state.hosts[curHost] && (state.hosts[curHost].tags || []).includes('prod'));
+    const syncHostBadges = () => {
+      prodTag.style.display = isProdHost() ? '' : 'none';
+      sudoTag.textContent = sudoInfo.isRoot ? 'root' : sudoInfo.nopass ? 'sudo без пароля' : sudoInfo.canSudo ? 'sudo по паролю' : 'нет прав sudo';
+    };
+    const checkSudo = async () => {
+      sudoTag.textContent = 'проверяю sudo…';
+      if (!curHost && isWin) { sudoInfo = { isRoot: false, nopass: false, canSudo: false, mode: 'NONE' }; syncHostBadges(); return; }
+      const r = await execHostCmd(curHost, SYSD.SUDO_CHECK_CMD, { useSudo: false, timeout: 12000 });
+      sudoInfo = SYSD.parseSudoCheck(r.out);
+      syncHostBadges();
+    };
+    const discoverLogs = async () => {
+      note('Ищу логи и сервисы на ' + (curHost || 'localhost') + '…', 3500);
+      const r = await execHostCmd(curHost, LV.DISCOVER_CMD, { useSudo, isRoot: sudoInfo.isRoot, nopass: sudoInfo.nopass, timeout: 25000 });
+      const d = LV.parseDiscovery(r.out);
+      let containers = [];
+      try {
+        const dr = await dockerRun(curHost, DK.cmd('ps'));
+        containers = DK.parsePs(dr.out).map((c) => ({ name: c.name, state: c.state, health: c.health, image: c.image }));
+      } catch (e) { /* no docker */ }
+      discovered = { units: d.units, files: d.files, containers };
+      if (curTab === 'logs') renderTab();
+    };
+
+    const renderLogLineEl = (l, lineIdx, isCurrentMatch) => {
+      const rowEl = el('div');
+      rowEl.style.cssText = 'padding:1px 6px;border-radius:3px;' + (wrapOn ? 'white-space:pre-wrap;word-break:break-word;' : 'white-space:pre;') + (isCurrentMatch ? 'background:color-mix(in srgb,var(--accent) 22%,transparent);outline:1px solid var(--accent);' : '');
+      if (l.ts) {
+        const tsEl = el('span', '', l.ts + ' '); tsEl.style.color = 'var(--faint)'; rowEl.appendChild(tsEl);
+      }
+      if (l.level !== 'other') {
+        const lvCol = l.level === 'error' ? 'var(--err)' : l.level === 'warn' ? 'var(--warn)' : l.level === 'debug' ? 'var(--faint)' : 'var(--accent)';
+        const lvEl = el('span', '', '[' + l.level.toUpperCase() + '] '); lvEl.style.cssText = 'font-weight:600;color:' + lvCol; rowEl.appendChild(lvEl);
+      }
+      if (l.httpStatus) {
+        const hc = l.httpStatus >= 500 ? 'var(--err)' : l.httpStatus >= 400 ? 'var(--warn)' : 'var(--accent)';
+        const hEl = el('span', 'tag', 'HTTP ' + l.httpStatus); hEl.style.cssText = 'font-size:10px;margin-right:6px;color:' + hc; rowEl.appendChild(hEl);
+      }
+      const textSpan = el('span');
+      if (l.level === 'error') textSpan.style.color = 'var(--err)';
+      else if (l.level === 'warn') textSpan.style.color = 'var(--warn)';
+      const bodyStr = HD.maskText(SL.mask(l.body));
+      const segs = LV.highlightSegments(bodyStr, { query: qText, regex: useRegex });
+      for (const seg of segs) {
+        if (seg.kind === 'match') {
+          const mk = el('mark', '', seg.text); mk.style.cssText = 'background:var(--warn);color:#111;border-radius:2px;padding:0 1px'; textSpan.appendChild(mk);
+        } else {
+          textSpan.appendChild(document.createTextNode(seg.text));
+        }
+      }
+      rowEl.appendChild(textSpan);
+      return rowEl;
+    };
+
+    const renderTab = () => {
+      tabsBar.textContent = ''; content.textContent = '';
+      for (const [id, title] of [['logs', 'Логи (просмотрщик)'], ['units', 'systemd юниты'], ['timers', 'Таймеры и cron']]) {
+        const b = el('button', 'btn small' + (curTab === id ? ' primary' : ''), title);
+        b.onclick = () => { stopStream(); curTab = id; renderTab(); };
+        tabsBar.appendChild(b);
+      }
+
+      if (curTab === 'units') {
+        const split = el('div'); split.style.cssText = 'display:grid;grid-template-columns:minmax(280px,42%) 1fr;gap:10px;flex:1;min-height:0;overflow:hidden';
+        const left = el('div'); left.style.cssText = 'display:flex;flex-direction:column;gap:6px;min-height:0;overflow:hidden';
+        const right = el('div'); right.style.cssText = 'display:flex;flex-direction:column;gap:6px;min-height:0;overflow:hidden';
+        split.append(left, right); content.appendChild(split);
+
+        const uBar = el('div', 'bar'); uBar.style.flexWrap = 'wrap';
+        const uQ = el('input'); uQ.placeholder = 'Поиск юнита…'; uQ.value = unitQuery; uQ.style.flex = '1';
+        const fSel = el('select');
+        for (const [v, t] of [['all', 'Все'], ['failed', 'Упавшие (failed)'], ['active', 'Активные']]) fSel.appendChild(Object.assign(el('option', '', t), { value: v }));
+        fSel.value = unitFilter;
+        const refB = el('button', 'btn small', '::refresh Обновить');
+        uBar.append(uQ, fSel, refB);
+        const uList = el('div', 'panel'); uList.style.cssText = 'flex:1;overflow:auto;padding:6px;display:flex;flex-direction:column;gap:3px';
+        left.append(uBar, uList);
+
+        const rTop = el('div', 'bar'); rTop.style.flexWrap = 'wrap';
+        const uPre = el('pre', 'mono'); uPre.style.cssText = 'flex:1;overflow:auto;margin:0;padding:10px;background:var(--term);border:1px solid var(--line);border-radius:8px;font-size:12px;white-space:pre-wrap';
+        right.append(rTop, uPre);
+
+        const paintUnits = () => {
+          uList.textContent = '';
+          const filtered = SYSD.filterUnits(unitsList, { state: unitFilter, query: unitQuery });
+          if (!filtered.length) uList.appendChild(el('div', 'od-sub', unitsList.length ? 'По фильтру юнитов нет.' : 'Нажмите «Обновить» для загрузки списка юнитов.'));
+          for (const u of filtered.slice(0, 300)) {
+            const rowEl = el('div', 'row');
+            rowEl.style.cssText = 'display:flex;gap:8px;align-items:center;padding:5px 7px;cursor:pointer;border-radius:6px;' + (selectedUnit === u.unit ? 'background:var(--sel);border:1px solid var(--accent)' : '');
+            const dot = el('span', 'dot'); dot.style.background = u.failed ? 'var(--err)' : u.active === 'active' ? 'var(--accent)' : 'var(--faint)';
+            const nm = el('span', 'mono', u.unit); nm.style.cssText = 'font-weight:600;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+            const st = el('span', 'tag', u.active + '/' + u.sub); if (u.failed) st.style.color = 'var(--err)';
+            rowEl.append(dot, nm, st);
+            rowEl.onclick = async () => {
+              selectedUnit = u.unit; paintUnits();
+              uPre.textContent = 'Загружаю unit-файл…';
+              const r = await execHostCmd(curHost, SYSD.catUnitCmd(u.unit), { useSudo, isRoot: sudoInfo.isRoot, nopass: sudoInfo.nopass });
+              unitFileText = HD.maskText(r.out || r.err || 'Пусто');
+              renderUnitRight();
+            };
+            uList.appendChild(rowEl);
+          }
+        };
+        const renderUnitRight = () => {
+          rTop.textContent = '';
+          if (!selectedUnit) { uPre.textContent = 'Выберите юнит слева для просмотра unit-файла, управления или перехода к его логам.'; return; }
+          rTop.appendChild(el('b', 'mono', selectedUnit));
+          const logB = el('button', 'btn small primary', '::scroll Логи (journalctl)');
+          logB.onclick = () => { activeSource = { kind: 'journal', unit: selectedUnit, label: 'unit: ' + selectedUnit }; curTab = 'logs'; renderTab(); };
+          rTop.appendChild(logB);
+          for (const [act, lb] of [['start', 'Start'], ['restart', 'Restart'], ['reload', 'Reload'], ['stop', 'Stop']]) {
+            const ab = el('button', 'btn small' + (act === 'stop' ? ' danger' : ''), lb);
+            ab.onclick = async () => {
+              const prod = isProdHost();
+              if (prod || act === 'stop' || act === 'restart') {
+                const ok = await confirmBox((prod ? 'PROD: ' : '') + 'systemctl ' + act + ' ' + selectedUnit + '?', ['Хост: ' + (curHost || 'localhost'), 'Действие: ' + act + ' для юнита ' + selectedUnit], lb);
+                if (!ok) return;
+              }
+              const r = await execHostCmd(curHost, SYSD.unitActionCmd(selectedUnit, act), { useSudo: true, isRoot: sudoInfo.isRoot, nopass: sudoInfo.nopass });
+              if (r.cancelled) return;
+              note(r.code ? ('Ошибка: ' + firstLine(r.err || r.out)) : ('Выполнено: ' + act + ' ' + selectedUnit), 6000);
+              loadUnits();
+            };
+            rTop.appendChild(ab);
+          }
+          uPre.textContent = unitFileText;
+        };
+        const loadUnits = async () => {
+          uList.textContent = ''; uList.appendChild(el('div', 'od-sub', 'Загружаю юниты…'));
+          const r = await execHostCmd(curHost, SYSD.listUnitsCmd(), { useSudo, isRoot: sudoInfo.isRoot, nopass: sudoInfo.nopass });
+          unitsList = SYSD.parseUnits(r.out);
+          paintUnits(); renderUnitRight();
+        };
+        uQ.oninput = () => { unitQuery = uQ.value; paintUnits(); };
+        fSel.onchange = () => { unitFilter = fSel.value; paintUnits(); };
+        refB.onclick = loadUnits;
+        if (!unitsList.length) loadUnits(); else { paintUnits(); renderUnitRight(); }
+        return;
+      }
+
+      if (curTab === 'timers') {
+        const tBar = el('div', 'bar');
+        const refT = el('button', 'btn small', '::refresh Обновить таймеры и cron');
+        tBar.appendChild(refT);
+        const bodyT = el('div', 'panel'); bodyT.style.cssText = 'flex:1;overflow:auto;padding:10px;display:flex;flex-direction:column;gap:10px';
+        content.append(tBar, bodyT);
+        const loadTimers = async () => {
+          bodyT.textContent = ''; bodyT.appendChild(el('div', 'od-sub', 'Загружаю systemd-timers и crontab…'));
+          const [rt, rc] = await Promise.all([
+            execHostCmd(curHost, SYSD.listTimersCmd(), { useSudo, isRoot: sudoInfo.isRoot, nopass: sudoInfo.nopass }),
+            execHostCmd(curHost, SYSD.crontabCmd(), { useSudo, isRoot: sudoInfo.isRoot, nopass: sudoInfo.nopass }),
+          ]);
+          timersList = SYSD.parseTimers(rt.out);
+          cronList = SYSD.parseCrontab(rc.out);
+          bodyT.textContent = '';
+          bodyT.appendChild(el('div', 'dg-sec', 'systemd-timers (' + timersList.length + ')'));
+          if (!timersList.length) bodyT.appendChild(el('div', 'od-sub', 'Таймеров не найдено.'));
+          else {
+            const tb = el('table', 'dg-table');
+            const hr = el('tr'); for (const h of ['Следующий запуск', 'Осталось', 'Последний', 'Таймер', 'Активирует']) hr.appendChild(el('th', '', h)); tb.appendChild(hr);
+            for (const x of timersList) {
+              const tr = el('tr');
+              for (const v of [x.next, x.left, x.last, x.unit, x.activates]) tr.appendChild(el('td', 'mono', v));
+              tb.appendChild(tr);
+            }
+            bodyT.appendChild(tb);
+          }
+          bodyT.appendChild(el('div', 'dg-sec', 'Crontab (' + cronList.length + ')'));
+          if (!cronList.length) bodyT.appendChild(el('div', 'od-sub', 'Записей cron не найдено.'));
+          else {
+            const tb2 = el('table', 'dg-table');
+            const hr2 = el('tr'); for (const h of ['Источник', 'Расписание', 'Команда']) hr2.appendChild(el('th', '', h)); tb2.appendChild(hr2);
+            for (const c of cronList) {
+              const tr = el('tr');
+              tr.append(el('td', 'mono', c.source), el('td', 'mono', c.schedule), el('td', 'mono', HD.maskText(c.command)));
+              tb2.appendChild(tr);
+            }
+            bodyT.appendChild(tb2);
+          }
+        };
+        refT.onclick = loadTimers;
+        loadTimers();
+        return;
+      }
+
+      // Tab: Unified Advanced Log Viewer (host journalctl / files / custom + Docker containers)
+      const split = el('div'); split.style.cssText = 'display:grid;grid-template-columns:270px minmax(0,1fr);gap:10px;flex:1;min-height:0;overflow:hidden';
+      const side = el('div', 'panel'); side.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:8px;overflow:auto;min-height:0';
+      const mainL = el('div'); mainL.style.cssText = 'display:flex;flex-direction:column;gap:6px;min-height:0;overflow:hidden';
+      split.append(side, mainL); content.appendChild(split);
+
+      const discB = el('button', 'btn small primary', '::search Найти логи / Чек хоста');
+      discB.onclick = discoverLogs;
+      const addPathB = el('button', 'btn small', '::plus Свой путь лога…');
+      addPathB.onclick = async () => {
+        const p = await dialog({ title: 'Добавить файл лога', text: 'Полный путь к файлу лога на хосте (например /var/log/app/error.log). Пути с секретами запрещены.', value: '/var/log/', ok: 'Добавить' });
+        if (!p || !p.trim()) return;
+        const clean = p.trim();
+        if (LV.isForbiddenLogPath(clean) || !clean.startsWith('/')) return note('Этот путь запрещён политикой безопасности или некорректен.', 7000);
+        const list = getCustomLogs();
+        if (!list.includes(clean)) { list.push(clean); save(); }
+        activeSource = { kind: 'file', path: clean, label: clean };
+        renderTab();
+      };
+      side.append(discB, addPathB);
+
+      const mkSrcRow = (src, title, badge) => {
+        const isAct = activeSource && activeSource.kind === src.kind && activeSource.unit === src.unit && activeSource.path === src.path && activeSource.container === src.container;
+        const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:6px;align-items:center;padding:4px 6px;cursor:pointer;border-radius:5px;font-size:12px;' + (isAct ? 'background:var(--sel);border:1px solid var(--accent)' : '');
+        const t = el('span', 'mono', title); t.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; t.title = title;
+        r.appendChild(t);
+        if (badge) { const b = el('span', 'tag', badge); b.style.fontSize = '10px'; r.appendChild(b); }
+        r.onclick = () => { stopStream(); activeSource = src; renderTab(); };
+        return r;
+      };
+      side.appendChild(mkSrcRow({ kind: 'journal-all', label: 'journalctl (вся система)' }, 'journalctl (вся система)', 'sys'));
+      const custom = getCustomLogs();
+      if (custom.length) {
+        side.appendChild(el('div', 'dg-sec', 'Свои пути (' + custom.length + ')'));
+        for (const cp of custom) {
+          const r = mkSrcRow({ kind: 'file', path: cp, label: cp }, cp);
+          const del = el('button', 'btn small ghost', '×'); del.onclick = (e) => { e.stopPropagation(); const arr = getCustomLogs(); const i = arr.indexOf(cp); if (i >= 0) { arr.splice(i, 1); save(); renderTab(); } };
+          r.appendChild(del); side.appendChild(r);
+        }
+      }
+      if (discovered.containers.length) {
+        side.appendChild(el('div', 'dg-sec', 'Docker-контейнеры (' + discovered.containers.length + ')'));
+        for (const c of discovered.containers) {
+          side.appendChild(mkSrcRow({ kind: 'docker', container: c.name, label: 'docker: ' + c.name }, c.name, c.state === 'running' ? 'run' : 'off'));
+        }
+      }
+      if (discovered.units.length) {
+        side.appendChild(el('div', 'dg-sec', 'systemd юниты (' + discovered.units.length + ')'));
+        for (const u of discovered.units.slice(0, 40)) {
+          side.appendChild(mkSrcRow({ kind: 'journal', unit: u.unit, label: 'unit: ' + u.unit }, u.unit.replace(/\.service$/, ''), u.failed ? 'FAIL' : ''));
+        }
+      }
+      if (discovered.files.length) {
+        side.appendChild(el('div', 'dg-sec', 'Файлы /var/log (' + discovered.files.length + ')'));
+        for (const f of discovered.files.slice(0, 80)) {
+          side.appendChild(mkSrcRow({ kind: 'file', path: f.path, label: f.path }, f.path.replace(/^\/var\/log\//, ''), f.group));
+        }
+      }
+
+      // Main viewer controls
+      const cBar1 = el('div', 'bar'); cBar1.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+      const srcTag = el('span', 'tag mono', activeSource.label || activeSource.path || activeSource.unit || activeSource.container || 'логи');
+      const tailSel = el('select');
+      for (const n of [200, 400, 1000, 2000]) tailSel.appendChild(Object.assign(el('option', '', 'Хвост: ' + n), { value: String(n) }));
+      tailSel.value = String(tailN);
+      const sinceSel = el('select');
+      for (const [v, t] of [['', 'Период: по хвосту'], ['10 minutes ago', '10 мин'], ['1 hour ago', '1 час'], ['6 hours ago', '6 часов'], ['24 hours ago', '24 часа']]) sinceSel.appendChild(Object.assign(el('option', '', t), { value: v }));
+      sinceSel.value = sinceVal;
+      const loadB = el('button', 'btn small', '::refresh Загрузить');
+      const folB = el('button', 'btn small' + (followOn ? ' primary' : ''), followOn ? '● Follow (-f)' : '○ Follow (-f)');
+      const pauseB = el('button', 'btn small', paused ? 'Продолжить' : 'Пауза');
+      const wrapB = el('button', 'btn small' + (wrapOn ? ' on' : ''), 'Перенос');
+      const cpB = el('button', 'btn small', '::copy Копировать');
+      const rptB = el('button', 'btn small', '::scroll Отчёт…');
+      const aiB = el('button', 'btn small primary', '::sparkle Отдать в AI (RCA)');
+      cBar1.append(srcTag, tailSel, sinceSel, loadB, folB, pauseB, wrapB, cpB, rptB, aiB);
+
+      const cBar2 = el('div', 'bar'); cBar2.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+      for (const [lv, lb] of [['error', 'ERROR'], ['warn', 'WARN'], ['info', 'INFO'], ['debug', 'DEBUG'], ['other', 'Прочие']]) {
+        const chL = el('label', 'chk'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = activeLevels.has(lv);
+        cb.onchange = () => { if (cb.checked) activeLevels.add(lv); else activeLevels.delete(lv); paintLogs(); };
+        chL.append(cb, el('span', 't', lb)); cBar2.appendChild(chL);
+      }
+      const qIn = el('input'); qIn.placeholder = 'Поиск (текст или regex)…'; qIn.value = qText; qIn.style.cssText = 'flex:1;min-width:140px';
+      const rxL = el('label', 'chk'); const rxC = el('input'); rxC.type = 'checkbox'; rxC.checked = useRegex; rxL.append(rxC, el('span', 't', 'Regex'));
+      const omL = el('label', 'chk'); const omC = el('input'); omC.type = 'checkbox'; omC.checked = onlyMatch; omL.append(omC, el('span', 't', 'Только совпадения'));
+      const prevM = el('button', 'btn small', '↑'); const nextM = el('button', 'btn small', '↓'); const mCnt = el('span', 'od-sub mono', '');
+      const invIn = el('input'); invIn.placeholder = 'Скрыть строки с…'; invIn.value = invText; invIn.style.width = '150px';
+      cBar2.append(qIn, rxL, omL, prevM, nextM, mCnt, invIn);
+
+      const logOut = el('div', 'mono');
+      logOut.style.cssText = 'flex:1;overflow:auto;background:var(--term);border:1px solid var(--line);border-radius:8px;padding:8px;font-size:12px;line-height:1.45;user-select:text';
+      mainL.append(cBar1, cBar2, logOut);
+
+      let lastFiltered = [];
+      const paintLogs = (scrollBottom = false) => {
+        const flt = LV.filterLines(parsedLines, { levels: [...activeLevels], query: qText, regex: useRegex, onlyMatching: onlyMatch, invert: invText });
+        lastFiltered = flt.lines;
+        const fm = LV.findMatchIndices(lastFiltered, { query: qText, regex: useRegex });
+        matchIndices = fm.indices;
+        if (matchCursor >= matchIndices.length) matchCursor = 0;
+        mCnt.textContent = flt.error ? 'ошибка regex' : (qText ? (matchIndices.length ? ((matchCursor + 1) + '/' + matchIndices.length) : '0') : (lastFiltered.length + ' стр.'));
+        logOut.textContent = '';
+        const cap = lastFiltered.slice(-2000);
+        const offset = lastFiltered.length - cap.length;
+        const activeIdx = matchIndices.length ? matchIndices[matchCursor] : -1;
+        let activeEl = null;
+        cap.forEach((l, i) => {
+          const realIdx = i + offset;
+          const rowEl = renderLogLineEl(l, realIdx, realIdx === activeIdx);
+          if (realIdx === activeIdx) activeEl = rowEl;
+          logOut.appendChild(rowEl);
+        });
+        if (!cap.length) logOut.appendChild(el('div', 'od-sub', 'Строк нет.'));
+        if (activeEl) activeEl.scrollIntoView({ block: 'center' });
+        else if (scrollBottom) logOut.scrollTop = logOut.scrollHeight;
+        // Save excerpt for Task 8 Report Generator integration
+        lastLogViewerExcerpt = {
+          host: curHost || 'localhost',
+          source: activeSource.label || '',
+          text: cap.slice(-150).map((l) => HD.maskText(SL.mask(l.raw))).join('\n'),
+          at: Date.now(),
+        };
+      };
+
+      const pullLogs = async () => {
+        let cmd;
+        try {
+          const sForCmd = activeSource.kind === 'docker' && sinceVal ? sinceVal.replace(/ minutes? ago/, 'm').replace(/ hours? ago/, 'h') : sinceVal;
+          cmd = LV.buildSourceCmd(activeSource, { tail: tailN, since: sForCmd, follow: false });
+        } catch (e) { return note(e.message, 6000); }
+        logOut.textContent = 'Загружаю логи…';
+        let r;
+        if (activeSource.kind === 'docker' && !useSudo) {
+          const dkArgs = DK.cmd('logs', { id: activeSource.container, tail: tailN, since: sinceVal ? sinceVal.replace(/ minutes? ago/, 'm').replace(/ hours? ago/, 'h') : '' });
+          r = await dockerRun(curHost, dkArgs);
+        } else {
+          r = await execHostCmd(curHost, cmd, { useSudo, isRoot: sudoInfo.isRoot, nopass: sudoInfo.nopass, timeout: 30000 });
+        }
+        if (r.cancelled) return;
+        rawLines = ((r.out || '') + (r.err ? '\n' + r.err : '')).split(/\r?\n/).filter(Boolean);
+        parsedLines = rawLines.map((l, i) => LV.parseLogLine(l, i));
+        paintLogs(true);
+      };
+
+      const startFollow = async () => {
+        stopStream();
+        followOn = true; paused = false; folB.textContent = '● Follow (-f)'; folB.classList.add('primary');
+        if (useSudo && !sudoInfo.isRoot && !sudoInfo.nopass) {
+          // Password sudo stream uses safe polling every 2.5s so password is never echoed into PTY
+          await pullLogs();
+          streamHandle = setInterval(() => { if (!paused) pullLogs(); }, 2500);
+          return;
+        }
+        if (!desktop.pty || !desktop.pty.spawn) {
+          await pullLogs();
+          streamHandle = setInterval(() => { if (!paused) pullLogs(); }, 2000);
+          return;
+        }
+        let cmd;
+        try { cmd = LV.buildSourceCmd(activeSource, { tail: tailN, follow: true }); } catch (e) { stopStream(); return note(e.message, 6000); }
+        const wrapped = SYSD.wrapSudo(cmd, { useSudo, isRoot: sudoInfo.isRoot, withPassword: false });
+        let file; let args;
+        if (!curHost) {
+          if (activeSource.kind === 'docker' && isWin) { file = 'docker'; args = ['logs', '--timestamps', '--tail', String(tailN), '-f', activeSource.container]; }
+          else { file = isWin ? 'wsl.exe' : 'sh'; args = isWin ? ['--', 'sh', '-c', wrapped] : ['-c', wrapped]; }
+        } else {
+          const target = await sshArgsFor(curHost);
+          file = 'ssh'; args = ['-o', 'BatchMode=yes', ...target, wrapped];
+        }
+        rawLines = []; parsedLines = [];
+        let part = ''; let lastPaint = 0;
+        try {
+          const h = desktop.pty.spawn(file, args, { cols: 300, rows: 50 });
+          streamHandle = h;
+          h.onData((chunk) => {
+            part += chunk.replace(/\r/g, '');
+            const ls = part.split('\n'); part = ls.pop();
+            for (const ln of ls) if (ln) { rawLines.push(ln); parsedLines.push(LV.parseLogLine(ln, parsedLines.length)); }
+            if (parsedLines.length > 4000) { rawLines = rawLines.slice(-4000); parsedLines = parsedLines.slice(-4000); }
+            if (!paused && Date.now() - lastPaint > 250) { lastPaint = Date.now(); paintLogs(true); }
+          });
+          h.onExit(() => { if (!paused) paintLogs(true); });
+        } catch (e) {
+          note('Поток не запустился, переключаюсь на автообновление: ' + e.message, 6000);
+          await pullLogs();
+          streamHandle = setInterval(() => { if (!paused) pullLogs(); }, 2500);
+        }
+      };
+
+      loadB.onclick = () => { stopStream(); folB.textContent = '○ Follow (-f)'; folB.classList.remove('primary'); pullLogs(); };
+      folB.onclick = () => { if (followOn) { stopStream(); folB.textContent = '○ Follow (-f)'; folB.classList.remove('primary'); } else startFollow(); };
+      pauseB.onclick = () => { paused = !paused; pauseB.textContent = paused ? 'Продолжить' : 'Пауза'; if (!paused) paintLogs(true); };
+      wrapB.onclick = () => { wrapOn = !wrapOn; wrapB.classList.toggle('on', wrapOn); paintLogs(); };
+      tailSel.onchange = () => { tailN = Number(tailSel.value) || 400; pullLogs(); };
+      sinceSel.onchange = () => { sinceVal = sinceSel.value; pullLogs(); };
+      qIn.oninput = () => { qText = qIn.value; matchCursor = 0; paintLogs(); };
+      rxC.onchange = () => { useRegex = rxC.checked; matchCursor = 0; paintLogs(); };
+      omC.onchange = () => { onlyMatch = omC.checked; paintLogs(); };
+      invIn.oninput = () => { invText = invIn.value; paintLogs(); };
+      prevM.onclick = () => { if (!matchIndices.length) return; matchCursor = (matchCursor - 1 + matchIndices.length) % matchIndices.length; paintLogs(); };
+      nextM.onclick = () => { if (!matchIndices.length) return; matchCursor = (matchCursor + 1) % matchIndices.length; paintLogs(); };
+      cpB.onclick = () => {
+        const selText = window.getSelection ? String(window.getSelection() || '').trim() : '';
+        const text = selText ? HD.maskText(SL.mask(selText)) : lastFiltered.map((l) => HD.maskText(SL.mask(l.raw))).join('\n');
+        copyText(text); note('Скопировано (' + (selText ? 'выделенный фрагмент' : lastFiltered.length + ' строк') + ', секреты скрыты).', 3500);
+      };
+      rptB.onclick = () => {
+        const selText = window.getSelection ? String(window.getSelection() || '').trim() : '';
+        const errs = lastFiltered.filter((l) => l.level === 'error' || l.level === 'warn');
+        const payload = selText || (errs.length ? errs.slice(-120).map((l) => l.raw).join('\n') : lastFiltered.slice(-150).map((l) => l.raw).join('\n'));
+        incidentReportDialog({
+          title: 'Инцидент: ' + (curHost || 'localhost') + ' · ' + (activeSource.label || 'логи'),
+          host: curHost,
+          isProd: isProdHost(),
+          logExcerpts: HD.maskText(SL.mask(payload)),
+        });
+      };
+      aiB.onclick = () => {
+        const selText = window.getSelection ? String(window.getSelection() || '').trim() : '';
+        const errs = lastFiltered.filter((l) => l.level === 'error' || l.level === 'warn');
+        const payload = selText || (errs.length ? errs.slice(-120).map((l) => l.raw).join('\n') : lastFiltered.slice(-150).map((l) => l.raw).join('\n'));
+        openRcaDialog({
+          kind: 'logs',
+          title: (curHost || 'localhost') + ' · ' + (activeSource.label || 'логи'),
+          host: curHost,
+          rawText: HD.maskText(SL.mask(payload)),
+          summaryLines: ['Фрагмент логов (' + (selText ? 'выделенное' : errs.length ? ('ошибки/предупреждения: ' + errs.length) : 'хвост') + ') из ' + (activeSource.label || 'источника') + '.'],
+        });
+      };
+
+      pullLogs();
+    };
+
+    hSel.onchange = async () => {
+      stopStream(); curHost = hSel.value; unitsList = []; discovered = { units: [], files: [], containers: [] };
+      if (activeSource.kind !== 'journal-all') activeSource = { kind: 'journal-all', label: 'Системный журнал (journalctl)' };
+      await checkSudo(); renderTab();
+    };
+    sudoChk.onchange = () => { useSudo = sudoChk.checked; if (curTab === 'logs') renderTab(); };
+
+    checkSudo().then(() => { renderTab(); });
+  }, 1180);
+}
+/* ---------- Task 8: Incident / Diagnostics Report Generator (Jira + Worklog, HTML, Text/Clipboard) ---------- */
+async function incidentReportDialog(preset = {}) {
+  const maskAll = (s) => HD.maskText(SL.mask(String(s || '')));
+  const hostsList = Object.keys(state.hosts || {}).sort();
+  let curHost = String(preset.host || hostOfTab(activeTab) || '').trim();
+  let level = 'detailed';
+  let destTab = 'jira';
+  const ctx = {
+    title: preset.title || (curHost ? ('Инцидент / диагностика: ' + curHost) : 'Отчёт по инциденту'),
+    host: curHost,
+    isProd: preset.isProd !== undefined ? !!preset.isProd : !!(curHost && state.hosts[curHost] && (state.hosts[curHost].tags || []).includes('prod')),
+    createdAt: Date.now(),
+    hostDiag: preset.hostDiag || '',
+    containerDiag: preset.containerDiag || '',
+    alerts: preset.alerts || (curHost && typeof window.__opsAlertsForHost === 'function' ? window.__opsAlertsForHost(curHost) : []),
+    logExcerpts: preset.logExcerpts || (lastLogViewerExcerpt.text && (!curHost || lastLogViewerExcerpt.host === curHost) ? lastLogViewerExcerpt.text : ''),
+    sshLogs: preset.sshLogs || '',
+    aiSummary: preset.aiSummary || '',
+    rootCause: preset.rootCause || '',
+    actionsTaken: preset.actionsTaken || '',
+  };
+  const include = {
+    hostDiag: !!ctx.hostDiag,
+    containerDiag: !!ctx.containerDiag,
+    alerts: !!(ctx.alerts && ctx.alerts.length),
+    logExcerpts: !!ctx.logExcerpts,
+    sshLogs: !!ctx.sshLogs,
+    aiSummary: !!ctx.aiSummary,
+  };
+  let lastPublishedWorklog = null;
+
+  return modal((box, close) => {
+    box.style.cssText += ';max-height:90vh';
+    box.appendChild(el('div', 'od-title', 'Генератор отчёта по инциденту / диагностике'));
+    box.appendChild(el('div', 'od-sub', 'Соберите контекст, выберите уровень детализации и отправьте отчёт в Jira (с опциональным списанием времени), в HTML-файл или в текст. Секреты маскируются автоматически.'));
+
+    const topBar = el('div', 'bar'); topBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+    const titleIn = el('input'); titleIn.value = ctx.title; titleIn.placeholder = 'Заголовок отчёта'; titleIn.style.cssText = 'flex:1;min-width:220px';
+    const hSel = el('select');
+    hSel.appendChild(Object.assign(el('option', '', 'Без привязки к хосту'), { value: '' }));
+    for (const h of hostsList) hSel.appendChild(Object.assign(el('option', '', h), { value: h }));
+    hSel.value = curHost;
+    const pullDiagB = el('button', 'btn small', '::shield Снять диагностику хоста');
+    const pullSshB = el('button', 'btn small', 'Подтянуть SSH-журнал');
+    topBar.append(titleIn, hSel, pullDiagB, pullSshB);
+    box.appendChild(topBar);
+
+    const srcBar = el('div', 'bar'); srcBar.style.cssText = 'flex-wrap:wrap;gap:10px;align-items:center';
+    const srcDefs = [
+      ['hostDiag', 'Диагностика хоста'],
+      ['containerDiag', 'Диагностика контейнера'],
+      ['alerts', 'Алерты мониторинга'],
+      ['logExcerpts', 'Выдержка логов'],
+      ['sshLogs', 'SSH-журналы'],
+      ['aiSummary', 'Резюме AI'],
+    ];
+    const srcChecks = {};
+    for (const [k, lb] of srcDefs) {
+      const l = el('label', 'chk'); const cb = el('input'); cb.type = 'checkbox'; cb.checked = include[k];
+      cb.onchange = () => { include[k] = cb.checked; rebuildDraft(); };
+      srcChecks[k] = cb;
+      l.append(cb, el('span', 't', lb)); srcBar.appendChild(l);
+    }
+    box.appendChild(srcBar);
+
+    const lvBar = el('div', 'bar'); lvBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+    const lvBtns = {};
+    for (const lv of RPT.DETAIL_LEVELS) {
+      const b = el('button', 'btn small' + (level === lv.id ? ' primary' : ''), lv.title);
+      b.title = lv.hint;
+      b.onclick = () => { level = lv.id; for (const [k, bt] of Object.entries(lvBtns)) bt.classList.toggle('primary', k === level); rebuildDraft(); };
+      lvBtns[lv.id] = b; lvBar.appendChild(b);
+    }
+    const aiProvSel = el('select');
+    for (const p of Object.values(providers())) {
+      const cli = PV.cliOf(p);
+      const tag = cli === 'agy' ? 'Antigravity' : cli === 'opencode' ? 'OpenCode' : 'Claude';
+      aiProvSel.appendChild(Object.assign(el('option', '', p.name + ' (' + tag + ')'), { value: p.id }));
+    }
+    aiProvSel.value = defaultProviderId();
+    const aiPolishB = el('button', 'btn small', '::sparkle Улучшить через AI');
+    lvBar.append(aiProvSel, aiPolishB);
+    box.appendChild(lvBar);
+
+    const draftTa = el('textarea', 'mono');
+    draftTa.style.cssText = 'width:100%;height:26vh;font-size:12px;line-height:1.45;resize:vertical';
+    box.appendChild(draftTa);
+
+    const buildCurrentDraft = () => RPT.buildDraft({
+      title: titleIn.value.trim() || ctx.title,
+      host: hSel.value,
+      isProd: !!(hSel.value && state.hosts[hSel.value] && (state.hosts[hSel.value].tags || []).includes('prod')),
+      createdAt: ctx.createdAt,
+      hostDiag: include.hostDiag ? ctx.hostDiag : '',
+      containerDiag: include.containerDiag ? ctx.containerDiag : '',
+      alerts: include.alerts ? ctx.alerts : [],
+      logExcerpts: include.logExcerpts ? ctx.logExcerpts : '',
+      sshLogs: include.sshLogs ? ctx.sshLogs : '',
+      aiSummary: include.aiSummary ? ctx.aiSummary : '',
+      rootCause: ctx.rootCause,
+      actionsTaken: ctx.actionsTaken,
+    }, level, maskAll);
+
+    const rebuildDraft = () => { draftTa.value = buildCurrentDraft(); };
+    titleIn.oninput = () => { ctx.title = titleIn.value; };
+    hSel.onchange = () => {
+      curHost = hSel.value; ctx.host = curHost;
+      ctx.alerts = curHost && typeof window.__opsAlertsForHost === 'function' ? window.__opsAlertsForHost(curHost) : [];
+      include.alerts = !!(ctx.alerts && ctx.alerts.length); srcChecks.alerts.checked = include.alerts;
+      rebuildDraft();
+    };
+    pullDiagB.onclick = async () => {
+      const al = hSel.value; if (!al) return note('Сначала выберите хост.', 4000);
+      pullDiagB.disabled = true; note('Собираю диагностику ' + al + '…', 5000);
+      try {
+        const target = await sshArgsFor(al);
+        const r = await runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=12', ...target, HD.DIAG_CMD], { timeout: 30000 });
+        const d = HD.parseDiag(r.out); const pr = HD.problems(d);
+        ctx.hostDiag = [...pr.map((x) => '- ' + x.text), '', ...HD.summary(d)].join('\n');
+        include.hostDiag = true; srcChecks.hostDiag.checked = true;
+        rebuildDraft(); note('Диагностика добавлена в отчёт.', 3000);
+      } catch (e) { note('Ошибка диагностики: ' + e.message, 8000); }
+      finally { pullDiagB.disabled = false; }
+    };
+    pullSshB.onclick = async () => {
+      try {
+        const logs = await listLogs();
+        const al = hSel.value;
+        const hit = al ? logs.find((x) => x.host === al) : logs[0];
+        if (!hit) return note('Подходящих SSH-журналов не найдено.', 4000);
+        const raw = await desktop.fs.readFile(hit.path, 'utf8');
+        ctx.sshLogs = maskAll(raw).slice(-3500);
+        include.sshLogs = true; srcChecks.sshLogs.checked = true;
+        rebuildDraft(); note('SSH-журнал добавлен (секреты скрыты).', 3000);
+      } catch (e) { note('Не удалось прочитать SSH-журнал: ' + e.message, 6000); }
+    };
+    aiPolishB.onclick = async () => {
+      const pid = aiProvSel.value || defaultProviderId();
+      const prov = providers()[pid] || providers().claude;
+      aiPolishB.disabled = true; aiPolishB.textContent = 'Генерирую…';
+      try {
+        const spec = await providerSpec(pid);
+        const prompt = RPT.buildAiPolishPrompt(maskAll(draftTa.value), level);
+        const r = await runCmd(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt, print: true })], { timeout: 120000 });
+        if (r.code || !r.out.trim()) throw new Error(firstLine(r.err) || 'AI не вернул ответ');
+        draftTa.value = maskAll(r.out.trim());
+        note('Черновик обновлён с помощью AI.', 3500);
+      } catch (e) { note('AI: ' + e.message, 9000); }
+      finally { aiPolishB.disabled = false; aiPolishB.textContent = 'Улучшить через AI'; }
+    };
+
+    const destNav = el('div', 'bar'); destNav.style.marginTop = '4px';
+    const destBox = el('div', 'panel'); destBox.style.cssText = 'padding:10px;display:flex;flex-direction:column;gap:8px';
+    box.append(destNav, destBox);
+
+    const drawDest = () => {
+      destNav.textContent = ''; destBox.textContent = '';
+      for (const [id, lb] of [['jira', 'В Jira (комментарий / задача + время)'], ['html', 'HTML-отчёт'], ['text', 'Текст / буфер / файл']]) {
+        const b = el('button', 'btn small' + (destTab === id ? ' primary' : ''), lb);
+        b.onclick = () => { destTab = id; drawDest(); };
+        destNav.appendChild(b);
+      }
+      if (destTab === 'html') {
+        const bSave = el('button', 'btn primary', 'Сохранить HTML и открыть в браузере');
+        const bOnly = el('button', 'btn', 'Сохранить HTML в файл…');
+        const makeHtml = () => RPT.renderHtmlReport({ title: titleIn.value.trim() || ctx.title, host: hSel.value, isProd: ctx.isProd, level, markdown: draftTa.value, maskFn: maskAll });
+        bSave.onclick = async () => {
+          await desktop.fs.mkdir('~/.ops-deck/reports', { recursive: true }).catch(() => {});
+          const fp = await opsPath('reports/incident-' + Date.now() + '.html');
+          await desktop.fs.writeFile(fp, makeHtml(), 'utf8');
+          if (desktop.shell && desktop.shell.open) await desktop.shell.open(fp).catch(() => {});
+          copyText(fp); note('HTML-отчёт сохранён и открыт: ' + fp, 6000);
+        };
+        bOnly.onclick = async () => {
+          const def = await opsPath('reports/incident-' + Date.now() + '.html');
+          const fp = await dialog({ title: 'Сохранить HTML-отчёт', text: 'Полный путь файла .html:', value: def, ok: 'Сохранить' });
+          if (!fp) return;
+          await desktop.fs.mkdir(fp.replace(/[\\/][^\\/]+$/, ''), { recursive: true }).catch(() => {});
+          await desktop.fs.writeFile(fp.trim(), makeHtml(), 'utf8');
+          note('HTML-отчёт сохранён: ' + fp.trim(), 5000);
+        };
+        const rw = el('div', 'bar'); rw.append(bSave, bOnly);
+        destBox.append(el('div', 'od-sub', 'Самодостаточный HTML-файл с поддержкой печати и сворачиваемыми блоками диагностики и логов.'), rw);
+        return;
+      }
+      if (destTab === 'text') {
+        const bMd = el('button', 'btn primary', '::copy Копировать Markdown');
+        const bWiki = el('button', 'btn', '::copy Копировать Jira Wiki');
+        const bFile = el('button', 'btn', 'Сохранить .md / .txt…');
+        bMd.onclick = () => { copyText(maskAll(draftTa.value)); note('Markdown скопирован.', 3000); };
+        bWiki.onclick = () => { copyText(RPT.markdownToJiraWiki(maskAll(draftTa.value))); note('Jira Wiki скопирована.', 3000); };
+        bFile.onclick = async () => {
+          const def = await opsPath('reports/incident-' + Date.now() + '.md');
+          const fp = await dialog({ title: 'Сохранить текстовый отчёт', text: 'Полный путь файла (.md или .txt):', value: def, ok: 'Сохранить' });
+          if (!fp) return;
+          await desktop.fs.mkdir(fp.replace(/[\\/][^\\/]+$/, ''), { recursive: true }).catch(() => {});
+          await desktop.fs.writeFile(fp.trim(), maskAll(draftTa.value), 'utf8');
+          note('Отчёт сохранён: ' + fp.trim(), 5000);
+        };
+        const rw = el('div', 'bar'); rw.append(bMd, bWiki, bFile);
+        destBox.append(rw);
+        return;
+      }
+
+      const jiras = IG.list(state, 'jira').filter((i) => !i.revoked);
+      if (!jiras.length) {
+        destBox.appendChild(el('div', 'od-sub', 'Подключённых серверов Jira нет. Добавьте Jira в «Меню → Интеграции».'));
+        return;
+      }
+      const jSel = el('select');
+      for (const j of jiras) jSel.appendChild(Object.assign(el('option', '', j.name + ' (' + j.url + ')'), { value: j.id }));
+      const modeSel = el('select');
+      modeSel.append(Object.assign(el('option', '', 'Комментарий к существующей задаче'), { value: 'comment' }), Object.assign(el('option', '', 'Создать новую задачу'), { value: 'create' }));
+      const jTop = el('div', 'bar'); jTop.style.flexWrap = 'wrap'; jTop.append(jSel, modeSel);
+      destBox.appendChild(jTop);
+
+      const dynJ = el('div'); dynJ.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+      destBox.appendChild(dynJ);
+      let keyIn = null; let projIn = null; let typeIn = null; let prioIn = null; let sumIn = null; let issueInfo = null;
+      const paintJMode = () => {
+        dynJ.textContent = '';
+        if (modeSel.value === 'comment') {
+          const r = el('div', 'bar');
+          keyIn = el('input'); keyIn.placeholder = 'Ключ задачи, напр. PROJ-123'; keyIn.style.width = '200px';
+          const chkB = el('button', 'btn small', 'Проверить задачу');
+          issueInfo = el('span', 'od-sub', '');
+          chkB.onclick = async () => {
+            const k = keyIn.value.trim().toUpperCase(); if (!k) return;
+            issueInfo.textContent = 'Проверяю…';
+            const res = await jiraCall(jSel.value, RPT.jiraRequests.issue(k));
+            if (res.ok && res.json && res.json.fields) {
+              issueInfo.textContent = res.json.key + ': ' + res.json.fields.summary + ' [' + (res.json.fields.status && res.json.fields.status.name || '') + ']';
+            } else issueInfo.textContent = 'Не найдено: ' + (res.error || ('HTTP ' + res.status));
+          };
+          r.append(keyIn, chkB, issueInfo); dynJ.appendChild(r);
+        } else {
+          const r1 = el('div', 'bar'); r1.style.flexWrap = 'wrap';
+          projIn = el('input'); projIn.placeholder = 'Ключ проекта (напр. OPS)'; projIn.value = state.ui.jiraProject || ''; projIn.style.width = '160px';
+          typeIn = el('input'); typeIn.placeholder = 'Тип (Task / Incident / Bug)'; typeIn.value = 'Task'; typeIn.style.width = '160px';
+          prioIn = el('input'); prioIn.placeholder = 'Приоритет (опц., напр. High)'; prioIn.style.width = '180px';
+          const loadP = el('button', 'btn small', 'Проекты…');
+          loadP.onclick = async () => {
+            const pr = await jiraCall(jSel.value, RPT.jiraRequests.projects());
+            if (!pr.ok || !Array.isArray(pr.json)) return note('Не удалось загрузить проекты: ' + (pr.error || pr.status), 7000);
+            const picked = await pickFrom('Выберите проект Jira', pr.json.map((p) => p.key + ' · ' + p.name));
+            if (picked) projIn.value = picked.split(' ')[0];
+          };
+          r1.append(projIn, loadP, typeIn, prioIn);
+          sumIn = el('input'); sumIn.placeholder = 'Заголовок новой задачи'; sumIn.value = titleIn.value.trim();
+          dynJ.append(r1, sumIn);
+        }
+      };
+      modeSel.onchange = paintJMode; paintJMode();
+
+      const wlBox = el('div'); wlBox.style.cssText = 'border-top:1px solid var(--line);padding-top:8px;display:flex;flex-wrap:wrap;gap:6px;align-items:center';
+      const wlLbl = el('label', 'chk'); const wlChk = el('input'); wlChk.type = 'checkbox';
+      wlLbl.append(wlChk, el('span', 't', 'Списать время (ворклог)'));
+      const wlDur = el('input'); wlDur.placeholder = 'напр. 30м или 1ч 15м'; wlDur.value = '30м'; wlDur.style.width = '140px';
+      const wlDay = el('input'); wlDay.type = 'date'; wlDay.value = WD.localDay(Date.now());
+      const wlCmt = el('input'); wlCmt.placeholder = 'Комментарий ворклога'; wlCmt.value = 'Диагностика и разбор инцидента'; wlCmt.style.cssText = 'flex:1;min-width:160px';
+      wlBox.append(wlLbl, wlDur, wlDay, wlCmt);
+      destBox.appendChild(wlBox);
+
+      const sendRow = el('div', 'bar'); sendRow.style.justifyContent = 'space-between';
+      const statusEl = el('span', 'od-sub', '');
+      const rbBtn = el('button', 'btn small', 'Откатить ворклог'); rbBtn.style.display = lastPublishedWorklog ? '' : 'none';
+      rbBtn.onclick = async () => {
+        if (!lastPublishedWorklog) return;
+        const w = lastPublishedWorklog;
+        const res = await jiraCall(w.integration, WD.jira.deleteWorklog(w.key, w.id));
+        if (res.ok || res.status === 404) {
+          state.ui.worklogJournal = (state.ui.worklogJournal || []).filter((x) => x.id !== w.id);
+          save(); lastPublishedWorklog = null; rbBtn.style.display = 'none';
+          note('Ворклог удалён из Jira.', 4000);
+        } else note('Не удалось откатить ворклог: ' + (res.error || res.status), 8000);
+      };
+      const sendB = el('button', 'btn primary', 'Отправить в Jira');
+      sendB.onclick = async () => {
+        const jid = jSel.value;
+        const wiki = RPT.markdownToJiraWiki(maskAll(draftTa.value));
+        const mins = wlChk.checked ? RPT.parseDurationMinutes(wlDur.value) : 0;
+        if (wlChk.checked && !mins) return note('Укажите корректную длительность ворклога (например 30м или 1ч 15м).', 5000);
+        let targetKey = '';
+        if (modeSel.value === 'comment') {
+          targetKey = (keyIn && keyIn.value.trim().toUpperCase()) || '';
+          if (!targetKey) return note('Укажите ключ задачи Jira.', 5000);
+          const ok = await confirmBox('Опубликовать комментарий в ' + targetKey + '?', [state.integrations[jid].name, ...(mins ? ['+ Списать время: ' + WD.fmtMin(mins) + ' за ' + wlDay.value] : [])], 'Отправить');
+          if (!ok) return;
+          statusEl.textContent = 'Публикую комментарий…';
+          const r = await jiraCall(jid, RPT.jiraRequests.addComment(targetKey, wiki));
+          if (!r.ok) { statusEl.textContent = 'Ошибка: ' + (r.error || r.status); return note('Jira: ' + (r.error || r.status), 9000); }
+        } else {
+          const pk = (projIn && projIn.value.trim().toUpperCase()) || '';
+          const sm = (sumIn && sumIn.value.trim()) || titleIn.value.trim();
+          if (!pk || !sm) return note('Укажите ключ проекта и заголовок задачи.', 5000);
+          const ok = await confirmBox('Создать задачу в проекте ' + pk + '?', [state.integrations[jid].name, sm, ...(mins ? ['+ Списать время: ' + WD.fmtMin(mins) + ' за ' + wlDay.value] : [])], 'Создать');
+          if (!ok) return;
+          statusEl.textContent = 'Создаю задачу…';
+          const req = RPT.jiraRequests.createIssue({ projectKey: pk, issueType: (typeIn && typeIn.value.trim()) || 'Task', priority: (prioIn && prioIn.value.trim()) || '', summary: sm, description: wiki });
+          const r = await jiraCall(jid, req);
+          if (!r.ok || !r.json || !r.json.key) { statusEl.textContent = 'Ошибка: ' + (r.error || r.status); return note('Jira: ' + (r.error || r.status), 9000); }
+          targetKey = r.json.key;
+          state.ui.jiraProject = pk; save();
+        }
+        if (mins > 0 && targetKey) {
+          const started = new Date(wlDay.value + 'T10:00:00').getTime();
+          const wr = await jiraCall(jid, WD.jira.addWorklog(targetKey, mins, started, wlCmt.value.trim()));
+          if (wr.ok && wr.json && wr.json.id) {
+            state.ui.worklogJournal = state.ui.worklogJournal || [];
+            const entry = { day: wlDay.value, key: targetKey, id: wr.json.id, minutes: mins, desc: wlCmt.value.trim(), at: Date.now(), integration: jid };
+            state.ui.worklogJournal.push(entry); save();
+            lastPublishedWorklog = entry; rbBtn.style.display = '';
+            journal('WORKLOG ' + targetKey + ' ' + mins + ' мин #' + wr.json.id);
+          } else {
+            note('Отчёт отправлен в ' + targetKey + ', но ворклог не записан: ' + (wr.error || wr.status), 10000);
+          }
+        }
+        statusEl.textContent = 'Готово: ' + targetKey + (mins ? (' (+ ворклог ' + WD.fmtMin(mins) + ')') : '');
+        note('Отчёт отправлен в Jira: ' + targetKey, 6000);
+      };
+      const rightS = el('div', 'bar'); rightS.append(rbBtn, sendB);
+      sendRow.append(statusEl, rightS);
+      destBox.appendChild(sendRow);
+    };
+
+    const foot = el('div', 'od-foot');
+    const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null);
+    foot.appendChild(cl); box.appendChild(foot);
+    rebuildDraft(); drawDest();
+  }, 960);
+}
+/* ---------- Task 6: Built-in Monitoring, 100-VM 2-Stage Sweep, Tabbed HTML & memory.md ---------- */
+const MON_CACHE_FILE = '~/.ops-deck/monitoring-cache.json';
+const monRuntime = {
+  snapshots: {},       // host -> latest snapshot/sweep result
+  history: {},         // host -> 24h ring buffer points
+  counters: {},        // host -> prev node_exporter counters
+  cadCounters: {},     // host -> prev cAdvisor counters
+  cadContainers: {},   // host -> cAdvisor containers array
+  promInstances: {},   // promId -> [{ instance, nodename }]
+  promAlerts: [],
+  localAlerts: [],
+  ruleState: {},
+  lastSweep: null,     // { title, group, at, results[] }
+  sweeping: false,
+  sweepAbort: false,
+  cacheTimer: null,
+};
+function monCfg() {
+  const c = cfg();
+  c.monitoring = c.monitoring || {
+    sources: [],       // [{ id, kind:'prometheus'|'alertmanager', name, url, authType:'none'|'bearer'|'basic', user, jumpHost, certPem, certFp, enabled }]
+    virtSources: [],   // [{ id, kind:'proxmox'|'vsphere'|'generic', name, url, certPem, certFp, enabled }]
+    watchlist: [],     // explicit host aliases polled in background (empty by default: zero spam)
+    nodePort: 9100,
+    cadvisorPort: 8080,
+    directViaSsh: true,
+    sshFallback: true,
+    rules: MON.DEFAULT_RULES.map((r) => Object.assign({}, r)),
+    silences: [],
+  };
+  if (!Array.isArray(c.monitoring.rules) || !c.monitoring.rules.length) c.monitoring.rules = MON.DEFAULT_RULES.map((r) => Object.assign({}, r));
+  if (!Array.isArray(c.monitoring.silences)) c.monitoring.silences = [];
+  if (!Array.isArray(c.monitoring.sources)) c.monitoring.sources = [];
+  if (!Array.isArray(c.monitoring.virtSources)) c.monitoring.virtSources = [];
+  if (!Array.isArray(c.monitoring.watchlist)) c.monitoring.watchlist = [];
+  return c.monitoring;
+}
+function hostGroupsMap() {
+  const map = new Map();
+  const walk = (fid, prefix) => {
+    const f = (state.folders || {})[fid]; if (!f) return;
+    const gName = prefix ? (prefix + ' / ' + f.name) : f.name;
+    for (const it of (f.items || [])) {
+      if (it.t === 'h') {
+        if (!map.has(it.alias)) map.set(it.alias, []);
+        map.get(it.alias).push(gName);
+      } else if (it.t === 'f') walk(it.id, gName);
+    }
+  };
+  for (const id of (state.root || [])) walk(id, '');
+  return map;
+}
+function monAllAlerts() {
+  const now = Date.now();
+  const sils = (monCfg().silences || []).filter((s) => !s.until || s.until > now);
+  const merged = [];
+  for (const a of monRuntime.localAlerts) merged.push({ ...a, silenced: MON.isSilenced(a.id, sils, now) });
+  for (const a of monRuntime.promAlerts) {
+    const hostMatch = Object.keys(state.hosts || {}).find((al) => MON.matchHostInstance(al, state.hosts[al], [a.instance])) || '';
+    merged.push({ ...a, host: hostMatch || a.instance, isProd: !!(hostMatch && state.hosts[hostMatch] && (state.hosts[hostMatch].tags || []).includes('prod')), silenced: MON.isSilenced(a.id, sils, now) });
+  }
+  return merged;
+}
+window.__opsAlertsForHost = (host) => monAllAlerts()
+  .filter((a) => !a.silenced && (a.host === host || a.instance === host))
+  .map((a) => ({ title: a.name + ': ' + a.summary, severity: a.severity }));
+
+function monHostBadge(alias) {
+  const alerts = monAllAlerts().filter((a) => !a.silenced && a.host === alias);
+  if (alerts.length) {
+    const crit = alerts.some((a) => a.severity === 'critical');
+    return { label: '!' + alerts.length, color: crit ? 'var(--err)' : 'var(--warn)', title: 'Активных алертов: ' + alerts.length + ' (' + alerts[0].name + ')' };
+  }
+  const s = monRuntime.snapshots[alias];
+  if (!s || s.status === 'ok') return null;
+  return {
+    label: s.status === 'down' ? 'DOWN' : s.status === 'critical' ? 'CRIT' : 'WARN',
+    color: s.status === 'warning' ? 'var(--warn)' : 'var(--err)',
+    title: (s.problems && s.problems[0] && s.problems[0].text) || ('Статус: ' + s.status),
+  };
+}
+async function loadMonCache() {
+  try {
+    const txt = await desktop.fs.readFile(MON_CACHE_FILE, 'utf8');
+    const j = JSON.parse(txt);
+    if (j && typeof j === 'object') {
+      if (j.history && typeof j.history === 'object') monRuntime.history = j.history;
+      if (j.snapshots && typeof j.snapshots === 'object') monRuntime.snapshots = j.snapshots;
+    }
+  } catch (e) { /* fresh cache */ }
+}
+function scheduleMonCacheSave() {
+  clearTimeout(monRuntime.cacheTimer);
+  monRuntime.cacheTimer = setTimeout(async () => {
+    try {
+      await desktop.fs.writeFile(MON_CACHE_FILE, JSON.stringify({ savedAt: Date.now(), history: monRuntime.history, snapshots: monRuntime.snapshots }), 'utf8');
+    } catch (e) { /* ignore */ }
+  }, 5000);
+}
+async function monHttp(src, method, fullUrl, opts = {}) {
+  const secret = await readToken('mon-' + src.id).catch(() => null);
+  const headers = { ...(opts.headers || {}) };
+  if (secret) {
+    if (src.authType === 'basic') headers.Authorization = 'Basic ' + btoa((src.user || '') + ':' + secret);
+    else if (src.authType === 'bearer' || (!src.authType && src.kind !== 'proxmox' && src.kind !== 'vsphere')) headers.Authorization = 'Bearer ' + secret;
+  }
+  // Optional SSH jump-host tunnel for closed perimeters: opens temporary local ssh -L so credentials stay inside Ops Deck
+  if (src.jumpHost) {
+    let u;
+    try { u = new URL(fullUrl); } catch (e) { return { ok: false, status: 0, error: 'некорректный URL' }; }
+    const remoteHost = u.hostname;
+    const remotePort = u.port || (u.protocol === 'https:' ? '443' : '80');
+    const localPort = 28100 + Math.floor(Math.random() * 900);
+    const sshOpts = await sshTarget(src.jumpHost).catch(() => []);
+    let tun = null;
+    try {
+      if (desktop.pty && desktop.pty.spawn) {
+        tun = desktop.pty.spawn('ssh', ['-N', '-o', 'BatchMode=yes', '-o', 'ExitOnForwardFailure=yes', '-o', 'ConnectTimeout=10', '-L', '127.0.0.1:' + localPort + ':' + remoteHost + ':' + remotePort, ...sshOpts, src.jumpHost], { cols: 80, rows: 24 });
+        await new Promise((r) => setTimeout(r, 900));
+        const tunUrl = u.protocol + '//127.0.0.1:' + localPort + u.pathname + u.search;
+        return await secretHttpRetryCert(src, method, tunUrl, { headers: { ...headers, Host: u.host }, timeout: opts.timeout || 20, body: opts.body });
+      }
+    } finally {
+      if (tun) try { tun.kill(); } catch (e) { /* ignore */ }
+    }
+  }
+  return secretHttpRetryCert(src, method, fullUrl, { headers, timeout: opts.timeout || 20, body: opts.body });
+}
+async function pollPrometheusSources() {
+  const mc = monCfg();
+  const proms = mc.sources.filter((s) => s.enabled !== false && s.kind === 'prometheus' && s.url);
+  const ams = mc.sources.filter((s) => s.enabled !== false && s.kind === 'alertmanager' && s.url);
+  if (!proms.length && !ams.length) return;
+  const alerts = [];
+  const gMap = hostGroupsMap();
+  const now = Date.now();
+
+  for (const src of proms) {
+    try {
+      const [upR, cpuR, ramR, diskR, loadR, alR] = await Promise.all([
+        monHttp(src, 'GET', MON.promQueryUrl(src.url, 'up')),
+        monHttp(src, 'GET', MON.promQueryUrl(src.url, '100 - (avg by (instance) (rate(node_cpu_seconds_total{mode="idle"}[5m])) * 100)')),
+        monHttp(src, 'GET', MON.promQueryUrl(src.url, '(1 - (node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes)) * 100')),
+        monHttp(src, 'GET', MON.promQueryUrl(src.url, 'max by (instance) ((1 - (node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|devtmpfs"} / node_filesystem_size_bytes{fstype!~"tmpfs|overlay|squashfs|devtmpfs"})) * 100)')),
+        monHttp(src, 'GET', MON.promQueryUrl(src.url, 'node_load1')),
+        monHttp(src, 'GET', MON.promAlertsUrl(src.url)),
+      ]);
+      const upVec = MON.parsePromVector(upR.json);
+      const cpuMap = new Map(MON.parsePromVector(cpuR.json).map((x) => [x.metric.instance, +x.value.toFixed(1)]));
+      const ramMap = new Map(MON.parsePromVector(ramR.json).map((x) => [x.metric.instance, +x.value.toFixed(1)]));
+      const diskMap = new Map(MON.parsePromVector(diskR.json).map((x) => [x.metric.instance, +x.value.toFixed(1)]));
+      const loadMap = new Map(MON.parsePromVector(loadR.json).map((x) => [x.metric.instance, +x.value.toFixed(2)]));
+      const instList = upVec.map((x) => ({ instance: x.metric.instance || '', nodename: x.metric.nodename || x.metric.host || '', up: x.value === 1 })).filter((x) => x.instance);
+      monRuntime.promInstances[src.id] = instList;
+      if (alR.ok) alerts.push(...MON.parsePromAlerts(alR.json, src.name));
+
+      for (const [alias, hRec] of Object.entries(state.hosts || {})) {
+        const inst = MON.matchHostInstance(alias, hRec, instList);
+        if (!inst) continue;
+        const upObj = instList.find((x) => x.instance === inst);
+        const cpuPct = cpuMap.has(inst) ? cpuMap.get(inst) : null;
+        const ramPct = ramMap.has(inst) ? ramMap.get(inst) : null;
+        const diskMax = diskMap.has(inst) ? diskMap.get(inst) : null;
+        const load1 = loadMap.has(inst) ? loadMap.get(inst) : null;
+        const up = upObj ? upObj.up : true;
+        const status = !up ? 'down' : ((diskMax >= 95 || ramPct >= 92) ? 'critical' : (diskMax >= 85 || ramPct >= 85 || cpuPct >= 90) ? 'warning' : 'ok');
+        const prev = monRuntime.snapshots[alias] || {};
+        monRuntime.snapshots[alias] = {
+          ...prev,
+          host: alias,
+          group: (gMap.get(alias) || ['Без группы'])[0],
+          groups: gMap.get(alias) || [],
+          isProd: !!(hRec.tags || []).includes('prod'),
+          source: 'prometheus',
+          promSourceId: src.id,
+          promInstance: inst,
+          up, status, cpuPct, ramPct, diskMax, load1,
+          checkedAt: now,
+        };
+        MON.pushHistory(monRuntime.history, alias, { ts: now, cpuPct, ramPct, diskMax, load1 }, now);
+      }
+    } catch (e) { /* skip unreachable prometheus */ }
+  }
+  for (const am of ams) {
+    try {
+      const r = await monHttp(am, 'GET', MON.amAlertsUrl(am.url));
+      if (r.ok) alerts.push(...MON.parseAlertmanagerAlerts(r.json, am.name));
+    } catch (e) { /* skip */ }
+  }
+  monRuntime.promAlerts = alerts;
+  evaluateMonAlerts();
+  scheduleMonCacheSave();
+  render();
+}
+async function scrapeDirectHost(alias) {
+  const mc = monCfg();
+  const hRec = (state.hosts || {})[alias] || {};
+  const gMap = hostGroupsMap();
+  const now = Date.now();
+  const prev = monRuntime.snapshots[alias] || {};
+  const dtSec = prev.checkedAt ? Math.max(1, (now - prev.checkedAt) / 1000) : 0;
+  const nPort = Number(hRec.nodeExporterPort || mc.nodePort || 9100);
+  const cPort = Number(hRec.cadvisorPort || mc.cadvisorPort || 8080);
+
+  // Combined single SSH call for node_exporter + cAdvisor (or HTTP direct if configured)
+  let nodeTxt = ''; let cadTxt = '';
+  if (mc.directViaSsh !== false) {
+    const target = await sshArgsFor(alias);
+    const cmd = 'echo "===NE==="; curl -sS --max-time 5 http://127.0.0.1:' + nPort + '/metrics 2>/dev/null; echo "===CA==="; curl -sS --max-time 5 http://127.0.0.1:' + cPort + '/metrics 2>/dev/null';
+    const r = await runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...target, cmd], { timeout: 18000 });
+    const caIdx = r.out.indexOf('===CA===');
+    if (caIdx >= 0) {
+      nodeTxt = r.out.slice(r.out.indexOf('===NE===') + 8, caIdx);
+      cadTxt = r.out.slice(caIdx + 8);
+    }
+  } else {
+    const addr = hRec.hostName || alias;
+    const [nr, cr] = await Promise.all([
+      runCmd('curl', ['-sS', '-m', '5', 'http://' + addr + ':' + nPort + '/metrics']),
+      runCmd('curl', ['-sS', '-m', '5', 'http://' + addr + ':' + cPort + '/metrics']),
+    ]);
+    nodeTxt = nr.out; cadTxt = cr.out;
+  }
+
+  const nodeSamples = MON.parseExposition(nodeTxt);
+  if (nodeSamples.length) {
+    const snap = MON.extractNodeSnapshot(nodeSamples, monRuntime.counters[alias], dtSec);
+    monRuntime.counters[alias] = snap.counters;
+    const cadSamples = MON.parseExposition(cadTxt);
+    let containers = monRuntime.cadContainers[alias] || [];
+    if (cadSamples.length) {
+      const cad = MON.extractCadvisorContainers(cadSamples, monRuntime.cadCounters[alias], dtSec);
+      monRuntime.cadCounters[alias] = cad.counters;
+      containers = cad.containers;
+      monRuntime.cadContainers[alias] = containers;
+    }
+    const badContainers = containers.filter((c) => c.problem).map((c) => ({ name: c.name, reason: c.oomEvents ? 'OOM' : ('RAM ' + c.memPct + '%') }));
+    const status = (snap.diskMax >= 95 || snap.ramPct >= 92 || badContainers.length) ? 'critical' : (snap.diskMax >= 85 || snap.ramPct >= 85 || snap.cpuPct >= 90) ? 'warning' : 'ok';
+    const rec = {
+      ...prev,
+      ...snap,
+      host: alias,
+      group: (gMap.get(alias) || ['Без группы'])[0],
+      groups: gMap.get(alias) || [],
+      isProd: !!(hRec.tags || []).includes('prod'),
+      source: 'node_exporter',
+      status,
+      badContainers,
+      checkedAt: now,
+    };
+    monRuntime.snapshots[alias] = rec;
+    MON.pushHistory(monRuntime.history, alias, rec, now);
+    scheduleMonCacheSave();
+    return rec;
+  }
+
+  // Optional lightweight SSH snapshot fallback for bare hosts without node_exporter
+  if (mc.sshFallback !== false) {
+    const target = await sshArgsFor(alias);
+    const r = await runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...target, MON.SWEEP_STAGE1_CMD], { timeout: 22000 });
+    const parsed = MON.parseStage1(r.out, alias, {
+      group: (gMap.get(alias) || ['Без группы'])[0],
+      isProd: !!(hRec.tags || []).includes('prod'),
+      error: r.code ? firstLine(r.err) : '',
+    });
+    parsed.groups = gMap.get(alias) || [];
+    parsed.source = 'ssh';
+    monRuntime.snapshots[alias] = parsed;
+    if (parsed.up) MON.pushHistory(monRuntime.history, alias, parsed, now);
+    scheduleMonCacheSave();
+    return parsed;
+  }
+  return prev;
+}
+function evaluateMonAlerts() {
+  const mc = monCfg();
+  const snaps = Object.values(monRuntime.snapshots);
+  const res = MON.evaluateRules({
+    hostSnapshots: snaps,
+    rules: mc.rules,
+    prevState: monRuntime.ruleState,
+    silences: mc.silences,
+    now: Date.now(),
+  });
+  monRuntime.ruleState = res.nextState;
+  monRuntime.localAlerts = res.active;
+  for (const a of res.toNotify) {
+    const title = 'Ops Deck · ' + (a.isProd ? 'PROD ' : '') + a.host;
+    const body = a.name + ': ' + a.summary;
+    if (desktop && desktop.notification && desktop.notification.show) {
+      desktop.notification.show({ title, body, tag: a.id, group: 'monitoring' }).catch(() => {});
+    }
+  }
+}
+async function pollWatchlistHosts() {
+  const wl = (monCfg().watchlist || []).filter((h) => state.hosts && state.hosts[h]);
+  if (!wl.length) return;
+  for (const alias of wl.slice(0, 12)) {
+    try { await scrapeDirectHost(alias); } catch (e) { /* ignore */ }
+  }
+  evaluateMonAlerts();
+  render();
+}
+async function fetchVirtMap() {
+  const vs = (monCfg().virtSources || []).filter((s) => s.enabled !== false && s.url);
+  const all = [];
+  for (const src of vs) {
+    try {
+      const tok = await readToken('mon-virt-' + src.id).catch(() => null);
+      const req = MON.virtListReq(src, tok || '');
+      const r = await secretHttpRetryCert(src, req.method, req.url, { headers: req.headers, timeout: 15 });
+      if (r.ok) all.push(...MON.parseVirtVms(src.kind, r.json));
+    } catch (e) { /* skip unreachable virt API */ }
+  }
+  return all;
+}
+async function runFleetSweep({ hosts, title, groupName, onProgress }) {
+  if (monRuntime.sweeping) { note('Массовая проверка уже выполняется.', 4000); return null; }
+  const list = [...new Set((hosts || []).filter((h) => state.hosts && state.hosts[h]))];
+  if (!list.length) { note('Нет хостов для проверки.', 4000); return null; }
+  monRuntime.sweeping = true;
+  monRuntime.sweepAbort = false;
+  const gMap = hostGroupsMap();
+  const results = [];
+  const concurrency = 6;
+  let done1 = 0;
+
+  // Stage 1: fast parallel sweep across all target hosts (~100 VMs)
+  const queue = list.slice();
+  const worker = async () => {
+    while (queue.length && !monRuntime.sweepAbort) {
+      const alias = queue.shift();
+      const hRec = state.hosts[alias] || {};
+      const grp = groupName || (gMap.get(alias) || ['Без группы'])[0];
+      let res;
+      try {
+        const target = await sshArgsFor(alias);
+        const r = await runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...target, MON.SWEEP_STAGE1_CMD], { timeout: 22000 });
+        res = MON.parseStage1(r.out, alias, { group: grp, isProd: !!(hRec.tags || []).includes('prod'), error: r.code ? firstLine(r.err) : '' });
+      } catch (e) {
+        res = MON.parseStage1('', alias, { group: grp, isProd: !!(hRec.tags || []).includes('prod'), error: (e && e.message) || 'ошибка SSH' });
+      }
+      res.groups = gMap.get(alias) || [];
+      res.source = 'sweep';
+      monRuntime.snapshots[alias] = res;
+      if (res.up) MON.pushHistory(monRuntime.history, alias, res, Date.now());
+      results.push(res);
+      done1++;
+      if (onProgress) onProgress({ stage: 1, done: done1, total: list.length, current: alias, results });
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(concurrency, list.length) }, worker));
+
+  // Stage 2: deep dive ONLY on problematic hosts (logs + earliest error time + safe config checks + optional Virtualization API)
+  const bad = results.filter((r) => r.status !== 'ok' && !monRuntime.sweepAbort);
+  if (bad.length) {
+    const virtVms = await fetchVirtMap().catch(() => []);
+    let done2 = 0;
+    const q2 = bad.slice();
+    const w2 = async () => {
+      while (q2.length && !monRuntime.sweepAbort) {
+        const item = q2.shift();
+        if (virtVms.length) item.virt = MON.findVirtVm(virtVms, item.host, state.hosts[item.host]);
+        if (item.up) {
+          try {
+            const target = await sshArgsFor(item.host);
+            const cmd2 = MON.buildStage2Cmd(item);
+            const r2 = await runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=10', ...target, cmd2], { timeout: 25000 });
+            item.stage2 = MON.parseStage2(r2.out, (s) => HD.maskText(SL.mask(s)));
+          } catch (e) { /* keep stage1 */ }
+        }
+        done2++;
+        if (onProgress) onProgress({ stage: 2, done: done2, total: bad.length, current: item.host, results });
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(4, bad.length) }, w2));
+  }
+
+  monRuntime.sweeping = false;
+  monRuntime.lastSweep = { title: title || (groupName ? ('Проверка группы: ' + groupName) : 'Комплексная проверка всех хостов'), group: groupName || '', at: Date.now(), results };
+  evaluateMonAlerts();
+  scheduleMonCacheSave();
+  render();
+  return monRuntime.lastSweep;
+}
+function openMonitoringPage(opts = {}) {
+  pageTarget = $('page');
+  $('page').classList.add('on');
+  $('side').style.display = D().nav !== 'side' ? 'none' : '';
+  return monitoringPage(opts);
+}
+async function monitoringPage(startOpts = {}) {
+  let subTab = startOpts.tab || 'overview';
+  let selHost = startOpts.host || '';
+  let rangeMin = 60;
+  let viewMode = 'cards';
+  let groupFilter = '';
+  let searchQ = '';
+  let onlyBad = false;
+  let onlyProd = false;
+  let hostTimer = null;
+  let autoRefresh = false;
+
+  const stopHostTimer = () => { if (hostTimer) { clearInterval(hostTimer); hostTimer = null; } };
+
+  return modal((box, close) => {
+    box.style.cssText += ';max-height:none;height:100%;display:flex;flex-direction:column;gap:8px;overflow:hidden';
+    const top = el('div', 'bar'); top.style.cssText = 'justify-content:space-between;flex-wrap:wrap;gap:8px;flex:0 0 auto';
+    top.appendChild(el('div', 'od-title', 'Мониторинг и диагностика инфраструктуры'));
+    const navBar = el('div', 'bar'); navBar.style.flexWrap = 'wrap';
+    const clB = el('button', 'btn small', 'Закрыть'); clB.onclick = () => { stopHostTimer(); close(null); if (state.ui.mode !== 'hosts') setMode('hosts', true); };
+    top.append(navBar, clB);
+    box.appendChild(top);
+
+    const progBar = el('div', 'bar'); progBar.style.cssText = 'display:none;background:var(--panel);border:1px solid var(--accent);border-radius:8px;padding:6px 10px;align-items:center;gap:10px;flex:0 0 auto';
+    const progTxt = el('span', 'mono', ''); progTxt.style.flex = '1';
+    const stopSweepB = el('button', 'btn small danger', 'Стоп');
+    stopSweepB.onclick = () => { monRuntime.sweepAbort = true; note('Останавливаю проверку…', 3000); };
+    progBar.append(progTxt, stopSweepB);
+    box.appendChild(progBar);
+
+    const body = el('div'); body.style.cssText = 'flex:1;min-height:0;overflow:auto;display:flex;flex-direction:column;gap:8px';
+    box.appendChild(body);
+
+    const launchSweep = async (hosts, title, groupName) => {
+      progBar.style.display = 'flex';
+      progTxt.textContent = 'Запуск проверки (' + hosts.length + ' хостов)…';
+      await runFleetSweep({
+        hosts, title, groupName,
+        onProgress: (p) => {
+          progTxt.textContent = (p.stage === 1 ? 'Этап 1 (быстрый скан): ' : 'Этап 2 (глубокий разбор проблемных): ') + p.done + ' / ' + p.total + ' · ' + p.current;
+          if (subTab === 'overview') drawBody();
+        },
+      });
+      progBar.style.display = 'none';
+      note('Проверка завершена.', 4000);
+      draw();
+    };
+
+    const drawNav = () => {
+      navBar.textContent = '';
+      const activeCnt = monAllAlerts().filter((a) => !a.silenced).length;
+      for (const [id, lb] of [['overview', 'Обзор и массовая проверка'], ['host', 'Дашборд хоста'], ['alerts', 'Алерты и правила' + (activeCnt ? ' (' + activeCnt + ')' : '')], ['sources', 'Источники']]) {
+        const b = el('button', 'btn small' + (subTab === id ? ' primary' : ''), lb);
+        b.onclick = () => { stopHostTimer(); subTab = id; draw(); };
+        navBar.appendChild(b);
+      }
+    };
+
+    const drawBody = () => {
+      body.textContent = '';
+      const gMap = hostGroupsMap();
+      const allHosts = Object.keys(state.hosts || {}).sort();
+      const groups = [...new Set([...gMap.values()].flat())].sort();
+
+      if (subTab === 'overview') {
+        const sweepBar = el('div', 'bar'); sweepBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+        const allB = el('button', 'btn small primary', '::play Проверить все хосты (' + allHosts.length + ')');
+        allB.disabled = monRuntime.sweeping;
+        allB.onclick = async () => {
+          if (allHosts.length > 25 && !(await confirmBox('Проверить все хосты (' + allHosts.length + ')?', ['Пройдёт 2-фазная read-only проверка (пул 6 хостов): сначала быстрый скан, затем глубокий разбор только проблемных ВМ.'], 'Начать проверку'))) return;
+          launchSweep(allHosts, 'Комплексная проверка всех хостов', '');
+        };
+        const grpB = el('button', 'btn small', 'Проверить группу…');
+        grpB.disabled = monRuntime.sweeping;
+        grpB.onclick = async () => {
+          if (!groups.length) return note('В дереве хостов нет групп/папок.', 5000);
+          const picked = await pickFrom('Выберите группу хостов для проверки', groups);
+          if (!picked) return;
+          const hs = allHosts.filter((a) => (gMap.get(a) || []).includes(picked));
+          launchSweep(hs, 'Проверка группы: ' + picked, picked);
+        };
+        const promPollB = el('button', 'btn small', '::refresh Обновить Prometheus');
+        promPollB.onclick = async () => { note('Обновляю метрики и алерты Prometheus…', 3000); await pollPrometheusSources(); draw(); };
+        const htmlB = el('button', 'btn small', 'HTML-отчёт с вкладками');
+        htmlB.onclick = async () => {
+          const resList = (monRuntime.lastSweep && monRuntime.lastSweep.results) || Object.values(monRuntime.snapshots);
+          if (!resList.length) return note('Сначала запустите проверку хостов или обновите Prometheus.', 5000);
+          await desktop.fs.mkdir('~/.ops-deck/reports', { recursive: true }).catch(() => {});
+          const fp = await opsPath('reports/fleet-diag-' + Date.now() + '.html');
+          const html = MON.renderFleetHtmlReport({
+            title: (monRuntime.lastSweep && monRuntime.lastSweep.title) || 'Комплексная диагностика инфраструктуры',
+            results: resList,
+            alerts: monAllAlerts(),
+            maskFn: (s) => HD.maskText(SL.mask(s)),
+          });
+          await desktop.fs.writeFile(fp, html, 'utf8');
+          if (desktop.shell && desktop.shell.open) await desktop.shell.open(fp).catch(() => {});
+          copyText(fp); note('HTML-артефакт с вкладками сохранён: ' + fp, 6000);
+        };
+        const memB = el('button', 'btn small', 'Экспорт memory.md');
+        memB.onclick = async () => {
+          const resList = (monRuntime.lastSweep && monRuntime.lastSweep.results) || Object.values(monRuntime.snapshots);
+          if (!resList.length) return note('Сначала запустите проверку хостов.', 5000);
+          await desktop.fs.mkdir('~/.ops-deck/reports', { recursive: true }).catch(() => {});
+          const def = await opsPath('reports/memory-' + Date.now() + '.md');
+          const fp = await dialog({ title: 'Сохранить memory.md (инфраструктурный срез)', text: 'Опциональный файл контекста для команды и AI (секреты удалены).', value: def, ok: 'Сохранить' });
+          if (!fp) return;
+          const md = MON.renderInfraMemoryMd({ title: 'Инфраструктурный срез (memory.md)', results: resList, maskFn: (s) => HD.maskText(SL.mask(s)) });
+          await desktop.fs.writeFile(fp.trim(), md, 'utf8');
+          copyText(fp.trim()); note('memory.md сохранён: ' + fp.trim(), 5000);
+        };
+        sweepBar.append(allB, grpB, promPollB, htmlB, memB);
+        body.appendChild(sweepBar);
+
+        // Filter bar
+        const fltBar = el('div', 'bar'); fltBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+        const gSel = el('select'); gSel.appendChild(Object.assign(el('option', '', 'Все группы'), { value: '' }));
+        for (const g of groups) gSel.appendChild(Object.assign(el('option', '', g), { value: g }));
+        gSel.value = groupFilter; gSel.onchange = () => { groupFilter = gSel.value; drawBody(); };
+        const qIn = el('input'); qIn.placeholder = 'Поиск хоста, роли, ошибки…'; qIn.value = searchQ; qIn.style.cssText = 'flex:1;min-width:160px';
+        qIn.oninput = () => { searchQ = qIn.value; drawBody(); };
+        const bLb = el('label', 'chk'); const bCb = el('input'); bCb.type = 'checkbox'; bCb.checked = onlyBad; bCb.onchange = () => { onlyBad = bCb.checked; drawBody(); }; bLb.append(bCb, el('span', 't', 'Только с проблемами'));
+        const pLb = el('label', 'chk'); const pCb = el('input'); pCb.type = 'checkbox'; pCb.checked = onlyProd; pCb.onchange = () => { onlyProd = pCb.checked; drawBody(); }; pLb.append(pCb, el('span', 't', 'Только prod'));
+        const vwB = el('button', 'btn small', viewMode === 'cards' ? 'Таблица' : 'Карточки'); vwB.onclick = () => { viewMode = viewMode === 'cards' ? 'table' : 'cards'; drawBody(); };
+        fltBar.append(gSel, qIn, bLb, pLb, vwB);
+        body.appendChild(fltBar);
+
+        // KPI strip
+        const rows = allHosts.map((al) => {
+          const hRec = state.hosts[al] || {};
+          const sn = monRuntime.snapshots[al] || { host: al, status: 'unknown', up: null, cpuPct: null, ramPct: null, diskMax: null, load1: null, roles: [], problems: [] };
+          const hGroups = gMap.get(al) || ['Без группы'];
+          return { alias: al, isProd: !!(hRec.tags || []).includes('prod'), groups: hGroups, group: hGroups[0], snap: sn };
+        }).filter((x) => {
+          if (groupFilter && !x.groups.includes(groupFilter)) return false;
+          if (onlyProd && !x.isProd) return false;
+          if (onlyBad && (x.snap.status === 'ok' || x.snap.status === 'unknown')) return false;
+          if (searchQ) {
+            const hay = [x.alias, x.group, ...(x.snap.roles || []), ...(x.snap.problems || []).map((p) => p.text)].join(' ').toLowerCase();
+            if (!hay.includes(searchQ.toLowerCase())) return false;
+          }
+          return true;
+        });
+        const rank = { down: 4, critical: 3, warning: 2, ok: 1, unknown: 0 };
+        rows.sort((a, b) => (rank[b.snap.status] - rank[a.snap.status]) || (b.isProd - a.isProd) || a.alias.localeCompare(b.alias));
+
+        const kpi = el('div', 'dg-kpis');
+        const cDown = rows.filter((x) => x.snap.status === 'down').length;
+        const cCrit = rows.filter((x) => x.snap.status === 'critical').length;
+        const cWarn = rows.filter((x) => x.snap.status === 'warning').length;
+        const cOk = rows.filter((x) => x.snap.status === 'ok').length;
+        const mkK = (k, v, s) => { const d = el('div', 'dg-kpi'); d.append(el('div', 'k', k), el('div', 'v', String(v)), el('div', 's', s)); return d; };
+        kpi.append(mkK('Хостов по фильтру', rows.length, 'из ' + allHosts.length), mkK('Down / Критично', cDown + ' / ' + cCrit, 'требуют внимания'), mkK('Предупреждения', cWarn, 'ресурсы / NTP'), mkK('В норме (OK)', cOk, 'проверено: ' + (cDown + cCrit + cWarn + cOk)));
+        body.appendChild(kpi);
+
+        const wlSet = new Set(monCfg().watchlist || []);
+        const toggleWl = (al) => {
+          const mc = monCfg();
+          if (wlSet.has(al)) { mc.watchlist = mc.watchlist.filter((x) => x !== al); }
+          else {
+            if (mc.watchlist.length >= 10) note('В Watchlist уже более 10 хостов: для большого флота лучше использовать Prometheus или массовую проверку по кнопке.', 7000);
+            mc.watchlist.push(al);
+          }
+          save(); drawBody();
+        };
+
+        if (viewMode === 'table') {
+          const tb = el('table', 'dg-table');
+          const hr = el('tr'); for (const h of ['Хост', 'Группа', 'Статус', 'CPU', 'RAM', 'Диск', 'Роли / контейнеры', 'Проблемы', '★']) hr.appendChild(el('th', '', h)); tb.appendChild(hr);
+          for (const x of rows.slice(0, 200)) {
+            const s = x.snap;
+            const tr = el('tr'); tr.style.cursor = 'pointer';
+            tr.onclick = () => { selHost = x.alias; subTab = 'host'; draw(); };
+            const hTd = el('td', 'mono', x.alias); if (x.isProd) hTd.append(' ', el('span', 'tag prod', 'prod'));
+            const stCls = s.status === 'ok' ? 'ok' : s.status === 'warning' ? 'warn' : (s.status === 'critical' || s.status === 'down') ? 'err' : '';
+            const stTd = el('td'); stTd.appendChild(el('span', 'dg-pill ' + stCls, s.status === 'unknown' ? 'не проверен' : s.status.toUpperCase()));
+            const wlTd = el('td'); const wb = el('button', 'btn small ghost', wlSet.has(x.alias) ? '★' : '☆'); wb.title = 'Watchlist (фоновый опрос 1 хоста)'; wb.onclick = (e) => { e.stopPropagation(); toggleWl(x.alias); }; wlTd.appendChild(wb);
+            tr.append(hTd, el('td', '', x.group), stTd, el('td', 'mono', s.cpuPct != null ? s.cpuPct + '%' : '-'), el('td', 'mono', s.ramPct != null ? s.ramPct + '%' : '-'), el('td', 'mono', s.diskMax != null ? s.diskMax + '%' : '-'), el('td', 'od-sub', (s.roles || []).join(', ')), el('td', 'od-sub', (s.problems || []).map((p) => p.text).join('; ').slice(0, 120)), wlTd);
+            tb.appendChild(tr);
+          }
+          body.appendChild(tb);
+        } else {
+          const grid = el('div'); grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:8px';
+          for (const x of rows.slice(0, 150)) {
+            const s = x.snap;
+            const card = el('div', 'dg-kpi'); card.style.cssText = 'cursor:pointer;gap:6px';
+            card.onclick = () => { selHost = x.alias; subTab = 'host'; draw(); };
+            const ch = el('div', 'bar'); ch.style.justifyContent = 'space-between';
+            const left = el('div', 'bar'); left.append(el('b', 'mono', x.alias), ...(x.isProd ? [el('span', 'tag prod', 'prod')] : []));
+            const stCls = s.status === 'ok' ? 'ok' : s.status === 'warning' ? 'warn' : (s.status === 'critical' || s.status === 'down') ? 'err' : '';
+            const right = el('div', 'bar');
+            const wb = el('button', 'btn small ghost', wlSet.has(x.alias) ? '★' : '☆'); wb.title = 'Watchlist'; wb.onclick = (e) => { e.stopPropagation(); toggleWl(x.alias); };
+            right.append(el('span', 'dg-pill ' + stCls, s.status === 'unknown' ? 'нет данных' : s.status.toUpperCase()), wb);
+            ch.append(left, right); card.appendChild(ch);
+            card.appendChild(el('div', 'od-sub', x.group + (s.roles && s.roles.length ? ' · ' + s.roles.slice(0, 4).join(', ') : '')));
+            const hist = MON.sliceHistory(monRuntime.history, x.alias, rangeMin, Date.now());
+            const mRow = el('div', 'bar'); mRow.style.cssText = 'justify-content:space-between;font-size:11.5px';
+            mRow.append(el('span', 'mono', 'CPU ' + (s.cpuPct != null ? s.cpuPct + '%' : '-')), el('span', 'mono', 'RAM ' + (s.ramPct != null ? s.ramPct + '%' : '-')), el('span', 'mono', 'Disk ' + (s.diskMax != null ? s.diskMax + '%' : '-')));
+            if (hist.length >= 2) { const sp = el('span'); sp.innerHTML = MON.renderSparkline(hist.map((p) => p.cpu), { width: 64, height: 18, max: 100 }); mRow.appendChild(sp); }
+            card.appendChild(mRow);
+            if (s.problems && s.problems.length) {
+              const prEl = el('div', 'od-sub', s.problems.slice(0, 2).map((p) => p.text).join(' · '));
+              prEl.style.color = s.status === 'warning' ? 'var(--warn)' : 'var(--err)';
+              card.appendChild(prEl);
+            }
+            grid.appendChild(card);
+          }
+          body.appendChild(grid);
+        }
+        return;
+      }
+
+      if (subTab === 'host') {
+        if (!selHost || !state.hosts[selHost]) selHost = allHosts[0] || '';
+        const hBar = el('div', 'bar'); hBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+        const backB = el('button', 'btn small', '← Обзор'); backB.onclick = () => { stopHostTimer(); subTab = 'overview'; draw(); };
+        const hSel = el('select');
+        for (const h of allHosts) hSel.appendChild(Object.assign(el('option', '', h), { value: h }));
+        hSel.value = selHost;
+        hSel.onchange = () => { stopHostTimer(); selHost = hSel.value; drawBody(); };
+        const rSel = el('select');
+        for (const [m, t] of [[15, '15 мин'], [60, '1 час'], [360, '6 часов'], [1440, '24 часа']]) rSel.appendChild(Object.assign(el('option', '', t), { value: String(m) }));
+        rSel.value = String(rangeMin); rSel.onchange = () => { rangeMin = Number(rSel.value) || 60; drawHostCharts(); };
+        const refB = el('button', 'btn small primary', '::refresh Опросить сейчас');
+        const autoL = el('label', 'chk'); const autoC = el('input'); autoC.type = 'checkbox'; autoC.checked = autoRefresh;
+        autoL.append(autoC, el('span', 't', 'Авто (20 с)'));
+        const bTerm = el('button', 'btn small', 'Терминал'); bTerm.onclick = () => openSsh(selHost);
+        const bDock = el('button', 'btn small', 'Docker'); bDock.onclick = () => dockerDialog(selHost);
+        const bLogs = el('button', 'btn small', 'Логи'); bLogs.onclick = () => openSystemdLogsPage({ host: selHost, tab: 'logs' });
+        const bDiag = el('button', 'btn small', 'Диагностика'); bDiag.onclick = () => diagnoseHost(selHost);
+        const bRca = el('button', 'btn small', 'RCA');
+        const bRpt = el('button', 'btn small', 'Отчёт');
+        hBar.append(backB, hSel, rSel, refB, autoL, bTerm, bDock, bLogs, bDiag, bRca, bRpt);
+        body.appendChild(hBar);
+
+        const chartsWrap = el('div'); chartsWrap.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:10px';
+        const extraWrap = el('div'); extraWrap.style.cssText = 'display:flex;flex-direction:column;gap:8px';
+        body.append(chartsWrap, extraWrap);
+
+        const drawHostCharts = async () => {
+          chartsWrap.textContent = ''; extraWrap.textContent = '';
+          if (!selHost) { chartsWrap.appendChild(el('div', 'od-sub', 'Нет хостов в инвентори.')); return; }
+          const sn = monRuntime.snapshots[selHost] || {};
+          let hist = MON.sliceHistory(monRuntime.history, selHost, rangeMin, Date.now());
+          // If matched to Prometheus, pull query_range for true historical charts
+          let promSeries = null;
+          if (sn.promSourceId && sn.promInstance) {
+            const pSrc = monCfg().sources.find((s) => s.id === sn.promSourceId);
+            if (pSrc) {
+              const endS = Math.floor(Date.now() / 1000);
+              const startS = endS - rangeMin * 60;
+              const stepS = Math.max(15, Math.floor((rangeMin * 60) / 80));
+              const qs = MON.hostPromQueries(sn.promInstance);
+              const [cR, rR, drR, dwR, nrR, ntR] = await Promise.all([
+                monHttp(pSrc, 'GET', MON.promRangeUrl(pSrc.url, qs.cpu, startS, endS, stepS)),
+                monHttp(pSrc, 'GET', MON.promRangeUrl(pSrc.url, qs.ram, startS, endS, stepS)),
+                monHttp(pSrc, 'GET', MON.promRangeUrl(pSrc.url, qs.diskRead, startS, endS, stepS)),
+                monHttp(pSrc, 'GET', MON.promRangeUrl(pSrc.url, qs.diskWrite, startS, endS, stepS)),
+                monHttp(pSrc, 'GET', MON.promRangeUrl(pSrc.url, qs.netRx, startS, endS, stepS)),
+                monHttp(pSrc, 'GET', MON.promRangeUrl(pSrc.url, qs.netTx, startS, endS, stepS)),
+              ]);
+              const firstPts = (res) => { const m = MON.parsePromMatrix(res.json); return m.length ? m[0].points : []; };
+              promSeries = { cpu: firstPts(cR), ram: firstPts(rR), dr: firstPts(drR), dw: firstPts(dwR), nr: firstPts(nrR), nt: firstPts(ntR) };
+            }
+          }
+          const mkCard = (title, svg, sub) => {
+            const c = el('div', 'panel'); c.style.cssText = 'padding:10px;display:flex;flex-direction:column;gap:4px';
+            const hh = el('div', 'bar'); hh.style.justifyContent = 'space-between';
+            hh.append(el('b', '', title), el('span', 'od-sub mono', sub || ''));
+            const d = el('div'); d.innerHTML = svg;
+            c.append(hh, d); return c;
+          };
+          const cpuPts = promSeries && promSeries.cpu.length ? promSeries.cpu : hist.filter((p) => p.cpu != null).map((p) => ({ ts: p.ts, value: p.cpu }));
+          const ramPts = promSeries && promSeries.ram.length ? promSeries.ram : hist.filter((p) => p.ram != null).map((p) => ({ ts: p.ts, value: p.ram }));
+          const swapPts = hist.filter((p) => p.swap != null).map((p) => ({ ts: p.ts, value: p.swap }));
+          const drPts = promSeries && promSeries.dr.length ? promSeries.dr : hist.map((p) => ({ ts: p.ts, value: p.diskReadBps || 0 }));
+          const dwPts = promSeries && promSeries.dw.length ? promSeries.dw : hist.map((p) => ({ ts: p.ts, value: p.diskWriteBps || 0 }));
+          const nrPts = promSeries && promSeries.nr.length ? promSeries.nr : hist.map((p) => ({ ts: p.ts, value: p.netRxBps || 0 }));
+          const ntPts = promSeries && promSeries.nt.length ? promSeries.nt : hist.map((p) => ({ ts: p.ts, value: p.netTxBps || 0 }));
+
+          chartsWrap.append(
+            mkCard('CPU (%)', MON.renderSvgChart([{ name: 'CPU', points: cpuPts, color: 'var(--accent)', fill: true }], { max: 100, unit: '%' }), sn.cpuPct != null ? sn.cpuPct + '% · load ' + (sn.load1 ?? '-') : ''),
+            mkCard('RAM и Swap (%)', MON.renderSvgChart([{ name: 'RAM', points: ramPts, color: 'var(--accent)', fill: true }, { name: 'Swap', points: swapPts, color: 'var(--warn)' }], { max: 100, unit: '%' }), sn.ramPct != null ? sn.ramPct + '%' : ''),
+            mkCard('Диск I/O (Read / Write)', MON.renderSvgChart([{ name: 'Read', points: drPts, color: 'var(--accent)' }, { name: 'Write', points: dwPts, color: 'var(--warn)' }], { fmtY: MON.fmtRate }), sn.diskMax != null ? ('Макс. раздел: ' + sn.diskMax + '%') : ''),
+            mkCard('Сеть (Rx / Tx)', MON.renderSvgChart([{ name: 'Rx', points: nrPts, color: 'var(--accent)' }, { name: 'Tx', points: ntPts, color: 'var(--warn)' }], { fmtY: MON.fmtRate }), ''),
+          );
+
+          // Disk partitions + Containers (cAdvisor / Stage1 Docker)
+          if (sn.disks && sn.disks.length) {
+            extraWrap.appendChild(el('div', 'dg-sec', 'Разделы дисков'));
+            const dRow = el('div', 'bar'); dRow.style.flexWrap = 'wrap';
+            for (const d of sn.disks.slice(0, 8)) dRow.appendChild(el('span', 'tag mono', d.mount + ': ' + d.usedPct + '%'));
+            extraWrap.appendChild(dRow);
+          }
+          const cands = monRuntime.cadContainers[selHost] || sn.containers || [];
+          extraWrap.appendChild(el('div', 'dg-sec', 'Контейнеры на хосте (' + cands.length + ')'));
+          if (!cands.length) {
+            extraWrap.appendChild(el('div', 'od-sub', 'Данных cAdvisor/Docker нет. Нажмите «Опросить сейчас».'));
+          } else {
+            const tb = el('table', 'dg-table');
+            const hr = el('tr'); for (const h of ['Контейнер', 'CPU %', 'RAM / Limit', 'Сеть / статус', 'Действия']) hr.appendChild(el('th', '', h)); tb.appendChild(hr);
+            for (const c of cands.slice(0, 40)) {
+              const tr = el('tr');
+              const actTd = el('td');
+              const dB = el('button', 'btn small', 'Диагностика'); dB.onclick = () => diagnoseContainerDialog(selHost, c.name);
+              const lB = el('button', 'btn small', 'Логи'); lB.onclick = () => openSystemdLogsPage({ host: selHost, tab: 'logs', source: { kind: 'docker', container: c.name, label: 'docker: ' + c.name } });
+              actTd.append(dB, ' ', lB);
+              tr.append(
+                el('td', 'mono', c.name),
+                el('td', 'mono', c.cpuPct != null ? c.cpuPct + '%' : '-'),
+                el('td', 'mono', c.memBytes ? (MON.fmtBytes(c.memBytes) + (c.memLimitBytes ? ' / ' + MON.fmtBytes(c.memLimitBytes) + ' (' + c.memPct + '%)' : '')) : (c.state || '-')),
+                el('td', 'od-sub', c.netRxBps !== undefined ? ('↓' + MON.fmtRate(c.netRxBps) + ' ↑' + MON.fmtRate(c.netTxBps)) : (c.status || '')),
+                actTd
+              );
+              tb.appendChild(tr);
+            }
+            extraWrap.appendChild(tb);
+          }
+
+          // Quick PromQL panel if any Prometheus source exists
+          const proms = monCfg().sources.filter((s) => s.kind === 'prometheus' && s.url);
+          if (proms.length) {
+            extraWrap.appendChild(el('div', 'dg-sec', 'Быстрые PromQL-запросы'));
+            const pBar = el('div', 'bar'); pBar.style.flexWrap = 'wrap';
+            const pSel = el('select'); for (const p of proms) pSel.appendChild(Object.assign(el('option', '', p.name), { value: p.id }));
+            const pIn = el('input'); pIn.style.cssText = 'flex:1;min-width:220px'; pIn.placeholder = 'PromQL, например up == 0';
+            const pRun = el('button', 'btn small primary', 'Выполнить');
+            pBar.append(pSel, pIn, pRun);
+            const preBar = el('div', 'bar'); preBar.style.flexWrap = 'wrap';
+            for (const pr of MON.PROMQL_PRESETS) {
+              const pb = el('button', 'btn small', pr.title);
+              pb.onclick = () => { pIn.value = pr.query; execPromql(); };
+              preBar.appendChild(pb);
+            }
+            const pOut = el('pre', 'mono'); pOut.style.cssText = 'margin:0;padding:8px;background:var(--term);border:1px solid var(--line);border-radius:6px;max-height:200px;overflow:auto;font-size:11.5px;white-space:pre-wrap';
+            const execPromql = async () => {
+              const src = proms.find((x) => x.id === pSel.value) || proms[0];
+              if (!pIn.value.trim()) return;
+              pOut.textContent = 'Выполняю PromQL…';
+              const r = await monHttp(src, 'GET', MON.promQueryUrl(src.url, pIn.value.trim()));
+              if (!r.ok) { pOut.textContent = 'Ошибка: ' + (r.error || r.status); return; }
+              const vec = MON.parsePromVector(r.json);
+              pOut.textContent = vec.length ? vec.slice(0, 60).map((x) => JSON.stringify(x.metric) + '  =>  ' + x.value).join('\n') : 'Пустой результат.';
+            };
+            pRun.onclick = execPromql; pIn.onkeydown = (e) => { if (e.key === 'Enter') execPromql(); };
+            extraWrap.append(pBar, preBar, pOut);
+          }
+
+          bRca.onclick = () => openRcaDialog({
+            kind: 'monitoring', title: 'Мониторинг · ' + selHost, host: selHost,
+            problems: sn.problems || [],
+            summaryLines: ['CPU: ' + (sn.cpuPct ?? 'n/a') + '%, RAM: ' + (sn.ramPct ?? 'n/a') + '%, Disk max: ' + (sn.diskMax ?? 'n/a') + '%, Load: ' + (sn.load1 ?? 'n/a')],
+            logs: sn.stage2 && sn.stage2.sections ? sn.stage2.sections.map((s) => '[' + s.key + ']\n' + s.text).join('\n\n') : '',
+          });
+          bRpt.onclick = () => incidentReportDialog({
+            title: 'Инцидент мониторинга: ' + selHost, host: selHost,
+            hostDiag: (sn.problems || []).map((p) => '- ' + p.text).join('\n'),
+            logExcerpts: sn.stage2 && sn.stage2.sections ? sn.stage2.sections.map((s) => '[' + s.key + ']\n' + s.text).join('\n\n') : '',
+          });
+        };
+        refB.onclick = async () => {
+          if (!selHost) return;
+          refB.disabled = true;
+          try { await scrapeDirectHost(selHost); evaluateMonAlerts(); render(); await drawHostCharts(); }
+          catch (e) { note('Ошибка опроса: ' + e.message, 8000); }
+          finally { refB.disabled = false; }
+        };
+        autoC.onchange = () => {
+          autoRefresh = autoC.checked;
+          stopHostTimer();
+          if (autoRefresh && selHost) hostTimer = setInterval(() => { scrapeDirectHost(selHost).then(() => drawHostCharts()).catch(() => {}); }, 20000);
+        };
+        drawHostCharts();
+        return;
+      }
+
+      if (subTab === 'alerts') {
+        const mc = monCfg();
+        const alerts = monAllAlerts();
+        body.appendChild(el('div', 'dg-sec', 'Активные алерты (' + alerts.length + ')'));
+        if (!alerts.length) body.appendChild(el('div', 'od-sub', 'Активных алертов нет.'));
+        for (const a of alerts) {
+          const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:6px 8px;flex-wrap:wrap;border:1px solid var(--line);border-radius:6px';
+          const p = el('span', 'dg-pill ' + (a.severity === 'critical' ? 'err' : 'warn'), a.severity);
+          const info = el('div'); info.style.flex = '1';
+          info.append(el('div', '', (a.host || a.instance || '-') + ' · ' + a.name + (a.silenced ? ' (заглушён)' : '')), el('div', 'od-sub', a.summary));
+          const silSel = el('select');
+          for (const [min, lb] of [[0, 'Заглушить…'], [15, '15 мин'], [60, '1 час'], [1440, '24 часа']]) silSel.appendChild(Object.assign(el('option', '', lb), { value: String(min) }));
+          silSel.onchange = () => {
+            const m = Number(silSel.value); if (!m) return;
+            mc.silences = mc.silences.filter((s) => s.key !== a.id);
+            mc.silences.push({ key: a.id, until: Date.now() + m * 60000 });
+            save(); draw();
+          };
+          const bT = a.host && state.hosts[a.host] ? el('button', 'btn small', 'Терминал') : null; if (bT) bT.onclick = () => openSsh(a.host);
+          const bD = a.host && state.hosts[a.host] ? el('button', 'btn small', 'Docker') : null; if (bD) bD.onclick = () => dockerDialog(a.host);
+          const bR = el('button', 'btn small primary', 'RCA'); bR.onclick = () => openRcaDialog({ kind: 'alert', title: a.name + ' · ' + (a.host || ''), host: a.host || '', problems: [{ level: 'error', text: a.name + ': ' + a.summary }] });
+          r.append(p, ...(a.isProd ? [el('span', 'tag prod', 'prod')] : []), info, silSel, ...(bT ? [bT] : []), ...(bD ? [bD] : []), bR);
+          body.appendChild(r);
+        }
+
+        body.appendChild(el('div', 'dg-sec', 'Локальные пороговые правила (' + mc.rules.length + ')'));
+        for (const rule of mc.rules) {
+          const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:5px 8px;flex-wrap:wrap';
+          const en = el('input'); en.type = 'checkbox'; en.checked = rule.enabled !== false; en.onchange = () => { rule.enabled = en.checked; save(); };
+          const nm = el('span', '', rule.name); nm.style.cssText = 'min-width:220px;font-weight:600';
+          const thIn = el('input'); thIn.type = 'number'; thIn.value = String(rule.threshold); thIn.style.width = '72px'; thIn.title = 'Порог'; thIn.onchange = () => { rule.threshold = Number(thIn.value) || rule.threshold; save(); };
+          const forIn = el('input'); forIn.type = 'number'; forIn.value = String(rule.forMin || 0); forIn.style.width = '64px'; forIn.title = 'Минут подряд (for)'; forIn.onchange = () => { rule.forMin = Math.max(0, Number(forIn.value) || 0); save(); };
+          const npL = el('label', 'chk'); const npC = el('input'); npC.type = 'checkbox'; npC.checked = !!rule.notifyNonProd; npC.onchange = () => { rule.notifyNonProd = npC.checked; save(); }; npL.append(npC, el('span', 't', 'Тост non-prod'));
+          r.append(en, nm, el('span', 'od-sub', 'порог:'), thIn, el('span', 'od-sub', 'мин:'), forIn, npL);
+          body.appendChild(r);
+        }
+        return;
+      }
+
+      // Tab: Sources (Prometheus / Alertmanager / Exporters / Virtualization API)
+      const mc = monCfg();
+      const addSrc = async (existing) => {
+        const s = existing ? Object.assign({}, existing) : { kind: 'prometheus', name: '', url: '', authType: 'none', user: '', jumpHost: '', enabled: true };
+        const ok = await modal((b2, c2) => {
+          b2.appendChild(el('div', 'od-title', existing ? 'Изменить источник' : 'Добавить Prometheus / Alertmanager'));
+          const kS = el('select'); for (const [v, t] of [['prometheus', 'Prometheus'], ['alertmanager', 'Alertmanager']]) kS.appendChild(Object.assign(el('option', '', t), { value: v })); kS.value = s.kind; labeled(b2, 'Тип', kS);
+          const nm = labeled(b2, 'Название', el('input')); nm.value = s.name || '';
+          const ur = labeled(b2, 'URL', el('input'), 'Например https://prometheus.example.internal'); ur.value = s.url || '';
+          const at = el('select'); for (const [v, t] of [['none', 'Без авторизации'], ['bearer', 'Bearer token'], ['basic', 'Basic auth']]) at.appendChild(Object.assign(el('option', '', t), { value: v })); at.value = s.authType || 'none'; labeled(b2, 'Авторизация', at);
+          const us = labeled(b2, 'Логин (для Basic)', el('input')); us.value = s.user || '';
+          const pw = labeled(b2, 'Токен / пароль (хранится зашифрованно)', el('input')); pw.type = 'password';
+          const jS = el('select'); jS.appendChild(Object.assign(el('option', '', 'Прямое подключение'), { value: '' })); for (const h of allHosts) jS.appendChild(Object.assign(el('option', '', 'Через SSH jump-хост: ' + h), { value: h })); jS.value = s.jumpHost || ''; labeled(b2, 'Закрытый контур (SSH-туннель)', jS);
+          const f2 = el('div', 'od-foot'); const n2 = el('button', 'btn', 'Отмена'); n2.onclick = () => c2(false);
+          const o2 = el('button', 'btn primary', 'Сохранить');
+          o2.onclick = async () => {
+            if (!ur.value.trim()) return note('Укажите URL.', 4000);
+            const id = existing ? existing.id : ('prom-' + Date.now().toString(36));
+            const rec = { id, kind: kS.value, name: nm.value.trim() || kS.value, url: MON.normUrl(ur.value), authType: at.value, user: us.value.trim(), jumpHost: jS.value, certPem: s.certPem || '', certFp: s.certFp || '', enabled: true };
+            if (existing) Object.assign(existing, rec); else mc.sources.push(rec);
+            if (pw.value.trim()) await saveToken('mon-' + id, pw.value.trim()).catch(() => {});
+            save(); c2(true);
+          };
+          f2.append(n2, o2); b2.appendChild(f2);
+        }, 560);
+        if (ok) drawBody();
+      };
+      const addVirt = async (existing) => {
+        const s = existing ? Object.assign({}, existing) : { kind: 'proxmox', name: '', url: '', enabled: true };
+        const ok = await modal((b2, c2) => {
+          b2.appendChild(el('div', 'od-title', existing ? 'Изменить API виртуализации' : 'Подключить API виртуализации (Этап 2)'));
+          const kS = el('select'); for (const v of Object.values(MON.VIRT_KINDS)) kS.appendChild(Object.assign(el('option', '', v.title), { value: v.id })); kS.value = s.kind; labeled(b2, 'Платформа', kS);
+          const nm = labeled(b2, 'Название', el('input')); nm.value = s.name || '';
+          const ur = labeled(b2, 'URL API', el('input'), 'Например https://pve.example.internal:8006'); ur.value = s.url || '';
+          const tok = labeled(b2, 'API-токен / Session ID (хранится зашифрованно)', el('input'), 'Для Proxmox: user@pam!tokenid=secret'); tok.type = 'password';
+          const f2 = el('div', 'od-foot'); const n2 = el('button', 'btn', 'Отмена'); n2.onclick = () => c2(false);
+          const o2 = el('button', 'btn primary', 'Сохранить');
+          o2.onclick = async () => {
+            if (!ur.value.trim()) return note('Укажите URL.', 4000);
+            const id = existing ? existing.id : ('virt-' + Date.now().toString(36));
+            const rec = { id, kind: kS.value, name: nm.value.trim() || kS.value, url: MON.normUrl(ur.value), certPem: s.certPem || '', certFp: s.certFp || '', enabled: true };
+            if (existing) Object.assign(existing, rec); else mc.virtSources.push(rec);
+            if (tok.value.trim()) await saveToken('mon-virt-' + id, tok.value.trim()).catch(() => {});
+            save(); c2(true);
+          };
+          f2.append(n2, o2); b2.appendChild(f2);
+        }, 540);
+        if (ok) drawBody();
+      };
+
+      const sHd = el('div', 'bar'); sHd.append(el('b', '', 'Серверы Prometheus и Alertmanager'), Object.assign(el('button', 'btn small primary', '::plus Добавить сервер…'), { onclick: () => addSrc(null) }));
+      body.appendChild(sHd);
+      if (!mc.sources.length) body.appendChild(el('div', 'od-sub', 'Серверы Prometheus/Alertmanager не добавлены.'));
+      for (const s of mc.sources) {
+        const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:5px 8px;flex-wrap:wrap';
+        const ed = el('button', 'btn small', 'Изменить'); ed.onclick = () => addSrc(s);
+        const dl = el('button', 'btn small', 'Удалить'); dl.onclick = () => { mc.sources = mc.sources.filter((x) => x !== s); deleteToken('mon-' + s.id).catch(() => {}); save(); drawBody(); };
+        r.append(el('span', 'tag', s.kind), el('span', 'name', s.name), el('span', 'n mono', s.url + (s.jumpHost ? ' (via ' + s.jumpHost + ')' : '')), ed, dl);
+        body.appendChild(r);
+      }
+
+      body.appendChild(el('div', 'dg-sec', 'Прямой опрос экспортеров (node_exporter / cAdvisor / SSH)'));
+      const dBar = el('div', 'bar'); dBar.style.flexWrap = 'wrap';
+      const npIn = el('input'); npIn.type = 'number'; npIn.value = String(mc.nodePort || 9100); npIn.style.width = '90px'; npIn.onchange = () => { mc.nodePort = Number(npIn.value) || 9100; save(); };
+      const cpIn = el('input'); cpIn.type = 'number'; cpIn.value = String(mc.cadvisorPort || 8080); cpIn.style.width = '90px'; cpIn.onchange = () => { mc.cadvisorPort = Number(cpIn.value) || 8080; save(); };
+      const sshL = el('label', 'chk'); const sshC = el('input'); sshC.type = 'checkbox'; sshC.checked = mc.directViaSsh !== false; sshC.onchange = () => { mc.directViaSsh = sshC.checked; save(); }; sshL.append(sshC, el('span', 't', 'Через SSH curl 127.0.0.1 (без открытия портов наружу)'));
+      const fbL = el('label', 'chk'); const fbC = el('input'); fbC.type = 'checkbox'; fbC.checked = mc.sshFallback !== false; fbC.onchange = () => { mc.sshFallback = fbC.checked; save(); }; fbL.append(fbC, el('span', 't', 'SSH-снимок для хостов без экспортеров'));
+      dBar.append(el('span', 'od-sub', 'node_exporter:'), npIn, el('span', 'od-sub', 'cAdvisor:'), cpIn, sshL, fbL);
+      body.appendChild(dBar);
+
+      const vHd = el('div', 'bar'); vHd.style.marginTop = '6px'; vHd.append(el('b', '', 'API виртуализации (Proxmox / vSphere / Generic, для Этапа 2)'), Object.assign(el('button', 'btn small', '::plus Подключить виртуализацию…'), { onclick: () => addVirt(null) }));
+      body.appendChild(vHd);
+      for (const v of mc.virtSources) {
+        const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:5px 8px;flex-wrap:wrap';
+        const ed = el('button', 'btn small', 'Изменить'); ed.onclick = () => addVirt(v);
+        const dl = el('button', 'btn small', 'Удалить'); dl.onclick = () => { mc.virtSources = mc.virtSources.filter((x) => x !== v); deleteToken('mon-virt-' + v.id).catch(() => {}); save(); drawBody(); };
+        r.append(el('span', 'tag', v.kind), el('span', 'name', v.name), el('span', 'n mono', v.url), ed, dl);
+        body.appendChild(r);
+      }
+    };
+
+    const draw = () => { drawNav(); drawBody(); };
+    draw();
+    if (startOpts.autoSweepHosts && startOpts.autoSweepHosts.length) {
+      setTimeout(() => launchSweep(startOpts.autoSweepHosts, 'Проверка группы: ' + (startOpts.autoSweepGroup || ''), startOpts.autoSweepGroup || ''), 100);
+    }
+  }, 1200);
+}
+/* ---------- Unified AI Broker Audit Log (~/.ops-deck/audit/) & Revoke All Grants ---------- */
+const AUDIT_DIR = '~/.ops-deck/audit';
+const auditMask = (s) => HD.maskText(SL.mask(String(s || '')));
+function auditRetentionDays() {
+  const n = Number(cfg().auditRetentionDays);
+  return n > 0 ? n : AUD.DEFAULT_RETENTION_DAYS;
+}
+function inferAiMeta(req) {
+  const r = req || {};
+  let provider = String(r.aiProvider || '').trim();
+  let session = String(r.session || '').trim();
+  if (!provider && r.cwd) {
+    const k = S.projectKey(r.cwd);
+    const match = tabs.find((t) => t.kind === 'claude' && t.cwd && S.projectKey(t.cwd) === k);
+    if (match) {
+      provider = match.providerId || 'claude';
+      session = session || match.title || r.cwd;
+    }
+  }
+  return { provider: provider || 'claude', session: session || String(r.cwd || '') };
+}
+async function writeAuditEntry(raw) {
+  try {
+    const entry = AUD.normalizeEntry(raw, auditMask);
+    await desktop.fs.mkdir(AUDIT_DIR, { recursive: true }).catch(() => {});
+    const fp = AUDIT_DIR + '/' + AUD.auditFileName(entry.ts);
+    await desktop.fs.appendFile(fp, JSON.stringify(entry) + '\n', 'utf8');
+  } catch (e) { /* never break broker on audit error */ }
+}
+async function pruneAuditFiles() {
+  try {
+    const files = (await desktop.fs.readdir(AUDIT_DIR).catch(() => [])).filter((f) => f.isFile).map((f) => f.name);
+    const expired = AUD.expiredAuditFiles(files, auditRetentionDays(), Date.now());
+    for (const f of expired) await desktop.fs.rm(AUDIT_DIR + '/' + f, { force: true }).catch(() => {});
+  } catch (e) { /* ignore */ }
+}
+async function readAuditEntries() {
+  const entries = [];
+  try {
+    const files = (await desktop.fs.readdir(AUDIT_DIR).catch(() => []))
+      .filter((f) => f.isFile && AUD.AUDIT_FILE_RE.test(f.name))
+      .map((f) => f.name)
+      .sort()
+      .slice(-90);
+    for (const f of files) {
+      const txt = await desktop.fs.readFile(AUDIT_DIR + '/' + f, 'utf8').catch(() => '');
+      if (txt) entries.push(...AUD.parseJsonl(txt));
+    }
+  } catch (e) { /* ignore */ }
+  // Include legacy journal.log records if any exist before audit/ existed
+  try {
+    const legacy = await desktop.fs.readFile(BROKER + '/journal.log', 'utf8');
+    const parsed = ACT.parseJournal(legacy.split('\n').slice(-2000).join('\n'));
+    const minJsonlTs = entries.length ? Math.min(...entries.map((x) => x.ts)) : Infinity;
+    for (const e of parsed) {
+      if (e.at >= minJsonlTs) continue;
+      entries.push(AUD.normalizeEntry({
+        id: 'legacy-' + e.at + '-' + e.kind,
+        ts: e.at,
+        broker: 'ops-deck-broker',
+        provider: e.by === 'Claude' ? 'claude' : 'user',
+        category: /^DOCKER/.test(e.kind) ? 'docker' : /^ANSIBLE/.test(e.kind) ? 'ansible' : /^INT-/.test(e.kind) ? 'gitlab' : 'host',
+        target: e.host || '',
+        action: e.kind.toLowerCase(),
+        verdict: e.outcome === 'выполнено' ? 'run' : 'deny',
+        status: e.outcome === 'выполнено' ? 'ok' : e.outcome === 'отклонено вами' ? 'refused' : 'denied',
+        command: e.text,
+      }));
+    }
+  } catch (e) { /* no legacy journal */ }
+  entries.sort((a, b) => b.ts - a.ts);
+  return entries;
+}
+function activeGrantsSummary() {
+  return AUD.countActiveGrants({
+    hostGrants: (state && state.ui && state.ui.grants) || [],
+    rememberedGrants: (state && state.ui && state.ui.pushGrants) || [],
+    now: Date.now(),
+  });
+}
+async function revokeAllActiveGrants(askConfirm = true) {
+  const sum = activeGrantsSummary();
+  if (!sum.total) { note('Активных разрешений AI нет.', 4000); return false; }
+  if (askConfirm) {
+    const ok = await confirmBox(
+      'Отозвать все активные доступы AI?',
+      [
+        'Будут мгновенно сняты все разрешения:',
+        'Доступы к хостам: ' + sum.hostCount,
+        'Запомненные разрешения (GitLab, Docker, Ansible): ' + sum.rememberedCount,
+        'После этого AI-агенты не смогут выполнять команды без нового разрешения.',
+      ],
+      'Отозвать все'
+    );
+    if (!ok) return false;
+  }
+  state.ui.grants = [];
+  state.ui.pushGrants = [];
+  save();
+  await publishGrants();
+  journal('REVOKE-ALL hosts=' + sum.hostCount + ' remembered=' + sum.rememberedCount);
+  writeAuditEntry({
+    broker: 'ops-deck-broker',
+    provider: 'user',
+    category: 'system',
+    target: 'all',
+    action: 'revoke_all',
+    verdict: 'deny',
+    status: 'ok',
+    command: 'Отозваны все активные доступы AI',
+    detail: 'Хосты: ' + sum.hostCount + ', запомненные разрешения: ' + sum.rememberedCount,
+  });
+  chrome();
+  note('Отозваны все активные доступы AI (' + sum.total + ').', 6000);
+  return true;
+}
+async function actionJournal() {
+  await pruneAuditFiles();
+  let all = await readAuditEntries();
+  return modal((box, close) => {
+    box.style.cssText += ';max-height:88vh';
+    const hd = el('div', 'bar'); hd.style.cssText = 'justify-content:space-between;align-items:center;gap:8px;flex-wrap:wrap';
+    hd.appendChild(el('div', 'od-title', 'Журнал действий AI и доступы'));
+    const grantStat = el('span', 'tag', '');
+    const revokeBtn = el('button', 'btn danger', '::shield Отозвать все активные доступы');
+    const rightHd = el('div', 'bar'); rightHd.append(grantStat, revokeBtn);
+    hd.appendChild(rightHd);
+    box.appendChild(hd);
+    box.appendChild(el('div', 'od-sub', 'Единый аудит вызовов через ops-deck-broker (хосты, Docker, Ansible, GitLab, GitHub, Jira, Trivy) и ops-deck-local (локальные модели). Секреты маскируются автоматически.'));
+
+    const updateGrantUi = () => {
+      const s = activeGrantsSummary();
+      grantStat.textContent = 'Активных разрешений: ' + s.total + ' (хосты: ' + s.hostCount + ', запомненные: ' + s.rememberedCount + ')';
+      revokeBtn.disabled = s.total === 0;
+    };
+    revokeBtn.onclick = async () => {
+      if (await revokeAllActiveGrants(true)) {
+        all = await readAuditEntries();
+        updateGrantUi();
+        draw();
+      }
+    };
+
+    const bar = el('div', 'bar'); bar.style.cssText = 'flex-wrap:wrap;gap:6px';
+    const q = el('input'); q.placeholder = 'Поиск: хост, интеграция, команда, сессия'; q.style.cssText = 'flex:1;min-width:180px'; q.setAttribute('aria-label', 'Поиск в журнале');
+    const mk = (opts) => { const x = el('select'); for (const [v, l] of opts) { const o = el('option', '', l); o.value = v; x.appendChild(o); } return x; };
+    const brokerSel = mk([['', 'Брокер: все'], ['ops-deck-broker', 'ops-deck-broker'], ['ops-deck-local', 'ops-deck-local']]);
+    const catSel = mk([['', 'Категория: все'], ['host', 'Хосты'], ['docker', 'Docker'], ['ansible', 'Ansible'], ['gitlab', 'GitLab'], ['github', 'GitHub'], ['jira', 'Jira'], ['trivy', 'Trivy'], ['local_llm', 'Локальные модели'], ['system', 'Система']]);
+    const verdSel = mk([['', 'Вердикт: все'], ['run', 'run (выполнено)'], ['ask', 'ask (подтверждено)'], ['deny', 'deny (запрещено/отклонено)']]);
+    const dy = mk([['1', 'за сутки'], ['7', 'за 7 дней'], ['30', 'за 30 дней'], ['0', 'всё']]); dy.value = '7';
+    bar.append(q, brokerSel, catSel, verdSel, dy);
+
+    const split = el('div'); split.style.cssText = 'display:grid;grid-template-columns:minmax(0,1fr) 340px;gap:10px;min-height:0;flex:1';
+    const list = el('div', 'panel'); list.style.cssText = 'display:flex;flex-direction:column;gap:3px;max-height:52vh;overflow:auto;font-size:12px;padding:6px';
+    const det = el('div', 'panel'); det.style.cssText = 'max-height:52vh;overflow:auto;padding:10px;font-size:12px;display:flex;flex-direction:column;gap:6px';
+    split.append(list, det);
+
+    const cnt = el('div', 'od-sub', '');
+    const retSel = mk([['7', 'Ротация: 7 дн.'], ['30', 'Ротация: 30 дн.'], ['90', 'Ротация: 90 дн.']]);
+    retSel.value = String(auditRetentionDays());
+    retSel.onchange = () => { cfg().auditRetentionDays = Number(retSel.value) || 30; save(); pruneAuditFiles(); note('Хранение аудита: ' + retSel.value + ' дн.', 3000); };
+    const manageBtn = el('button', 'btn', 'Доступы к хостам…'); manageBtn.onclick = async () => { await grantsDialog(); updateGrantUi(); chrome(); };
+    const cpTxt = el('button', 'btn', '::copy Копировать TXT');
+    const cpJson = el('button', 'btn', 'Экспорт JSON');
+    const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null);
+    const row = el('div', 'od-foot'); row.style.cssText = 'flex-wrap:wrap;gap:6px';
+    row.append(retSel, manageBtn, cpTxt, cpJson, cl);
+    box.append(bar, cnt, split, row);
+
+    let shown = [];
+    let selected = null;
+    const renderDetail = () => {
+      det.textContent = '';
+      if (!selected) { det.appendChild(el('div', 'od-sub', 'Выберите запись слева, чтобы посмотреть детали команды, вердикт и результат.')); return; }
+      const e = selected;
+      det.appendChild(el('div', '', new Date(e.ts).toLocaleString() + (e.durationMs ? ' · ' + e.durationMs + ' мс' : '')));
+      const tags = el('div', 'bar'); tags.style.flexWrap = 'wrap';
+      tags.append(el('span', 'tag', e.broker), el('span', 'tag', e.provider), el('span', 'tag', e.category), el('span', 'tag', AUD.verdictLabel(e.verdict, e.status)));
+      det.appendChild(tags);
+      if (e.target) det.appendChild(el('div', 'mono', 'Цель: ' + e.target));
+      if (e.action) det.appendChild(el('div', 'mono', 'Действие: ' + e.action));
+      if (e.session) det.appendChild(el('div', 'od-sub mono', 'Сессия: ' + e.session));
+      if (e.command) {
+        det.appendChild(el('div', 'od-sub', 'Команда / запрос:'));
+        const pre = el('pre', 'mono', e.command); pre.style.cssText = 'margin:0;padding:6px;background:var(--bg);border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:140px;overflow:auto;font-size:11px';
+        det.appendChild(pre);
+      }
+      if (e.detail) {
+        det.appendChild(el('div', 'od-sub', 'Детали / причина:'));
+        const dPre = el('pre', 'mono', e.detail); dPre.style.cssText = 'margin:0;padding:6px;background:var(--bg);border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:100px;overflow:auto;font-size:11px';
+        det.appendChild(dPre);
+      }
+      if (e.result) {
+        det.appendChild(el('div', 'od-sub', 'Результат (секреты скрыты):'));
+        const rPre = el('pre', 'mono', e.result); rPre.style.cssText = 'margin:0;padding:6px;background:var(--bg);border:1px solid var(--line);border-radius:6px;white-space:pre-wrap;word-break:break-word;max-height:180px;overflow:auto;font-size:11px';
+        det.appendChild(rPre);
+      }
+    };
+    const draw = () => {
+      shown = AUD.filterEntries(all, {
+        q: q.value,
+        broker: brokerSel.value,
+        category: catSel.value,
+        verdict: verdSel.value,
+        since: +dy.value ? Date.now() - +dy.value * 86400e3 : 0,
+      });
+      list.textContent = '';
+      cnt.textContent = 'Записей: ' + shown.length + ' из ' + all.length;
+      if (selected && !shown.includes(selected)) selected = shown[0] || null;
+      if (!selected && shown.length) selected = shown[0];
+      for (const e of shown.slice(0, 500)) {
+        const r = el('div'); r.style.cssText = 'display:flex;gap:6px;background:' + (selected === e ? 'var(--sel)' : 'var(--bg)') + ';border:1px solid ' + (selected === e ? 'var(--accent)' : 'transparent') + ';border-radius:6px;padding:5px 7px;align-items:baseline;cursor:pointer';
+        const col = e.verdict === 'deny' ? (e.status === 'refused' ? 'var(--warn)' : 'var(--err)') : e.verdict === 'ask' ? 'var(--warn)' : 'var(--accent)';
+        const when = el('span', 'mono', new Date(e.ts).toLocaleString().slice(0, 17)); when.style.cssText = 'color:var(--muted);min-width:118px;font-size:11px';
+        const vEl = el('span', 'mono', e.verdict.toUpperCase()); vEl.style.cssText = 'min-width:36px;font-weight:600;color:' + col;
+        const cat = el('span', 'tag', e.category); cat.style.fontSize = '10px';
+        const tx = el('span', 'mono', (e.target ? e.target + ' · ' : '') + (e.command || e.action || e.detail)); tx.style.cssText = 'flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap';
+        r.append(when, vEl, cat, tx);
+        r.onclick = () => { selected = e; draw(); };
+        list.appendChild(r);
+      }
+      if (!shown.length) list.appendChild(el('div', 'od-sub', 'Записей за выбранный период нет.'));
+      renderDetail();
+    };
+    for (const x of [q, brokerSel, catSel, verdSel, dy]) { x.oninput = draw; x.onchange = draw; }
+    cpTxt.onclick = () => { copyText(AUD.exportReport(shown, 'txt')); note('Отчёт скопирован: ' + shown.length + ' записей.', 3000); };
+    cpJson.onclick = async () => {
+      const fp = await opsPath('audit/export-' + Date.now() + '.json');
+      await desktop.fs.mkdir(AUDIT_DIR, { recursive: true }).catch(() => {});
+      await desktop.fs.writeFile(fp, AUD.exportReport(shown, 'json'), 'utf8');
+      copyText(fp);
+      note('Экспортировано в ' + fp + ' (путь скопирован).', 6000);
+    };
+    updateGrantUi();
+    draw();
+  }, 1060);
 }
 function fmtDiagBytes(bytes) {
   const b = Number(bytes) || 0;
@@ -3965,15 +8042,17 @@ async function diagnoseHost(alias) {
     const foot = el('div', 'od-foot'); foot.style.cssText = 'justify-content:flex-start;flex-wrap:wrap;align-items:center';
     const again = el('button', 'btn', '::refresh Обновить');
     const cp = el('button', 'btn', '::copy Копировать сводку'); cp.disabled = true;
-    const aiBtn = el('button', 'btn primary', '::sparkle Отдать AI на разбор'); aiBtn.title = 'AI получит эту сводку файлом и только проанализирует; к хосту он не подключается'; aiBtn.disabled = true;
+    const rptBtn = el('button', 'btn', '::scroll Отчёт (Jira/HTML)…'); rptBtn.disabled = true;
+    const monBtn = el('button', 'btn', '::monitor Мониторинг'); monBtn.onclick = () => { close(null); openMonitoringPage({ tab: 'host', host: alias }); };
+    const aiBtn = el('button', 'btn primary', '::sparkle Расследовать с AI (RCA)'); aiBtn.title = 'Собрать RCA-бандл с предпросмотром и открыть в выбранном AI-провайдере'; aiBtn.disabled = true;
     const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null);
     const noteEl = el('span', 'dg-note', 'только чтение · в историю команд сервера не попадает');
-    foot.append(again, cp, aiBtn, cl, noteEl);
+    foot.append(again, cp, rptBtn, monBtn, aiBtn, cl, noteEl);
     box.append(top, body, foot);
 
     let lastData = null; let lastPr = [];
     const runProbe = async () => {
-      again.disabled = true; cp.disabled = true; aiBtn.disabled = true;
+      again.disabled = true; cp.disabled = true; rptBtn.disabled = true; aiBtn.disabled = true;
       body.textContent = '';
       const ld = el('div', 'dg-muted', 'Подключаюсь к «' + alias + '» и собираю данные…'); ld.style.padding = '24px 4px';
       body.appendChild(ld);
@@ -3982,7 +8061,7 @@ async function diagnoseHost(alias) {
       const dt = ((Date.now() - t0) / 1000).toFixed(1).replace('.', ',');
       const d = HD.parseDiag(r.out); const pr = HD.problems(d);
       lastData = d; lastPr = pr;
-      again.disabled = false; cp.disabled = !d.ok; aiBtn.disabled = !d.ok;
+      again.disabled = false; cp.disabled = !d.ok; rptBtn.disabled = !d.ok; aiBtn.disabled = !d.ok;
       body.textContent = '';
 
       const now = new Date();
@@ -4145,7 +8224,13 @@ async function diagnoseHost(alias) {
       }
       body.appendChild(stBox);
 
-      // Top memory processes
+      // Top CPU & memory processes
+      if (d.topCpu && d.topCpu.length) {
+        body.appendChild(el('div', 'dg-sec', 'CPU · крупнейшие процессы'));
+        const tc = el('div', 'mono', d.topCpu.slice(0, 5).map((p) => p.name + ' ' + p.cpuPct + '%' + (p.rssMb ? ' (' + fmtDiagMb(p.rssMb) + ')' : '')).join('  ·  '));
+        tc.style.fontSize = '12.5px';
+        body.appendChild(tc);
+      }
       if (d.topMem.length) {
         body.appendChild(el('div', 'dg-sec', 'Память · крупнейшие процессы'));
         const tm = el('div', 'mono', d.topMem.slice(0, 5).map((p) => p.name + ' ' + fmtDiagMb(p.rssMb)).join('  ·  '));
@@ -4213,7 +8298,29 @@ async function diagnoseHost(alias) {
       ...(d.errors.length ? ['Ошибки журнала:', ...d.errors] : []),
     ].join('\n');
     cp.onclick = () => { if (!lastData) return; copyText(maskLines([...lastPr.map((x) => '- ' + x.text), '', ...HD.summary(lastData), '', diagLogsText(lastData)].join('\n'))); note('Сводка скопирована.', 3000); };
-    aiBtn.onclick = async () => { if (!lastData) return; close(null); await askClaudeAbout('AI · разбор ' + alias, '# Диагностика хоста ' + alias + '\n\nСнято командой только на чтение. Строки с секретами скрыты.\n\n## Найденные проблемы\n' + (lastPr.map((x) => '- ' + x.text).join('\n') || '- нет') + '\n\n## Сводка\n' + HD.summary(lastData).join('\n') + '\n\n## Логи сервисов и системы\n' + (maskLines(diagLogsText(lastData)) || 'нет') + '\n', 'diag'); };
+    rptBtn.onclick = () => {
+      if (!lastData) return;
+      incidentReportDialog({
+        title: 'Диагностика хоста ' + alias,
+        host: alias,
+        isProd: !!(hRec.tags && hRec.tags.includes('prod')),
+        hostDiag: maskLines([...lastPr.map((x) => '- ' + x.text), '', ...HD.summary(lastData)].join('\n')),
+        logExcerpts: maskLines(diagLogsText(lastData)),
+      });
+    };
+    aiBtn.onclick = async () => {
+      if (!lastData) return;
+      const ok = await openRcaDialog({
+        kind: 'host',
+        title: alias,
+        host: alias,
+        isProd: !!(hRec.tags && hRec.tags.includes('prod')),
+        problems: lastPr,
+        summaryLines: HD.summary(lastData),
+        logs: diagLogsText(lastData),
+      });
+      if (ok) close(null);
+    };
     runProbe();
   }, 860);
 }
@@ -4383,7 +8490,8 @@ function palette() {
   const actions = [
     ['Действие', 'Настройки', () => settingsDialog()],
     ['Действие', 'Сессии и их статус', () => sessionsOverview()],
-    ['Действие', 'Журнал действий', () => actionJournal()],
+    ['Действие', 'Журнал действий AI и доступы', () => actionJournal()],
+    ['Действие', 'Отозвать все активные доступы AI', () => revokeAllActiveGrants(true)],
     ['Действие', 'Сравнить два хоста', () => compareHostsDialog()],
     ['Действие', 'Новый claude в отдельном worktree', () => openClaude('claude', undefined, true)],
     ['Действие', 'Сохранённые команды', () => snippetsDialog()],
@@ -4401,7 +8509,13 @@ function palette() {
     ['Действие', 'GitLab: пайплайны, файлы, раннеры', () => gitlabDialog()],
     ['Действие', 'Сводка времени и ворклоги Jira', () => worklogDialog()],
     ['Действие', 'Динамика бэклога Jira', backlogDialog],
-    ['Действие', 'Локальные модели (Ollama)', () => localModelsDialog()],
+    ['Действие', 'История команд (Ctrl+Shift+R)', () => cmdHistoryDialog(activeTab)],
+    ['Действие', 'Хранилища и секреты (KeePass, Vault, Passwork, DVLS)', () => secretsDialog()],
+    ['Действие', 'Быстрый поиск секретов (Ctrl+Shift+K)', () => quickSecretsSearchDialog()],
+    ['Действие', 'Сервисы (systemd) и просмотрщик логов', () => openSystemdLogsPage({})],
+    ['Действие', 'Генератор отчётов по инциденту (Jira / HTML / текст)', () => incidentReportDialog()],
+    ['Действие', 'Мониторинг и массовая проверка хостов', () => openMonitoringPage()],
+    ['Действие', 'Локальные модели (Ollama / OpenAI)', () => localModelsDialog()],
     ['Действие', 'Новый терминал', openShell],
     ['Действие', 'Новая папка', () => newFolder(null)],
     ['Действие', 'Удалить хосты', () => deleteHostsDialog('')],
@@ -4442,6 +8556,7 @@ let sessionQ = '';
 const CLAUDE_DIR = '~/.claude/projects';
 const AGY_DIR = '~/.gemini/antigravity-cli';
 const agyRun = (args, ms = 30000) => withTimeout(isWin ? runCmd('cmd.exe', ['/c', 'agy', ...args]) : runCmd('agy', args), ms, { out: '', err: 'нет ответа за ' + ms / 1000 + ' с', code: 124 });
+const opencodeRun = (args, ms = 20000) => withTimeout(isWin ? runCmd('cmd.exe', ['/c', 'opencode', ...args]) : runCmd('opencode', args), ms, { out: '', err: 'нет ответа за ' + ms / 1000 + ' с', code: 124 });
 
 function setMode(mode, keepTab) {
   if (!DZ.MODES.some((m) => m.id === mode)) mode = 'hosts';
@@ -4463,6 +8578,8 @@ const PAGE_MODES = {
   docker: withPage(() => dockerDialog()),
   ansible: withPage(() => ansibleDialog()),
   files: withPage(() => fileBrowserDialog()),
+  monitoring: withPage(() => monitoringPage()),
+  logs: withPage(() => systemdLogsDialog()),
   journal: withPage(() => actionJournal()),
   repos: async () => { pageTarget = $('page'); $('page').classList.add('on'); const c = cfg(); await workspaceDialog(c.lastRepo && (c.workspaces || []).includes(c.lastRepo) ? c.lastRepo : null); },
 };
@@ -4536,6 +8653,13 @@ async function scanSessions() {
       if (s) { found.push(s); state.ui.sessCache[ck] = s; fresh++; }
     }
   } catch (e) { /* agy not installed or no conversations yet */ }
+  // OpenCode CLI (`opencode`) sessions
+  try {
+    const ocRes = await opencodeRun(['session', 'list', '--max-count', '200', '--format', 'json'], 8000);
+    for (const s of S.parseOpencodeSessions(ocRes.out)) {
+      found.push(s);
+    }
+  } catch (e) { /* opencode not installed */ }
   sessionsAll = found; if (fresh) save(); renderSessions(); renderTabs();
 }
 
@@ -4665,16 +8789,41 @@ async function moveSessions(list, toDir, toName) {
   return ok;
 }
 
+async function renameSessionDialog(s) {
+  state.ui.sessionNames = state.ui.sessionNames || {};
+  const cur = state.ui.sessionNames[s.id] || s.title || '';
+  const nv = await dialog({
+    title: 'Переименовать сессию',
+    text: 'Задайте удобное название для отображения в Ops Deck (исходное: «' + (s.title || '').slice(0, 80) + '»). Оставьте пустым, чтобы вернуть исходное.',
+    value: cur,
+    ok: 'Сохранить',
+  });
+  if (nv === null) return;
+  const trimmed = nv.trim();
+  if (trimmed && trimmed !== s.title) state.ui.sessionNames[s.id] = trimmed.slice(0, 120);
+  else delete state.ui.sessionNames[s.id];
+  const liveTab = tabs.find((t) => t.sessionId === s.id);
+  if (liveTab && trimmed) { liveTab.title = trimmed.slice(0, 36); renderTabs(); }
+  save();
+  renderSessions();
+}
 function renderSessions() {
   state.pinned = state.pinned || {}; state.projects = state.projects || {};
+  state.ui.sessionNames = state.ui.sessionNames || {};
+  const namesMap = state.ui.sessionNames;
   const views = projectViews();
   const qs = sessionQ.trim().toLowerCase();
+  const provF = ($('s-prov') && $('s-prov').value) || '';
+  const ageF = Number(($('s-age') && $('s-age').value) || 0);
+  const sortF = ($('s-sort') && $('s-sort').value) || state.ui.sessionSort || 'mtime_desc';
+  const pinOnly = !!($('s-pin') && $('s-pin').classList.contains('on'));
+  const liveIds = new Set(tabs.filter((t) => t.alive && t.sessionId).map((t) => t.sessionId));
   const pl = $('plist'); pl.textContent = '';
   const all = el('div', 'row folder' + (selProj === null ? ' sel' : ''), 'Все проекты');
   all.append(el('span', 'n', String(views.length)));
   all.onclick = () => selectProject(null); pl.appendChild(all);
   for (const v of views) {
-    if (qs && !(v.name + ' ' + v.dir).toLowerCase().includes(qs) && !v.sessions.some((s) => s.title.toLowerCase().includes(qs))) continue;
+    if (qs && !(v.name + ' ' + v.dir).toLowerCase().includes(qs) && !v.sessions.some((s) => S.displayTitle(s, namesMap).toLowerCase().includes(qs) || s.title.toLowerCase().includes(qs))) continue;
     const r = el('div', 'row host' + (selProj === v.key ? ' sel' : ''));
     r.append(el('span', 'dot'), el('span', 'name', v.name));
     if (v.live) r.appendChild(el('span', 'live', '● ' + v.live));
@@ -4686,24 +8835,42 @@ function renderSessions() {
     pl.appendChild(r);
   }
   const box = $('slist'); box.textContent = '';
-  const shown = [];
-  for (const v of views) if (selProj === null || v.key === selProj) for (const s of v.sessions) if (!qs || (s.title + ' ' + s.cwd).toLowerCase().includes(qs)) shown.push({ s, v });
-  if (selProj === null) shown.sort((a, b) => (b.s.mtime || 0) - (a.s.mtime || 0));
+  const pool = [];
+  for (const v of views) if (selProj === null || v.key === selProj) for (const s of v.sessions) pool.push({ s, v });
+  const shown = S.filterAndSortSessions(pool, {
+    query: sessionQ,
+    provider: provF,
+    periodDays: ageF,
+    onlyPinned: pinOnly,
+    liveIds,
+    pinned: state.pinned,
+    customNames: namesMap,
+    sortBy: sortF,
+  });
   $('scount').textContent = `Сессий: ${shown.length} из ${sessionsAll.length}`;
   for (const { s, v } of shown.slice(0, 200)) {
     const r = el('div', 'row host');
-    const live = tabs.some((t) => t.sessionId === s.id && t.alive);
+    const live = liveIds.has(s.id);
     const isAgy = s.cli === 'agy';
-    r.append(el('span', 'name', (state.pinned[s.id] ? '📌 ' : '') + s.title));
+    const isOc = s.cli === 'opencode';
+    const cliBadge = isAgy ? 'AGY' : isOc ? 'OpenCode' : 'Claude';
+    const cliFull = isAgy ? 'Antigravity CLI' : isOc ? 'OpenCode' : 'Claude Code';
+    const label = S.displayTitle(s, namesMap);
+    const renamed = !!namesMap[s.id];
+    r.append(el('span', 'name', (state.pinned[s.id] ? '📌 ' : '') + label));
     if (live) r.appendChild(el('span', 'live', '●'));
-    r.appendChild(el('span', 'tag' + (isAgy ? ' agy' : ''), isAgy ? 'AGY' : 'Claude'));
+    r.appendChild(el('span', 'tag' + (isAgy ? ' agy' : ''), cliBadge));
     if (selProj === null) r.appendChild(el('span', 'tag', v.name));
-    r.appendChild(el('span', 'n', ago(s.mtime)));
-    r.title = s.title + '\n' + (isAgy ? 'Antigravity CLI' : 'Claude Code') + (s.model ? ' · ' + s.model : '') + '\n' + s.cwd + '\n' + s.id + (s.ai ? '' : '\n(название по первому сообщению)');
+    const tsShown = sortF.startsWith('started') ? (s.started || s.mtime) : (s.mtime || s.started);
+    r.appendChild(el('span', 'n', ago(tsShown)));
+    const dtStr = (ms) => (ms ? new Date(ms).toLocaleString() : 'n/a');
+    r.title = label + (renamed ? '\nИсходное: ' + s.title : '') + '\n' + cliFull + (s.model ? ' · ' + s.model : '') + '\nСоздана: ' + dtStr(s.started) + ' · Обновлена: ' + dtStr(s.mtime) + '\n' + s.cwd + '\n' + s.id;
     r.ondblclick = () => resumeSession(s);
     r.oncontextmenu = (e) => { e.preventDefault(); desktop.Menu.popup([
-      { label: live ? 'Перейти к открытой вкладке' : 'Продолжить сессию (' + (isAgy ? 'Antigravity' : 'Claude') + ')', click: () => resumeSession(s) },
-      { label: isAgy ? 'Продолжить в Claude (история и контекст)…' : 'Продолжить в Antigravity (история и контекст)…', icon: 'sparkle', click: () => continueInOpposite(s) },
+      { label: live ? 'Перейти к открытой вкладке' : 'Продолжить сессию (' + cliBadge + ')', click: () => resumeSession(s) },
+      { label: 'Переименовать сессию…', hint: 'F2', click: () => renameSessionDialog(s) },
+      ...(renamed ? [{ label: 'Сбросить своё название', click: () => { delete state.ui.sessionNames[s.id]; save(); renderSessions(); } }] : []),
+      { label: isAgy ? 'Продолжить в Claude (история и контекст)…' : isOc ? 'Продолжить в другом AI (история и контекст)…' : 'Продолжить в Antigravity (история и контекст)…', icon: 'sparkle', click: () => (isOc ? continueElsewhere(s) : continueInOpposite(s)) },
       { label: 'Продолжить на другом провайдере…', click: () => continueElsewhere(s) },
       { label: state.pinned[s.id] ? 'Открепить' : 'Закрепить', click: () => { state.pinned[s.id] = !state.pinned[s.id]; save(); renderSessions(); } },
       { label: 'Скопировать ссылку opsdeck://', click: () => copyLink({ type: 'session', id: s.id }) },
@@ -4712,12 +8879,15 @@ function renderSessions() {
       { label: 'Скопировать ID сессии', click: () => copyText(s.id) },
       { type: 'separator' },
       { label: 'Перенести в проект', enabled: !live, hint: live ? 'открыта во вкладке' : '', submenu: moveMenuItems([s], S.projectKey(s.cwd)) },
-      { label: 'Удалить сессию…', icon: 'trash', enabled: !live, hint: live ? 'открыта во вкладке' : 'Del', click: () => deleteSessions([s], 'Удалить сессию «' + s.title.slice(0, 60) + '»?') },
+      { label: 'Удалить сессию…', icon: 'trash', enabled: !live, hint: live ? 'открыта во вкладке' : 'Del', click: () => deleteSessions([s], 'Удалить сессию «' + label.slice(0, 60) + '»?') },
     ]).catch(() => {}); };
-    r.tabIndex = 0; r.onkeydown = (e) => { if (e.key === 'Delete' && !live) { e.preventDefault(); deleteSessions([s], 'Удалить сессию «' + s.title.slice(0, 60) + '»?'); } };
+    r.tabIndex = 0; r.onkeydown = (e) => {
+      if (e.key === 'F2') { e.preventDefault(); renameSessionDialog(s); }
+      else if (e.key === 'Delete' && !live) { e.preventDefault(); deleteSessions([s], 'Удалить сессию «' + label.slice(0, 60) + '»?'); }
+    };
     box.appendChild(r);
   }
-  if (!shown.length) box.appendChild(el('div', '', 'Ничего нет. Запустите Claude, Antigravity или создайте проект.')).style.cssText = 'color:var(--muted);padding:12px';
+  if (!shown.length) box.appendChild(el('div', '', 'По выбранным фильтрам сессий нет.')).style.cssText = 'color:var(--muted);padding:12px';
 }
 
 // quoting for the line typed into the shell: cmd/PowerShell use double quotes, POSIX shells single quotes
@@ -4736,7 +8906,8 @@ function runClaude(command, args, dir, title, opts) {
   }, opts);
 }
 function providerCmd(p) {
-  return PV.cliOf(p) === 'agy' ? 'agy' : 'claude';
+  const c = PV.cliOf(p);
+  return c === 'agy' ? 'agy' : c === 'opencode' ? 'opencode' : 'claude';
 }
 /* ---------- providers ---------- */
 function providers() {
@@ -4751,7 +8922,7 @@ function defaultProviderId() {
   return d && providers()[d] ? d : 'claude';
 }
 const provName = (id) => (providers()[id] || { name: id }).name;
-const provShort = (id) => PV.cliOf(providers()[id]) === 'agy' ? 'agy' : 'claude';
+const provShort = (id) => { const c = PV.cliOf(providers()[id]); return c === 'agy' ? 'agy' : c === 'opencode' ? 'opencode' : 'claude'; };
 function markAiTab(tab, providerId, sessionId, model, agyKnown) {
   if (!tab) return;
   const pid = providerId || defaultProviderId();
@@ -4789,6 +8960,26 @@ async function detectAgySessionId(tab) {
   } catch (e) { /* ignore */ }
   return '';
 }
+async function snapshotOpencodeIds() {
+  const ids = new Set();
+  try {
+    const r = await opencodeRun(['session', 'list', '--max-count', '50', '--format', 'json'], 6000);
+    for (const s of S.parseOpencodeSessions(r.out)) ids.add(s.id);
+  } catch (e) { /* opencode not installed */ }
+  return ids;
+}
+async function detectOpencodeSessionId(tab) {
+  if (!tab || tab.cli !== 'opencode') return tab && tab.sessionId ? tab.sessionId : '';
+  if (tab.sessionId) return tab.sessionId;
+  try {
+    const r = await opencodeRun(['session', 'list', '--max-count', '30', '--format', 'json'], 6000);
+    const rows = S.parseOpencodeSessions(r.out);
+    const fresh = tab.agyKnown ? rows.find((x) => !tab.agyKnown.has(x.id)) : null;
+    const hit = fresh || (tab.projDir ? rows.find((x) => S.projectKey(x.cwd) === S.projectKey(tab.projDir)) : null) || rows[0];
+    if (hit) { tab.sessionId = hit.id; return hit.id; }
+  } catch (e) { /* ignore */ }
+  return '';
+}
 async function opsPath(rel) { const h = ((await resolveHome()) || '').replace(/[\\/]+$/, ''); const full = h + '/.ops-deck/' + rel; return isWin ? full.replace(/\//g, '\\') : full; }
 const secretFile = (id) => opsPath('secrets/' + id + (isWin ? '.dpapi' : '.token'));
 // Linux and macOS: tokens are encrypted by the OS store through Electron safeStorage (libsecret / KWallet / Keychain) into <id>.safe.
@@ -4796,6 +8987,9 @@ const secretFile = (id) => opsPath('secrets/' + id + (isWin ? '.dpapi' : '.token
 const safeFile = (id) => opsPath('secrets/' + id + '.safe');
 const useSafe = () => !isWin && hasShell() && !!(shellInfo && shellInfo.secrets && shellInfo.secrets.ok);
 async function hasToken(id) { if (!isWin && (await desktop.fs.exists(await safeFile(id)).catch(() => false))) return true; return desktop.fs.exists(await secretFile(id)).catch(() => false); }
+// Standalone MCP subprocesses (ops-deck-local) on Linux/macOS cannot invoke Electron safeStorage,
+// so local-* tokens stay in chmod 600 <id>.token files on Unix while still using DPAPI on Windows.
+const keepPlain600OnUnix = (id) => String(id || '').startsWith('local-');
 async function saveToken(id, token) {
   await desktop.fs.mkdir('~/.ops-deck/secrets', { recursive: true });
   const dest = await secretFile(id);
@@ -4807,7 +9001,7 @@ async function saveToken(id, token) {
     const r = await runCmd('powershell', ['-NoProfile', '-Command', ps]);
     await desktop.fs.rm(tmp).catch(() => {});
     if (!(await desktop.fs.exists(dest).catch(() => false))) throw new Error('не удалось зашифровать токен: ' + firstLine(r.err));
-  } else if (useSafe()) {
+  } else if (useSafe() && !keepPlain600OnUnix(id)) {
     const sf = await safeFile(id);
     await desktop.fs.writeFile(sf, await desktop.shell.encrypt(token.trim()), 'utf8');
     await runCmd('chmod', ['600', sf]);
@@ -4815,6 +9009,7 @@ async function saveToken(id, token) {
   } else {
     await desktop.fs.writeFile(dest, token.trim(), 'utf8');
     await runCmd('chmod', ['600', dest]);
+    if (!isWin) await desktop.fs.rm(await safeFile(id), { force: true }).catch(() => {});
   }
 }
 async function deleteToken(id) { await desktop.fs.rm(await secretFile(id)).catch(() => {}); if (!isWin) await desktop.fs.rm(await safeFile(id)).catch(() => {}); }
@@ -4822,10 +9017,10 @@ async function readToken(id) {
   const f = await secretFile(id);
   if (!isWin) {
     const sf = await safeFile(id);
-    if (await desktop.fs.exists(sf).catch(() => false)) { if (!hasShell()) return null; return (await desktop.shell.decrypt((await desktop.fs.readFile(sf, 'utf8')).trim()).catch(() => '')) || null; }
+    if (!keepPlain600OnUnix(id) && (await desktop.fs.exists(sf).catch(() => false))) { if (!hasShell()) return null; return (await desktop.shell.decrypt((await desktop.fs.readFile(sf, 'utf8')).trim()).catch(() => '')) || null; }
     if (!(await desktop.fs.exists(f).catch(() => false))) return null;
     const plain = (await desktop.fs.readFile(f, 'utf8').catch(() => '')).trim() || null;
-    if (plain && useSafe()) await saveToken(id, plain).catch(() => {}); // an old plain file: encrypted on first read
+    if (plain && useSafe() && !keepPlain600OnUnix(id)) await saveToken(id, plain).catch(() => {}); // an old plain file: encrypted on first read
     return plain;
   }
   if (!(await desktop.fs.exists(f).catch(() => false))) return null;
@@ -4839,7 +9034,11 @@ async function answerPasswordPrompt(tab) {
   const alias = tab.sshAlias; const h = state.hosts[alias] || {};
   let pw = tab.oncePw || null;
   if (pw) tab.oncePw = null;
-  else pw = await readToken(hostSecretId(alias)).catch(() => null);
+  else {
+    const bRes = await resolveSecretBinding('ssh_password', alias, { title: 'Пароль SSH · ' + alias }).catch(() => null);
+    if (bRes && bRes.value) pw = bRes.value;
+    else if (!(bRes && bRes.cancelled)) pw = await readToken(hostSecretId(alias)).catch(() => null);
+  }
   if (!pw) {
     const who = (h.user ? h.user + '@' : '') + (h.hostName || alias);
     pw = await dialog({ title: 'Пароль для ' + who, text: 'Ввести в ssh и запомнить на этом компьютере в зашифрованном виде. Отмена, введёте в терминале сами. Лучше ключи; пароль нужен хостам без ключа.', value: '', ok: 'Ввести и запомнить', secret: true });
@@ -4867,12 +9066,15 @@ async function writeScripts(p, opts) {
   if (p.kind === 'agy-api') {
     settingsPath = await opsPath('run/' + p.id + '.settings.json');
     await desktop.fs.writeFile(settingsPath, PV.agySettings(p, { modelOverride }), 'utf8');
+  } else if (p.kind === 'opencode') {
+    settingsPath = await opsPath('run/' + p.id + '.opencode.json');
+    await desktop.fs.writeFile(settingsPath, PV.opencodeConfig(p, { modelOverride }), 'utf8');
   }
   const script = await opsPath('run/' + p.id + (isWin ? '.ps1' : '.sh'));
   await desktop.fs.writeFile(script, PV.renderLauncher(p, { platform: isWin ? 'win32' : 'linux', secretPath, settingsPath, modelOverride }), 'utf8');
   return script;
 }
-// {command, prefix} for starting claude or agy through provider `id`; token providers go through a generated script.
+// {command, prefix} for starting claude, agy or opencode through provider `id`; token/config providers go through a generated script.
 async function providerSpec(id, opts) {
   const p = providers()[id || defaultProviderId()] || providers().claude;
   const modelOverride = opts && opts.modelOverride !== undefined ? opts.modelOverride : undefined;
@@ -4880,10 +9082,13 @@ async function providerSpec(id, opts) {
     if (!(await hasToken(p.id))) throw new Error('для «' + p.name + '» не сохранён токен, откройте «Провайдеры»');
     return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p, { modelOverride }) });
   }
+  if (p.kind === 'opencode' && (p.baseUrl || Object.keys(p.extraEnv || {}).length || modelOverride !== undefined)) {
+    return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p, { modelOverride }) });
+  }
   if (p.kind === 'agy' && Object.keys(p.extraEnv || {}).length) {
     return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p, { modelOverride }) });
   }
-  const pEff = p.kind === 'agy' && modelOverride !== undefined ? { ...p, model: modelOverride } : p;
+  const pEff = (p.kind === 'agy' || p.kind === 'opencode') && modelOverride !== undefined ? { ...p, model: modelOverride } : p;
   return PV.launchSpec(pEff, { platform: isWin ? 'win32' : 'linux' });
 }
 async function testProvider(p) {
@@ -4911,6 +9116,15 @@ async function fetchProviderModels(p, force) {
     if (p.kind === 'agy') {
       const r = await agyRun(['models'], 15000);
       fetched = PV.parseAgyModels(r.out);
+    } else if (cli === 'opencode') {
+      if (p.baseUrl) {
+        const tok = p.useApiKey ? await readToken(p.id).catch(() => null) : null;
+        const r = await localFetchJson(LM.modelsUrl({ kind: 'openai', baseUrl: p.baseUrl }), tok, 10);
+        if (r.ok && r.json) fetched = PV.parseEndpointModelsJson(JSON.stringify(r.json));
+      } else {
+        const r = await opencodeRun(['models'], 12000);
+        fetched = PV.parseOpencodeModels(r.out);
+      }
     } else if (PV.needsToken(p) && (await hasToken(p.id))) {
       const script = await opsPath('run/models-' + p.id + (isWin ? '.ps1' : '.sh'));
       await desktop.fs.mkdir('~/.ops-deck/run', { recursive: true });
@@ -4943,11 +9157,12 @@ function syncTabControls() {
   bh.style.display = show ? '' : 'none';
   if (!show) return;
   const p = providers()[t.provider || defaultProviderId()] || providers().claude;
-  const isAgy = PV.cliOf(p) === 'agy';
+  const cli = PV.cliOf(p);
+  const cliLabel = cli === 'agy' ? 'Antigravity' : cli === 'opencode' ? 'OpenCode' : 'Claude';
   bm.innerHTML = IC.svg('sparkle', 14) + '<span>' + esc(shortModelLabel(t)) + '</span>' + IC.svg('down', 12);
-  bm.title = 'Модель (' + (isAgy ? 'Antigravity' : 'Claude') + ' · ' + p.name + '). Нажмите для смены.';
-  bh.innerHTML = IC.svg('branch', 14) + '<span>' + (isAgy ? 'В Claude' : 'В Antigravity') + '</span>';
-  bh.title = 'Продолжить эту сессию в ' + (isAgy ? 'Claude' : 'Antigravity') + ' с историей и контекстом';
+  bm.title = 'Модель (' + cliLabel + ' · ' + p.name + '). Нажмите для смены.';
+  bh.innerHTML = IC.svg('branch', 14) + '<span>' + (cli === 'agy' ? 'В Claude' : cli === 'opencode' ? 'Передать…' : 'В Antigravity') + '</span>';
+  bh.title = 'Продолжить эту сессию в другом AI с историей и контекстом';
 }
 async function switchTabModel(tab, modelId, label) {
   if (!tab) return;
@@ -4963,8 +9178,8 @@ async function switchTabModel(tab, modelId, label) {
     note('Модель переключена: ' + (label || modelId), 4000);
     return;
   }
-  // Antigravity CLI: resume the exact conversation with `--model <modelId>` (or relaunch a fresh tab with `--model`).
-  const convId = await detectAgySessionId(tab);
+  // Antigravity CLI / OpenCode: resume the exact session with `--model <modelId>` (or relaunch a fresh tab).
+  const convId = cli === 'opencode' ? await detectOpencodeSessionId(tab) : await detectAgySessionId(tab);
   const wasDocked = !!tab.docked;
   const dir = tab.projDir || undefined;
   const title = tab.title;
@@ -4973,12 +9188,12 @@ async function switchTabModel(tab, modelId, label) {
   try { spec = await providerSpec(pid, { modelOverride: modelId }); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
   const extraDirs = (Object.values(state.projects || {}).find((x) => x.dir === dir) || {}).extraDirs || [];
   const args = [...spec.prefix, ...PV.cliArgs(p, { resumeId: convId || undefined, extraDirs })];
-  const agyKnown = convId ? null : await snapshotAgyIds();
+  const agyKnown = convId ? null : (cli === 'opencode' ? await snapshotOpencodeIds() : await snapshotAgyIds());
   closeTab(tab);
   const next = runClaude(spec.command, args, dir, title, wasDocked ? { dock: true } : undefined);
   if (wt && next) next.worktree = wt;
   markAiTab(next, pid, convId || '', modelId, agyKnown);
-  note('Antigravity переключён на модель: ' + (label || modelId) + (convId ? ' (сессия продолжена)' : ''), 5000);
+  note((cli === 'opencode' ? 'OpenCode' : 'Antigravity') + ' переключён на модель: ' + (label || modelId) + (convId ? ' (сессия продолжена)' : ''), 5000);
 }
 async function openModelMenu(tab) {
   if (!tab) return;
@@ -5095,17 +9310,18 @@ async function editProvider(existing, kind0) {
   const kind = (existing && existing.kind) || kind0 || 'endpoint';
   const p0 = existing || { kind, authVar: 'ANTHROPIC_AUTH_TOKEN', extraEnv: {} };
   return modal((box, close) => {
-    const titleMap = { endpoint: 'Новый Claude endpoint', 'agy-api': 'Новый Antigravity (API-ключ)', agy: 'Antigravity (аккаунт)', launcher: 'Свой скрипт запуска' };
+    const titleMap = { endpoint: 'Новый Claude endpoint', 'agy-api': 'Новый Antigravity (API-ключ)', agy: 'Antigravity (аккаунт)', opencode: 'Новый OpenCode провайдер', launcher: 'Свой скрипт запуска' };
     box.appendChild(el('div', 'od-title', existing ? 'Провайдер: ' + existing.name : (titleMap[kind] || 'Новый провайдер')));
     const descMap = {
       endpoint: 'Любой Anthropic-совместимый endpoint (GLM, Kimi, свой прокси, LiteLLM, Ollama и т. п.). Настройки действуют только во вкладках этого провайдера.',
       'agy-api': 'Antigravity CLI (agy) с вашим GEMINI_API_KEY. Передаётся через --settings на одну вкладку, глобальный ~/.gemini/antigravity-cli/settings.json не меняется.',
       agy: 'Antigravity CLI (agy) через вход в аккаунт Google (OAuth / keyring). Можно задать модель и уровень рассуждений по умолчанию.',
+      opencode: 'OpenCode CLI (opencode): работает с любыми провайдерами, включая локальные Ollama / llama.cpp / LM Studio / vLLM / LiteLLM через per-tab OPENCODE_CONFIG (глобальный конфиг не меняется).',
       launcher: 'Свой скрипт запуска (.cmd, .ps1, .sh), который сам настраивает окружение и запускает CLI.',
     };
     box.appendChild(el('div', '', descMap[kind] || '')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
-    const name = labeled(box, 'Название', el('input')); name.value = p0.name || (kind === 'agy-api' ? 'Antigravity (Gemini API)' : '');
-    let url = null, tok = null, auth = null, model = null, small = null, opus = null, sonnet = null, haiku = null, effort = null, extraModels = null, cmd = null, cliSel = null, extra = null;
+    const name = labeled(box, 'Название', el('input')); name.value = p0.name || (kind === 'agy-api' ? 'Antigravity (Gemini API)' : kind === 'opencode' ? 'OpenCode' : '');
+    let url = null, tok = null, auth = null, model = null, small = null, opus = null, sonnet = null, haiku = null, effort = null, extraModels = null, cmd = null, cliSel = null, extra = null, provKey = null, useKeyChk = null;
     if (kind === 'endpoint') {
       url = labeled(box, 'Базовый URL', el('input'), 'Например https://open.bigmodel.cn/api/anthropic, без /v1/messages'); url.value = p0.baseUrl || '';
       tok = labeled(box, 'Токен', el('input'), existing && existing.hasToken ? 'Токен сохранён. Оставьте пустым, чтобы не менять.' : 'Хранится зашифрованно на этом компьютере, в state.json не попадает.'); tok.type = 'password'; tok.autocomplete = 'off';
@@ -5129,10 +9345,22 @@ async function editProvider(existing, kind0) {
       if (kind === 'agy-api') {
         extraModels = labeled(box, 'Доп. модели (необязательно)', el('input'), 'Через запятую: добавляются в customModelsConfig для /model'); extraModels.value = (p0.extraModels || []).join(', ');
       }
+    } else if (kind === 'opencode') {
+      url = labeled(box, 'Базовый URL (OpenAI-совместимый, необязательно)', el('input'), 'Например http://localhost:11434/v1 или http://lan:8080/v1. Пусто: встроенные провайдеры opencode.'); url.value = p0.baseUrl || '';
+      const g = el('div'); g.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px';
+      model = labeled(g, 'Модель по умолчанию', el('input'), 'Например qwen2.5-coder:14b или anthropic/claude-sonnet-4-5'); model.value = p0.model || '';
+      provKey = labeled(g, 'Ключ провайдера в конфиге', el('input'), 'Например ollama или vllm (при указанном URL)'); provKey.value = p0.providerKey || '';
+      box.appendChild(g);
+      extraModels = labeled(box, 'Доп. модели (необязательно)', el('input'), 'Через запятую: попадут в per-tab opencode.json и меню выбора модели'); extraModels.value = (p0.extraModels || []).join(', ');
+      const uRow = el('label', 'chk');
+      useKeyChk = el('input'); useKeyChk.type = 'checkbox'; useKeyChk.checked = !!p0.useApiKey;
+      uRow.append(useKeyChk, el('span', '', 'Требуется API-ключ (передавать через зашифрованное хранилище и {env:OPENCODE_OPSDECK_API_KEY})'));
+      box.appendChild(uRow);
+      tok = labeled(box, 'API-ключ (если требуется)', el('input'), existing && existing.hasToken ? 'Ключ сохранён. Оставьте пустым, чтобы не менять.' : 'Хранится зашифрованно в ~/.ops-deck/secrets.'); tok.type = 'password'; tok.autocomplete = 'off';
     } else if (kind === 'launcher') {
       cmd = labeled(box, 'Путь к скрипту', el('input'), 'Например C:\\tools\\launch-ai.cmd или /usr/local/bin/my-cli'); cmd.value = p0.cmd || '';
       cliSel = labeled(box, 'Тип CLI внутри скрипта', el('select'));
-      for (const [v, l] of [['claude', 'Claude Code (claude)'], ['agy', 'Antigravity CLI (agy)']]) { const o = el('option', '', l); o.value = v; cliSel.appendChild(o); }
+      for (const [v, l] of [['claude', 'Claude Code (claude)'], ['agy', 'Antigravity CLI (agy)'], ['opencode', 'OpenCode (opencode)']]) { const o = el('option', '', l); o.value = v; cliSel.appendChild(o); }
       cliSel.value = p0.cli || 'claude';
     }
     if (kind !== 'launcher') {
@@ -5154,6 +9382,7 @@ async function editProvider(existing, kind0) {
       if (kind === 'endpoint') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, baseUrl: url.value, authVar: auth.value, model: model.value, small: small.value, opus: opus.value, sonnet: sonnet.value, haiku: haiku.value, extraEnv });
       if (kind === 'agy-api') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, baseUrl: url.value, model: model.value, effort: effort.value, extraModels: extraModels.value.split(',').map((x) => x.trim()).filter(Boolean), extraEnv });
       if (kind === 'agy') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, model: model.value, effort: effort.value, extraEnv });
+      if (kind === 'opencode') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, baseUrl: url.value, providerKey: provKey.value, model: model.value, extraModels: extraModels.value.split(',').map((x) => x.trim()).filter(Boolean), useApiKey: !!(useKeyChk && (useKeyChk.checked || (tok && tok.value.trim()))), extraEnv });
       return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind: 'launcher', cmd: cmd.value, cli: cliSel.value });
     };
     const store = async (p) => {
@@ -5172,16 +9401,17 @@ async function editProvider(existing, kind0) {
 async function providersDialog() {
   const render1 = async (box, close) => {
     box.textContent = '';
-    box.appendChild(el('div', 'od-title', 'Провайдеры (Claude и Antigravity)'));
-    box.appendChild(el('div', '', 'Куда Claude Code и Antigravity CLI отправляют запросы. Ключи хранятся зашифрованно и задаются только для своей вкладки, не меняя глобальные конфиги.')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
+    box.appendChild(el('div', 'od-title', 'Провайдеры (Claude, Antigravity, OpenCode)'));
+    box.appendChild(el('div', '', 'Куда Claude Code, Antigravity CLI и OpenCode отправляют запросы. Ключи хранятся зашифрованно и задаются только для своей вкладки, не меняя глобальные конфиги.')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
     const defId = defaultProviderId();
-    const kindTag = { official: 'Claude', endpoint: 'Claude endpoint', agy: 'Antigravity', 'agy-api': 'Antigravity API', launcher: 'свой скрипт' };
+    const kindTag = { official: 'Claude', endpoint: 'Claude endpoint', agy: 'Antigravity', 'agy-api': 'Antigravity API', opencode: 'OpenCode', launcher: 'свой скрипт' };
     for (const p of Object.values(providers())) {
       const r = el('div', 'row host'); r.style.flexWrap = 'wrap';
       r.append(el('span', 'name', p.name), el('span', 'tag' + (PV.cliOf(p) === 'agy' ? ' agy' : ''), kindTag[p.kind] || p.kind));
       if (p.id === defId) r.appendChild(el('span', 'tag', 'по умолчанию'));
       if (p.kind === 'endpoint') { r.appendChild(el('span', 'n mono', p.baseUrl.replace(/^https?:\/\//, ''))); r.appendChild(el('span', 'tag', (await hasToken(p.id)) ? 'токен есть' : 'нет токена')); }
       if (p.kind === 'agy-api') { r.appendChild(el('span', 'n mono', p.baseUrl ? p.baseUrl.replace(/^https?:\/\//, '') : 'Gemini API')); r.appendChild(el('span', 'tag', (await hasToken(p.id)) ? 'ключ есть' : 'нет ключа')); }
+      if (p.kind === 'opencode') { if (p.baseUrl) r.appendChild(el('span', 'n mono', p.baseUrl.replace(/^https?:\/\//, ''))); if (p.model) r.appendChild(el('span', 'n mono', p.model)); if (p.useApiKey) r.appendChild(el('span', 'tag', (await hasToken(p.id)) ? 'ключ есть' : 'нет ключа')); }
       if (p.kind === 'agy' && p.model) r.appendChild(el('span', 'n mono', p.model));
       if (p.kind === 'launcher') r.appendChild(el('span', 'n mono', p.cmd));
       if (p.id !== defId) {
@@ -5201,9 +9431,10 @@ async function providersDialog() {
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:6px';
     const left = el('div'); left.classList.add('bar');
     const addAgy = el('button', 'btn primary', '+ Antigravity (API-ключ)'); addAgy.onclick = async () => { await editProvider(null, 'agy-api'); render1(box, close); };
+    const addOc = el('button', 'btn', '+ OpenCode'); addOc.onclick = async () => { await editProvider(null, 'opencode'); render1(box, close); };
     const addEp = el('button', 'btn', '+ Claude endpoint'); addEp.onclick = async () => { await editProvider(null, 'endpoint'); render1(box, close); };
     const addScr = el('button', 'btn', '+ Свой скрипт'); addScr.onclick = async () => { await editProvider(null, 'launcher'); render1(box, close); };
-    left.append(addAgy, addEp, addScr);
+    left.append(addAgy, addOc, addEp, addScr);
     if (!providers().agy) {
       const addAgyAcc = el('button', 'btn', '+ Antigravity (аккаунт)'); addAgyAcc.onclick = () => { state.ui.agyProviderRemoved = false; providers().agy = { ...PV.defaultProviders().agy }; save(); render1(box, close); };
       left.appendChild(addAgyAcc);
@@ -5226,13 +9457,22 @@ async function findSessionFile(id, cli) {
 }
 // Handoff: rich brief + full clean transcript are written to ~/.ops-deck/handoff and tracked in a queue (pending → started → done).
 async function makeBrief(s, to) {
-  const found = await findSessionFile(s.id, s.cli);
-  if (!found) { note('Файл истории сессии не найден.'); return null; }
-  const text = await desktop.fs.readFile(found.path, 'utf8').catch(() => '');
+  let text = '';
+  let cli = s.cli || 'claude';
+  if (cli === 'opencode') {
+    const r = await opencodeRun(['session', 'export', s.id], 15000);
+    if (!r.out || !r.out.trim()) { note('Не удалось экспортировать сессию OpenCode.'); return null; }
+    text = r.out;
+  } else {
+    const found = await findSessionFile(s.id, s.cli);
+    if (!found) { note('Файл истории сессии не найден.'); return null; }
+    cli = found.cli;
+    text = await desktop.fs.readFile(found.path, 'utf8').catch(() => '');
+  }
   let branch = '';
   if (s.cwd) { const br = await runCmd('git', ['-C', s.cwd, 'branch', '--show-current']).catch(() => ({ out: '' })); branch = (br.out || '').trim(); }
   const artifacts = [];
-  if (found.cli === 'agy') {
+  if (cli === 'agy') {
     const bdir = AGY_DIR + '/brain/' + s.id;
     for (const e of await desktop.fs.readdir(bdir).catch(() => [])) if (e.isFile && /\.md$/i.test(e.name)) artifacts.push(bdir + '/' + e.name);
   }
@@ -5240,7 +9480,7 @@ async function makeBrief(s, to) {
   const stamp = s.id.slice(0, 8) + '-' + to;
   const bp = await opsPath('handoff/' + stamp + '.md');
   const fp = await opsPath('handoff/' + stamp + '-full.md');
-  const bundle = PV.handoffBundle(text, { cli: found.cli, title: s.title, cwd: s.cwd, branch, sessionId: s.id, fullPath: fp, artifacts });
+  const bundle = PV.handoffBundle(text, { cli, title: s.title, cwd: s.cwd, branch, sessionId: s.id, fullPath: fp, artifacts });
   const safeBrief = maskLines(bundle.brief);
   const safeFull = maskLines(bundle.full);
   await desktop.fs.writeFile(bp, safeBrief, 'utf8');
@@ -5282,14 +9522,15 @@ async function continueElsewhere(s) {
   await startHandoff(e);
   note('Новая вкладка на «' + provName(to) + '» (' + r.turnsCount + ' сообщений). Контекст: ' + r.bp, 10000);
 }
-// Hand off a live AI tab directly to Claude or Antigravity.
+// Hand off a live AI tab directly to Claude, Antigravity or OpenCode.
 async function handoffActiveTab(tab) {
   if (!tab || tab.kind !== 'claude') return;
   const cli = tab.cli || PV.cliOf(providers()[tab.provider || defaultProviderId()]);
-  const sid = cli === 'agy' ? (await detectAgySessionId(tab)) : tab.sessionId;
+  const sid = cli === 'agy' ? (await detectAgySessionId(tab)) : cli === 'opencode' ? (await detectOpencodeSessionId(tab)) : tab.sessionId;
   if (!sid) return note('У этой вкладки ещё нет сохранённой истории (отправьте хотя бы одно сообщение).', 7000);
   const existing = sessionsAll.find((x) => x.id === sid);
   const s = existing || { id: sid, cli, cwd: tab.projDir || '', title: tabName(tab) };
+  if (cli === 'opencode' || Object.values(providers()).some((p) => PV.cliOf(p) === 'opencode')) return continueElsewhere(s);
   return continueInOpposite(s);
 }
 // Put a session in the queue without starting it (to continue later, on another provider or after a limit resets).
@@ -5463,15 +9704,16 @@ async function launchProject(p, resumeId, withPrompt, customPrompt, opts) {
   }
   const pid = p.provider || defaultProviderId();
   const prov = providers()[pid] || providers().claude;
-  const agyModel = opts && opts.model && PV.cliOf(prov) === 'agy' ? opts.model : undefined;
+  const cli = PV.cliOf(prov);
+  const overrideModel = opts && opts.model && (cli === 'agy' || cli === 'opencode') ? opts.model : undefined;
   let spec;
-  try { spec = await providerSpec(pid, agyModel ? { modelOverride: agyModel } : undefined); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
+  try { spec = await providerSpec(pid, overrideModel ? { modelOverride: overrideModel } : undefined); } catch (e) { return note('Провайдер: ' + e.message, 12000); }
   let wt = null;
   if (!resumeId && p.dir && cfg().worktreeAlways) { wt = await createWorktree(p.dir, customPrompt || p.name); if (wt === false) return; }
   const sid = resumeId ? null : newSessionId(pid);
   const prompt = customPrompt || (withPrompt && p.promptFile ? 'Прочитай файл ' + p.promptFile + ' и выполни описанную в нём задачу.' : '');
-  const agyKnown = !resumeId && PV.cliOf(prov) === 'agy' ? await snapshotAgyIds() : null;
-  const args = [...spec.prefix, ...PV.cliArgs(prov, { resumeId, extraDirs: p.extraDirs, sessionId: sid, prompt, model: agyModel ? undefined : (opts && opts.model) })];
+  const agyKnown = !resumeId && cli === 'agy' ? await snapshotAgyIds() : !resumeId && cli === 'opencode' ? await snapshotOpencodeIds() : null;
+  const args = [...spec.prefix, ...PV.cliArgs(prov, { resumeId, extraDirs: p.extraDirs, sessionId: sid, prompt, model: overrideModel ? undefined : (opts && opts.model) })];
   const tab = runClaude(spec.command, args, (wt ? wt.path : p.dir) || undefined, provName(pid) + ' · ' + p.name + (wt ? ' · ' + wt.branch.replace(/^claude\//, '') : ''), opts);
   if (wt && tab) tab.worktree = wt;
   markAiTab(tab, pid, resumeId || sid || '', (opts && opts.model) || prov.model || '', agyKnown);
@@ -5488,7 +9730,7 @@ function resumeSession(s) {
   const open = tabs.find((t) => t.sessionId === s.id && t.alive);
   if (open) return activate(open);
   const baseProj = Object.values(state.projects || {}).find((x) => x.dir === s.cwd) || { dir: s.cwd, extraDirs: [], provider: defaultProviderId(), name: (s.cwd || '~').replace(/\\/g, '/').split('/').filter(Boolean).pop() || 'сессия' };
-  const wantCli = s.cli === 'agy' ? 'agy' : 'claude';
+  const wantCli = s.cli === 'agy' ? 'agy' : s.cli === 'opencode' ? 'opencode' : 'claude';
   const pid = pickProviderForCli(wantCli, baseProj.provider);
   launchProject({ ...baseProj, provider: pid }, s.id);
 }
@@ -6028,6 +10270,7 @@ async function publishGrants() {
   const now = Date.now();
   const list = grants().filter((g) => !g.expires || g.expires > now).map((g) => ({ host: g.pattern, ...(grantMatches(g.pattern)),  mode: g.mode === 'rw' ? 'read-write' : 'read-only', confirmEachCommand: !!g.confirmEach, expires: g.expires ? new Date(g.expires).toISOString() : 'until revoked' }));
   try { await desktop.fs.mkdir(BROKER + '/requests', { recursive: true }); await desktop.fs.mkdir(BROKER + '/responses', { recursive: true }); await desktop.fs.writeFile(BROKER + '/hosts.json', JSON.stringify(list, null, 1), 'utf8'); } catch (e) { permHint(e); }
+  try { chrome(); } catch (e) { /* early init */ }
 }
 // ssh prints non-ASCII system messages as octal escapes (\335\362...); on Windows they are cp1251 bytes
 function fixOctal(t) {
@@ -6221,8 +10464,15 @@ function integrationForRequest(req) {
   return { error: 'нет интеграции ' + kind + ': пользователь добавляет её в Ops Deck → Интеграции' };
 }
 async function handleIntegrationRequest(req) {
-  const deny = (reason) => { journal(`INT-DENY ${req.action}: ${reason}`); return respond(req.id, { status: 'denied', reason }); };
-  const M = ({ gitlab: GL, jira: JR, github: GHB })[req.provider || 'gitlab']; if (!M || !M.ACTIONS[req.action]) return deny('неизвестное действие ' + req.action);
+  const started = Date.now();
+  const meta = inferAiMeta(req);
+  const cat = req.provider || 'gitlab';
+  const deny = (reason, status = 'denied') => {
+    journal(`INT-DENY ${req.action}: ${reason}`);
+    writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: cat, target: req.integration || (req.args && (req.args.project || req.args.repo || req.args.key)) || '', action: req.action, verdict: 'deny', status, command: req.action, detail: reason, durationMs: Date.now() - started });
+    return respond(req.id, { status: 'denied', reason });
+  };
+  const M = ({ gitlab: GL, jira: JR, github: GHB })[cat]; if (!M || !M.ACTIONS[req.action]) return deny('неизвестное действие ' + req.action);
   const who = integrationForRequest(req); if (who.error) return deny(who.error);
   const integ = state.integrations[who.id];
   if (integ.revoked) return deny('токен интеграции отозван');
@@ -6238,20 +10488,32 @@ async function handleIntegrationRequest(req) {
   if (verdict.verdict === 'deny') return deny(verdict.reason || 'запрещено');
   let message = args.message;
   const needAsk = verdict.verdict === 'ask';
+  let asked = false;
   if (needAsk || plan.commit) {
+    asked = true;
     const lines = [integ.name + ' · ' + plan.summary, ...(needAsk ? ['Действие требует вашего подтверждения (' + cls + ').'] : [])];
     const ans = await approveIntegration({ title: needAsk ? 'Claude просит: ' + plan.summary : 'Коммит от Claude: подтвердите сообщение', lines, message: plan.commit ? (message || '') : undefined, remember: IG.REMEMBERABLE.has(cls) ? rememberLabel : false });
-    if (!ans) { journal(`INT-USER-REFUSED ${req.action} ${plan.summary}`); return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' }); }
+    if (!ans) {
+      journal(`INT-USER-REFUSED ${req.action} ${plan.summary}`);
+      writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: cat, target: integ.name, action: req.action, verdict: 'deny', status: 'refused', command: plan.summary, detail: 'пользователь отклонил', durationMs: Date.now() - started });
+      return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' });
+    }
     if (plan.commit) { if (!ans.message) return deny('сообщение коммита не задано'); message = ans.message; }
-    if (ans.remember && IG.REMEMBERABLE.has(cls)) { (state.ui.pushGrants = state.ui.pushGrants || []).push(IG.grantFor(who.id, args.project, scope, ans.remember, Date.now(), cls)); save(); }
+    if (ans.remember && IG.REMEMBERABLE.has(cls)) { (state.ui.pushGrants = state.ui.pushGrants || []).push(IG.grantFor(who.id, args.project, scope, ans.remember, Date.now(), cls)); save(); chrome(); }
   }
   const final = M.plan(req.action, { ...args, message });
   journal(`INT-RUN ${integ.name} ${final.summary}`);
   const r = await integrationRequest(who.id, final.request.method, final.request.path, { body: final.request.body, headers: final.request.raw ? { Accept: final.request.accept || '*/*' } : undefined });
-  if (!r.ok) return respond(req.id, { status: 'error', reason: (r.certProblem ? 'сертификат сервера не прошёл проверку: откройте Интеграции → Проверить и подтвердите сертификат. ' : '') + (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || '') });
+  if (!r.ok) {
+    const errReason = (r.certProblem ? 'сертификат сервера не прошёл проверку: откройте Интеграции → Проверить и подтвердите сертификат. ' : '') + (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || '');
+    writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: cat, target: integ.name, action: req.action, verdict: asked ? 'ask' : 'run', status: 'error', command: final.summary, result: errReason, durationMs: Date.now() - started });
+    return respond(req.id, { status: 'error', reason: errReason });
+  }
   if (req.action === 'gl_create_branch') claudeBranches.add(who.id + '|' + String(args.project).toLowerCase() + '|' + args.branch);
   const shaped = M.shape(req.action, final.request.raw ? r.text : r.json, args);
-  return respond(req.id, { status: 'ok', stdout: typeof shaped === 'string' ? shaped : JSON.stringify(shaped, null, 1) });
+  const outStr = typeof shaped === 'string' ? shaped : JSON.stringify(shaped, null, 1);
+  writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: cat, target: integ.name, action: req.action, verdict: asked ? 'ask' : 'run', status: 'ok', command: final.summary, result: outStr.slice(0, 2000), durationMs: Date.now() - started });
+  return respond(req.id, { status: 'ok', stdout: outStr });
 }
 /* ---------- Claude access to Docker and Ansible (same broker, same rules as the panels) ---------- */
 const claudeChecks = { last: null };
@@ -6261,11 +10523,17 @@ async function askClaudeOp(req, cls, scopeRepo, scopeKey, title, lines, remember
   if (cls && verdict.verdict === 'allow') return true;
   const ans = await approveIntegration({ title, lines, remember: cls && IG.REMEMBERABLE.has(cls) ? rememberLabel : undefined });
   if (!ans) { journal(`OPS-USER-REFUSED ${req.kind} ${title}`); return false; }
-  if (ans.remember && cls && IG.REMEMBERABLE.has(cls)) { (state.ui.pushGrants = state.ui.pushGrants || []).push(IG.grantFor(req.kind, scopeRepo, scopeKey, ans.remember, Date.now(), cls)); save(); }
+  if (ans.remember && cls && IG.REMEMBERABLE.has(cls)) { (state.ui.pushGrants = state.ui.pushGrants || []).push(IG.grantFor(req.kind, scopeRepo, scopeKey, ans.remember, Date.now(), cls)); save(); chrome(); }
   return true;
 }
 async function handleDockerRequest(req) {
-  const deny = (reason) => { journal(`DOCKER-DENY ${req.action}: ${reason}`); return respond(req.id, { status: 'denied', reason }); };
+  const started = Date.now();
+  const meta = inferAiMeta(req);
+  const deny = (reason, status = 'denied') => {
+    journal(`DOCKER-DENY ${req.action}: ${reason}`);
+    writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'docker', target: req.host || 'local', action: 'docker.' + req.action, verdict: 'deny', status, command: req.action, detail: reason, durationMs: Date.now() - started });
+    return respond(req.id, { status: 'denied', reason });
+  };
   if (String(req.host || '').startsWith('-')) return deny('недопустимое имя хоста');
   const isLocal = !req.host || req.host === 'local';
   if (isLocal && cfg().claudeLocalDocker === false) return deny('локальный Docker для Claude выключен в настройках');
@@ -6278,20 +10546,34 @@ async function handleDockerRequest(req) {
   if (a.project !== undefined && !/^[\w.-]+$/.test(String(a.project))) return deny('имя проекта недопустимо');
   if (kind === 'stats') argv = DK.cmd('stats');
   const readOnly = DK.READ.includes(kind) || kind === 'execCmd' && false;
+  let asked = false;
   if (!readOnly) {
+    asked = true;
     const always = ['execCmd', 'rm', 'prune', 'composeDown'].includes(kind);
     const line = (alias || 'этот компьютер') + ': ' + DK.shellLine(argv);
     const ok = await askClaudeOp(req, always || prod ? null : 'docker_mutate', alias, a.container || a.project || '*', 'Claude просит Docker-действие' + (prod ? ' на PROD' : ''), [line, always ? 'Такое действие спрашивается каждый раз.' : prod ? 'Хост с тегом prod: без запоминания.' : ''].filter(Boolean), 'этого контейнера на этом хосте');
-    if (!ok) return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' });
+    if (!ok) {
+      writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'docker', target: alias || 'local', action: 'docker.' + req.action, verdict: 'deny', status: 'refused', command: DK.shellLine(argv), detail: 'пользователь отклонил', durationMs: Date.now() - started });
+      return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' });
+    }
   }
-  journal(`DOCKER ${alias} ${DK.shellLine(argv)}`);
+  const cmdLine = DK.shellLine(argv);
+  journal(`DOCKER ${alias} ${cmdLine}`);
   const r = await dockerRun(alias, argv);
+  const failed = !!(r.err && !r.out);
+  writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'docker', target: alias || 'local', action: 'docker.' + req.action, verdict: asked ? 'ask' : 'run', status: failed ? 'error' : 'ok', command: cmdLine, result: (r.out || r.err || '').slice(0, 2000), durationMs: Date.now() - started });
   if (kind === 'ps') return respond(req.id, { status: 'ok', stdout: JSON.stringify(DK.parsePs(r.out).map(({ labels, ...c }) => c), null, 1) });
   if (kind === 'stats') return respond(req.id, { status: 'ok', stdout: JSON.stringify(DK.parseStats(r.out), null, 1) });
-  return respond(req.id, { status: r.err && !r.out ? 'error' : 'ok', reason: firstLine(r.err), stdout: clip(r.out + (r.err ? '\n' + r.err : '')) });
+  return respond(req.id, { status: failed ? 'error' : 'ok', reason: firstLine(r.err), stdout: clip(r.out + (r.err ? '\n' + r.err : '')) });
 }
 async function handleAnsibleRequest(req) {
-  const deny = (reason) => { journal(`ANSIBLE-DENY ${req.action}: ${reason}`); return respond(req.id, { status: 'denied', reason }); };
+  const started = Date.now();
+  const meta = inferAiMeta(req);
+  const deny = (reason, status = 'denied') => {
+    journal(`ANSIBLE-DENY ${req.action}: ${reason}`);
+    writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'ansible', target: (req.args && req.args.repo) || '', action: 'ansible.' + req.action, verdict: 'deny', status, command: req.action, detail: reason, durationMs: Date.now() - started });
+    return respond(req.id, { status: 'denied', reason });
+  };
   const a = req.args || {}; const repos = acfg().repos; const act = req.action;
   if (act === 'repos') return respond(req.id, { status: 'ok', stdout: JSON.stringify(repos.map((r) => r.name)) });
   const repo = repos.find((r) => r.name === a.repo) || (repos.length === 1 ? repos[0] : null); if (!repo) return deny('укажите repo: ' + repos.map((r) => r.name).join(', '));
@@ -6318,33 +10600,106 @@ async function handleAnsibleRequest(req) {
   if (act === 'run' && pol.needs.includes('nolimit')) lines.push('БЕЗ --limit: затронет все хосты inventory.');
   const cls = act === 'check' ? 'ansible_check' : pol.prod.length || pol.needs.includes('nolimit') ? null : 'ansible_run';
   const ok = await askClaudeOp(req, cls, repo.name, pb.rel + '|' + params.limit, act === 'check' ? 'Claude просит проверку Ansible (check)' : 'Claude просит РЕАЛЬНЫЙ запуск Ansible', lines, 'этого плейбука и этих хостов');
-  if (!ok) return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' });
+  if (!ok) {
+    writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'ansible', target: repo.name, action: 'ansible.' + act, verdict: 'deny', status: 'refused', command: AN.shellLine(argv), detail: 'пользователь отклонил', durationMs: Date.now() - started });
+    return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' });
+  }
   journal(`ANSIBLE ${act} ${AN.shellLine(argv)}`);
   const run = AN.wrap(await ansibleRunner(repo.path), argv, repo.path); const r = await runCmd(run.file, run.args, run.cwd ? { cwd: run.cwd } : undefined); const text = r.out + (r.err ? '\n' + r.err : ''); const res = AN.parseOutput(text);
   if (act === 'check') claudeChecks.last = { params: Object.assign({}, params, { mode: 'check' }), ok: res.finished && !res.failed, at: Date.now() };
   try { const h = await ansibleHistory(); h.push(AN.historyEntry(params, hs.map((x) => x.name), res, text, Date.now(), 'Claude')); await ansibleSaveHistory(h); } catch (e) { /* history is optional */ }
+  writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'ansible', target: repo.name, action: 'ansible.' + act, verdict: 'ask', status: res.failed ? 'error' : 'ok', command: AN.shellLine(argv), result: text.slice(-2000), durationMs: Date.now() - started });
   return respond(req.id, { status: 'ok', stdout: JSON.stringify({ finished: res.finished, failed: res.failed, changed: res.changed, recap: res.recap, errors: res.errors.slice(0, 20) }, null, 1) + '\n\n' + clip(text, 20000) });
+}
+async function handleTrivyRequest(req) {
+  const started = Date.now();
+  const meta = inferAiMeta(req);
+  const a = req.args || {};
+  const kind = String(a.kind || req.action || '').toLowerCase();
+  const deny = (reason, status = 'denied') => {
+    journal(`TRIVY-DENY ${kind}: ${reason}`);
+    writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'trivy', target: (a.host ? a.host + ':' : '') + (a.target || '.'), action: 'trivy.' + kind, verdict: 'deny', status, command: 'trivy ' + kind + ' ' + (a.target || '.'), detail: reason, durationMs: Date.now() - started });
+    return respond(req.id, { status: 'denied', reason });
+  };
+  const v = TRV.validateTarget(kind, a.target);
+  if (!v.ok) return deny(v.error);
+  const isLocal = !a.host || a.host === 'local';
+  let alias = '';
+  let asked = false;
+  if (!isLocal) {
+    if (String(a.host).startsWith('-')) return deny('недопустимое имя хоста');
+    alias = resolveHostLoose(a.host) || a.host;
+    const g = BRK.findGrant(grants(), alias, Date.now()) || BRK.findGrant(grants(), a.host, Date.now());
+    if (!g) return deny('нет доступа к хосту «' + a.host + '»: сначала выдайте его в Ops Deck (host_list)');
+    const hObj = state.hosts[alias] || { tags: [] };
+    if ((hObj.tags || []).includes('prod') || g.confirmEach) {
+      asked = true;
+      const ok = await confirmCommand({ host: alias, command: TRV.shellLine(TRV.buildArgv(kind, v.target)), description: 'Read-only сканирование Trivy (' + kind + ' ' + v.target + ')' }, hObj.tags || [], 'prod-хост: подтвердите запуск Trivy');
+      if (!ok) return deny('пользователь отклонил', 'refused');
+    }
+  }
+  let cwd = '';
+  if (kind === 'fs' || kind === 'config') {
+    if (!isLocal) return deny('trivy ' + kind + ' через брокер доступен только для локальных репозиториев');
+    if (/(^|[\\/])\.\.([\\/]|$)/.test(v.target)) return deny('переход выше корня репозитория запрещён');
+    cwd = req.cwd || '';
+    if (!cwd) return deny('не определена папка репозитория');
+  }
+  const sevs = a.severity ? String(a.severity).split(/[,\s]+/).filter(Boolean) : undefined;
+  let argv;
+  try { argv = TRV.buildArgv(kind, v.target, { severities: sevs, ignoreUnfixed: !!a.ignore_unfixed }); } catch (e) { return deny(e.message); }
+  const cmdStr = TRV.shellLine(argv);
+  journal(`TRIVY ${alias || 'local'} ${cmdStr}`);
+  const r = await trivyRun(alias, argv, cwd);
+  const missing = r.code === 127 || /enoent|not recognized|command not found/i.test((r.err || '') + '\n' + (r.out || ''));
+  if (missing) {
+    const msg = 'trivy не установлен' + (alias ? ' на хосте ' + alias : ' на этом компьютере');
+    writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'trivy', target: alias || cwd || v.target, action: 'trivy.' + kind, verdict: asked ? 'ask' : 'run', status: 'error', command: cmdStr, result: msg, durationMs: Date.now() - started });
+    return respond(req.id, { status: 'error', reason: msg });
+  }
+  const parsed = TRV.parseJson(r.out);
+  if (!parsed.ok) {
+    const errMsg = firstLine(r.err || r.out) || parsed.error;
+    writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'trivy', target: alias || v.target, action: 'trivy.' + kind, verdict: asked ? 'ask' : 'run', status: 'error', command: cmdStr, result: errMsg, durationMs: Date.now() - started });
+    return respond(req.id, { status: 'error', reason: errMsg });
+  }
+  const out = JSON.stringify(TRV.brokerSummary(parsed, 35), null, 1);
+  writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'trivy', target: alias || v.target, action: 'trivy.' + kind, verdict: asked ? 'ask' : 'run', status: 'ok', command: cmdStr, result: out.slice(0, 2000), durationMs: Date.now() - started });
+  return respond(req.id, { status: 'ok', stdout: out });
 }
 async function handleRequestObj(req) {
   if (!req || !req.id || !/^[\w-]+$/.test(req.id)) return;
   if (req.kind === 'integration') return handleIntegrationRequest(req);
   if (req.kind === 'docker') return handleDockerRequest(req);
   if (req.kind === 'ansible') return handleAnsibleRequest(req);
+  if (req.kind === 'trivy') return handleTrivyRequest(req);
+  const started = Date.now();
+  const meta = inferAiMeta(req);
   if (String(req.host).startsWith('-')) return respond(req.id, { status: 'denied', reason: 'недопустимое имя хоста' });
   const known = resolveHostLoose(req.host);
   const grantOnly = !known && BRK.findGrant(grants(), req.host, Date.now());
   if (!known && !grantOnly) {
     const isMask = grants().some((g) => g.pattern === req.host);
     const why = isMask ? '«' + req.host + '»: это маска доступа, а не хост. Укажите конкретный хост: список подходящих есть в host_list (matching_hosts).' : 'хост не найден в inventory приложения';
-    journal(`DENY ${req.host}: ${why}`); return respond(req.id, { status: 'denied', reason: why });
+    journal(`DENY ${req.host}: ${why}`);
+    writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'host', target: req.host, action: 'host_run', verdict: 'deny', status: 'denied', command: req.command, detail: why, durationMs: Date.now() - started });
+    return respond(req.id, { status: 'denied', reason: why });
   }
   const alias = known || req.host; req.host = alias;
   const host = state.hosts[alias] || { tags: [] };
   const d = BRK.decide({ grants: grants(), alias: req.host, command: req.command, tags: host.tags || [] });
-  if (d.action === 'deny') { journal(`DENY ${req.host}: ${req.command}, ${d.reason}`); return respond(req.id, { status: 'denied', reason: d.reason }); }
+  if (d.action === 'deny') {
+    journal(`DENY ${req.host}: ${req.command}, ${d.reason}`);
+    writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'host', target: alias, action: 'host_run', verdict: 'deny', status: 'denied', command: req.command, detail: (req.description ? req.description + ' · ' : '') + d.reason, durationMs: Date.now() - started });
+    return respond(req.id, { status: 'denied', reason: d.reason });
+  }
   if (d.action === 'ask') {
     const ok = await confirmCommand(req, host.tags || [], d.reason);
-    if (!ok) { journal(`USER-REFUSED ${req.host}: ${req.command}`); return respond(req.id, { status: 'denied', reason: 'пользователь отклонил команду' }); }
+    if (!ok) {
+      journal(`USER-REFUSED ${req.host}: ${req.command}`);
+      writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'host', target: alias, action: 'host_run', verdict: 'deny', status: 'refused', command: req.command, detail: (req.description ? req.description + ' · ' : '') + 'пользователь отклонил команду', durationMs: Date.now() - started });
+      return respond(req.id, { status: 'denied', reason: 'пользователь отклонил команду' });
+    }
   }
   journal(`RUN ${req.host}: ${req.command}`);
   const target = await sshArgsFor(alias);
@@ -6352,6 +10707,7 @@ async function handleRequestObj(req) {
   const r = { out: fixOctal(r0.out), err: fixOctal(r0.err) };
   const cut = (s) => (s.length > 200000 ? s.slice(0, 200000) + '\n…[обрезано]' : s);
   const failed = /Permission denied|Could not resolve|Connection (timed out|refused)|Host key verification failed/i.test(r.err) && !r.out;
+  writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'host', target: alias, action: 'host_run', verdict: d.action === 'ask' ? 'ask' : 'run', status: failed ? 'error' : 'ok', command: req.command, detail: req.description || '', result: (r.out || r.err || '').slice(0, 2000), durationMs: Date.now() - started });
   return respond(req.id, { status: failed ? 'error' : 'ok', reason: failed ? firstLine(r.err) : '', code: failed ? 255 : 0, stdout: cut(r.out), stderr: cut(r.err) });
 }
 async function handleRequest(file) {
@@ -6437,7 +10793,10 @@ function grantDialog(prefillPattern) {
       const left = el('div'); left.classList.add('bar');
       const inst = el('button', 'btn', state.ui.brokerOn ? 'Переустановить для Claude' : 'Подключить Claude'); inst.onclick = installBroker;
       const instAgy = el('button', 'btn', state.ui.brokerAgyOn ? 'Переустановить для Antigravity' : 'Подключить Antigravity'); instAgy.onclick = installBrokerAgy;
-      left.append(inst, instAgy);
+      const revAll = el('button', 'btn danger', 'Отозвать все доступы');
+      revAll.disabled = activeGrantsSummary().total === 0;
+      revAll.onclick = async () => { if (await revokeAllActiveGrants(true)) render1(); };
+      left.append(inst, instAgy, revAll);
       const close = el('button', 'btn', 'Закрыть'); close.onclick = () => { wrap.remove(); resolve(); };
       row.append(left, close); box.appendChild(row);
     };
@@ -6446,26 +10805,270 @@ function grantDialog(prefillPattern) {
   });
 }
 
-/* ---------- local models (Ollama) ---------- */
-const lcfg = () => (state.ui.local = state.ui.local || { baseUrl: LM.DEFAULT_URL, light: '', heavy: '', minFreeMB: 6000 });
+/* ---------- Smart command history (local index in ~/.ops-deck/history/index.json) ---------- */
+const CMD_HIST_FILE = '~/.ops-deck/history/index.json';
+let cmdHistCache = null;
+let cmdHistSaveTimer = null;
+const cmdHistMask = (s) => HD.maskText(SL.mask(String(s || '')));
+function cmdHistSettings() {
+  const s = cfg();
+  return {
+    maxEntries: Number(s.cmdHistMaxEntries) > 0 ? Number(s.cmdHistMaxEntries) : CMDH.DEFAULT_MAX_ENTRIES,
+    maxDays: s.cmdHistMaxDays !== undefined ? Number(s.cmdHistMaxDays) : CMDH.DEFAULT_MAX_DAYS,
+  };
+}
+async function loadCmdHistory() {
+  if (cmdHistCache) return cmdHistCache;
+  try {
+    const raw = await desktop.fs.readFile(CMD_HIST_FILE, 'utf8');
+    const j = JSON.parse(raw);
+    cmdHistCache = Array.isArray(j) ? j : (Array.isArray(j && j.entries) ? j.entries : []);
+  } catch (e) { cmdHistCache = []; }
+  return cmdHistCache;
+}
+function scheduleCmdHistorySave() {
+  clearTimeout(cmdHistSaveTimer);
+  cmdHistSaveTimer = setTimeout(async () => {
+    if (!cmdHistCache) return;
+    try {
+      await desktop.fs.mkdir('~/.ops-deck/history', { recursive: true });
+      await desktop.fs.writeFile(CMD_HIST_FILE, JSON.stringify({ v: 1, entries: cmdHistCache }, null, 1), 'utf8');
+    } catch (e) { /* ignore */ }
+  }, 500);
+}
+async function recordCmdHistory(tab, cmd) {
+  if (!tab || !cmd) return;
+  const list = await loadCmdHistory();
+  const host = tab.sshAlias || hostOfTab(tab) || 'local';
+  const project = host !== 'local' ? SL.projectOf(state, host) : (tab.projDir ? baseOf(tab.projDir) : '');
+  const opts = cmdHistSettings();
+  cmdHistCache = CMDH.addEntry(list, { cmd, host, project, cwd: tab.projDir || '', ts: Date.now(), source: 'opsdeck' }, { ...opts, maskFn: cmdHistMask });
+  scheduleCmdHistorySave();
+}
+async function importAtuinHistory() {
+  // 1) Try `atuin search` CLI if installed
+  let tsv = '';
+  const r = await runCmd(isWin ? 'cmd.exe' : 'sh', isWin ? ['/c', 'atuin search --format "{time}\t{host}\t{directory}\t{command}" --limit 3000'] : ['-c', 'atuin search --format "{time}\t{host}\t{directory}\t{command}" --limit 3000']);
+  if (!r.code && (r.out || '').trim()) tsv = r.out;
+  // 2) Fallback: read-only SQLite query against local history.db via python3/python
+  if (!tsv) {
+    const home = String((await resolveHome()) || '').replace(/[\\/]+$/, '');
+    const cands = isWin
+      ? [home + '\\AppData\\Roaming\\atuin\\history.db', home + '\\.local\\share\\atuin\\history.db']
+      : [home + '/.local/share/atuin/history.db', home + '/Library/Application Support/atuin/history.db'];
+    let dbPath = '';
+    for (const c of cands) { if (await desktop.fs.exists(c).catch(() => false)) { dbPath = c; break; } }
+    if (!dbPath) return { ok: false, error: 'База Atuin (history.db) и CLI atuin не найдены на этом компьютере.' };
+    const pyCode = 'import sqlite3,sys; c=sqlite3.connect("file:"+sys.argv[1]+"?mode=ro",uri=True); [print(f"{r[0]}\\t{r[1]}\\t{r[2]}\\t{r[3]}") for r in c.execute("SELECT timestamp,hostname,cwd,command FROM history WHERE deleted_at IS NULL ORDER BY timestamp DESC LIMIT 3000")]';
+    for (const py of isWin ? ['python', 'py'] : ['python3', 'python']) {
+      const args = py === 'py' ? ['-3', '-c', pyCode, dbPath] : ['-c', pyCode, dbPath];
+      const pr = await runCmd(py, args);
+      if (!pr.code && (pr.out || '').trim()) { tsv = pr.out; break; }
+    }
+    if (!tsv) return { ok: false, error: 'Не удалось прочитать ' + dbPath + ' (нужен atuin в PATH или Python 3 с sqlite3).' };
+  }
+  const parsed = CMDH.parseAtuinTsv(tsv);
+  const list = await loadCmdHistory();
+  const res = CMDH.mergeImported(list, parsed, { ...cmdHistSettings(), maskFn: cmdHistMask });
+  cmdHistCache = res.entries;
+  scheduleCmdHistorySave();
+  return { ok: true, added: res.added, total: res.total };
+}
+async function cmdHistoryDialog(targetTab) {
+  const tab = targetTab || activeTab;
+  const curHost = (tab && (tab.sshAlias || hostOfTab(tab))) || 'local';
+  const curProj = curHost !== 'local' ? SL.projectOf(state, curHost) : (tab && tab.projDir ? baseOf(tab.projDir) : '');
+  const prod = !!(curHost !== 'local' && state.hosts && state.hosts[curHost] && (state.hosts[curHost].tags || []).includes('prod'));
+  await loadCmdHistory();
+  let scope = curHost !== 'local' ? 'host' : 'all';
+  let sort = 'relevance';
+  let selIdx = 0;
+  return modal((box, close) => {
+    box.appendChild(el('div', 'od-title', 'История команд' + (curHost !== 'local' ? ' · ' + curHost : '')));
+    const top = el('div', 'bar');
+    const qIn = el('input'); qIn.placeholder = 'Нечёткий поиск команды, хоста, папки…'; qIn.style.cssText = 'flex:1;min-width:220px';
+    const scSeg = el('div', 'seg2');
+    const scBtns = {};
+    for (const [id, lb] of [['host', 'Текущий хост'], ['project', 'Проект'], ['all', 'Все']]) {
+      const b = el('button', '', lb);
+      b.onclick = () => { scope = id; selIdx = 0; paint(); };
+      scBtns[id] = b; scSeg.appendChild(b);
+    }
+    const sortSel = el('select');
+    for (const [v, t] of [['relevance', 'По релевантности'], ['recent', 'По дате']]) { const o = el('option', '', t); o.value = v; sortSel.appendChild(o); }
+    sortSel.onchange = () => { sort = sortSel.value; selIdx = 0; paint(); };
+    top.append(qIn, scSeg, sortSel);
+    box.appendChild(top);
+
+    const infoBar = el('div', 'bar'); infoBar.style.cssText = 'font-size:12px;color:var(--muted)';
+    const cntEl = el('span', '', '');
+    infoBar.append(cntEl);
+    if (prod) infoBar.append(el('span', 'tag prod', 'prod: только вставка без Enter'));
+    box.appendChild(infoBar);
+
+    const listBox = el('div', 'panel'); listBox.style.cssText = 'max-height:46vh;overflow:auto;min-height:180px';
+    box.appendChild(listBox);
+
+    const rotRow = el('div', 'bar'); rotRow.style.cssText = 'font-size:12px;color:var(--muted)';
+    const stNow = cmdHistSettings();
+    const daysIn = el('input'); daysIn.type = 'number'; daysIn.min = '0'; daysIn.style.width = '76px'; daysIn.value = String(stNow.maxDays);
+    const maxIn = el('input'); maxIn.type = 'number'; maxIn.min = '100'; maxIn.style.width = '88px'; maxIn.value = String(stNow.maxEntries);
+    const saveRot = el('button', 'btn small', 'Применить ротацию');
+    saveRot.onclick = () => {
+      cfg().cmdHistMaxDays = Math.max(0, Number(daysIn.value) || 0);
+      cfg().cmdHistMaxEntries = Math.max(100, Number(maxIn.value) || CMDH.DEFAULT_MAX_ENTRIES);
+      cmdHistCache = CMDH.pruneEntries(cmdHistCache || [], cmdHistSettings());
+      save(); scheduleCmdHistorySave(); note('Ротация истории обновлена.'); paint();
+    };
+    rotRow.append(el('span', '', 'Ротация: дней (0 = бессрочно)'), daysIn, el('span', '', 'макс. записей'), maxIn, saveRot);
+    box.appendChild(rotRow);
+
+    const foot = el('div', 'od-foot'); foot.style.justifyContent = 'space-between';
+    const leftBtns = el('div', 'bar');
+    const impBtn = el('button', 'btn', 'Импорт из Atuin (read-only)');
+    impBtn.onclick = async () => {
+      impBtn.disabled = true; note('Читаю локальную историю Atuin…', 4000);
+      const r = await importAtuinHistory();
+      impBtn.disabled = false;
+      if (r.ok) { note('Импорт из Atuin: добавлено ' + r.added + ' (всего ' + r.total + ').', 7000); paint(); }
+      else note(r.error, 9000);
+    };
+    const clrBtn = el('button', 'btn', 'Очистить историю…');
+    clrBtn.onclick = async () => {
+      if (!(await dialog({ title: 'Очистить всю историю команд?', text: 'Удалит локальный индекс ~/.ops-deck/history/index.json.', ok: 'Очистить', danger: true }))) return;
+      cmdHistCache = []; scheduleCmdHistorySave(); note('История команд очищена.'); paint();
+    };
+    leftBtns.append(impBtn, clrBtn);
+    const closeBtn = el('button', 'btn', 'Закрыть'); closeBtn.onclick = () => close(null);
+    foot.append(leftBtns, closeBtn);
+    box.appendChild(foot);
+
+    let shown = [];
+    const insertCmd = (e, runNow) => {
+      if (!e) return;
+      if (!tab || !tab.alive || !tab.pty) { copyText(e.cmd); note('Активного терминала нет: команда скопирована.'); close(null); return; }
+      const allowEnter = !!runNow && !prod;
+      tab.term.paste(e.cmd + (allowEnter ? '\r' : ''));
+      focusTabTerm(tab);
+      close(null);
+    };
+    const paint = () => {
+      for (const [id, b] of Object.entries(scBtns)) b.classList.toggle('on', id === scope);
+      shown = CMDH.searchEntries(cmdHistCache || [], { q: qIn.value, scope, host: curHost, project: curProj, sort });
+      if (selIdx >= shown.length) selIdx = Math.max(0, shown.length - 1);
+      cntEl.textContent = 'Найдено: ' + shown.length + ' из ' + (cmdHistCache || []).length + ' · Enter: вставить' + (prod ? '' : ', Shift+Enter: выполнить');
+      listBox.textContent = '';
+      if (!shown.length) {
+        listBox.appendChild(el('div', '', 'Команд пока нет. Выполняйте команды в SSH или локальном терминале, либо импортируйте из Atuin.')).style.cssText = 'color:var(--muted);padding:12px;font-size:12px';
+        return;
+      }
+      shown.forEach((e, idx) => {
+        const r = el('div', 'row host' + (idx === selIdx ? ' sel' : ''));
+        r.style.cssText = 'align-items:center;gap:6px;cursor:pointer';
+        const cEl = el('span', 'name mono', e.cmd); cEl.style.fontSize = '12px'; cEl.title = e.cmd;
+        const hProd = !!(e.host && e.host !== 'local' && state.hosts && state.hosts[e.host] && (state.hosts[e.host].tags || []).includes('prod'));
+        r.append(cEl, el('span', 'tag' + (hProd ? ' prod' : ''), e.host || 'local'));
+        if (e.project) r.append(el('span', 'tag', e.project));
+        if (e.count > 1) r.append(el('span', 'n mono', '×' + e.count));
+        if (e.ts) r.append(el('span', 'n', ago(e.ts)));
+        const ins = el('button', 'btn small primary', 'Вставить'); ins.onclick = (ev) => { ev.stopPropagation(); insertCmd(e, false); };
+        const cp = el('button', 'btn small', '::copy'); cp.title = 'Скопировать'; cp.onclick = (ev) => { ev.stopPropagation(); copyText(e.cmd); note('Скопировано.', 2500); };
+        const del = el('button', 'btn small ghost', '::x'); del.title = 'Удалить запись'; del.onclick = (ev) => { ev.stopPropagation(); cmdHistCache = CMDH.removeEntry(cmdHistCache, e.id); scheduleCmdHistorySave(); paint(); };
+        r.append(ins, cp, del);
+        r.onclick = () => { selIdx = idx; paint(); };
+        r.ondblclick = () => insertCmd(e, false);
+        listBox.appendChild(r);
+      });
+    };
+    qIn.oninput = () => { selIdx = 0; paint(); };
+    qIn.onkeydown = (ev) => {
+      if (ev.key === 'ArrowDown') { ev.preventDefault(); selIdx = Math.min(Math.max(0, shown.length - 1), selIdx + 1); paint(); }
+      else if (ev.key === 'ArrowUp') { ev.preventDefault(); selIdx = Math.max(0, selIdx - 1); paint(); }
+      else if (ev.key === 'Enter' && shown[selIdx]) { ev.preventDefault(); insertCmd(shown[selIdx], ev.shiftKey); }
+    };
+    paint();
+    setTimeout(() => qIn.focus(), 20);
+  }, 880);
+}
+
+/* ---------- local & LAN models (Ollama + OpenAI-compatible) ---------- */
+function lcfg() {
+  const norm = LM.normalizeConfig(state.ui.local);
+  state.ui.local = norm;
+  return norm;
+}
+async function localFetchJson(url, token, timeoutSec = 8) {
+  const headers = token ? { Authorization: 'Bearer ' + token } : {};
+  try {
+    const ctl = typeof AbortController === 'function' ? new AbortController() : null;
+    const t = ctl ? setTimeout(() => ctl.abort(), timeoutSec * 1000) : null;
+    try {
+      const r = await fetch(url, { headers, signal: ctl ? ctl.signal : undefined });
+      const raw = await r.text();
+      if (r.ok) return { ok: true, status: r.status, json: tryJson(raw), raw };
+      return { ok: false, status: r.status, error: 'HTTP ' + r.status + ': ' + raw.slice(0, 200) };
+    } finally { if (t) clearTimeout(t); }
+  } catch (e) { /* CORS or network error: try curl without putting token into argv */ }
+  let cfgFile = '';
+  try {
+    const args = ['-sS', '-m', String(timeoutSec), '-w', '\n@@HTTP:%{http_code}@@'];
+    if (token) {
+      await desktop.fs.mkdir('~/.ops-deck/secrets', { recursive: true });
+      cfgFile = await opsPath('secrets/.curl-' + Date.now() + '-' + Math.random().toString(36).slice(2, 6));
+      await desktop.fs.writeFile(cfgFile, 'header = "Authorization: Bearer ' + String(token).replace(/["\r\n]/g, '') + '"\n', 'utf8');
+      if (!isWin) await runCmd('chmod', ['600', cfgFile]).catch(() => {});
+      args.push('-K', cfgFile);
+    }
+    args.push(url);
+    const r = await runCmd('curl', args);
+    const m = /\n@@HTTP:(\d{3})@@\s*$/.exec(r.out || '');
+    const code = m ? +m[1] : 0;
+    const body = m ? (r.out || '').slice(0, m.index) : (r.out || '');
+    if (code >= 200 && code < 300) return { ok: true, status: code, json: tryJson(body), raw: body };
+    return { ok: false, status: code, error: code ? 'HTTP ' + code + ': ' + body.slice(0, 200) : (firstLine(r.err) || 'нет ответа') };
+  } finally {
+    if (cfgFile) await desktop.fs.rm(cfgFile, { force: true }).catch(() => {});
+  }
+}
+async function fetchLocalModels(profile) {
+  const p = LM.normalizeProfile(profile || LM.activeProfile(lcfg()));
+  const tok = p.kind === 'openai' ? await readToken(LM.secretId(p.id)).catch(() => null) : null;
+  const r = await localFetchJson(LM.modelsUrl(p), tok, Math.min(15, p.timeoutSec || 10));
+  if (!r.ok || !r.json) return { ok: false, models: null, error: r.error || 'некорректный JSON', status: r.status || 0 };
+  return { ok: true, models: LM.parseModels(p.kind, r.json), status: r.status };
+}
 async function ollamaTags() {
-  const url = lcfg().baseUrl.replace(/\/+$/, '') + '/api/tags';
-  try { const r = await fetch(url); if (r.ok) return LM.parseTags(await r.json()); } catch (e) { /* fall through to curl */ }
-  const r = await runCmd('curl', ['-sS', '-m', '5', url]); const j = tryJson(r.out);
-  return j ? LM.parseTags(j) : null;
+  const r = await fetchLocalModels(LM.activeProfile(lcfg()));
+  return r.ok ? r.models : null;
 }
 async function gpuInfo() { const r = await runCmd('nvidia-smi', ['--query-gpu=name,memory.total,memory.used', '--format=csv,noheader,nounits']); return LM.parseNvidiaSmi(r.out); }
 async function writeLocalConfig() {
   await desktop.fs.mkdir('~/.ops-deck/local', { recursive: true });
-  const c = lcfg(); await desktop.fs.writeFile('~/.ops-deck/local/config.json', JSON.stringify({ baseUrl: c.baseUrl, light: c.light, heavy: c.heavy, minFreeMB: c.minFreeMB }, null, 1), 'utf8');
+  const exported = LM.exportMcpConfig(lcfg());
+  await desktop.fs.writeFile('~/.ops-deck/local/config.json', JSON.stringify(exported, null, 2), 'utf8');
+  // Keep installed ~/.ops-deck/local/mcp.js in sync with the bundled version if already installed.
+  const mcpPath = '~/.ops-deck/local/mcp.js';
+  if (window.OpsCore.llmMcpSource && await desktop.fs.exists(mcpPath).catch(() => false)) {
+    const cur = await desktop.fs.readFile(mcpPath, 'utf8').catch(() => '');
+    if (cur !== window.OpsCore.llmMcpSource) await desktop.fs.writeFile(mcpPath, window.OpsCore.llmMcpSource, 'utf8').catch(() => {});
+  }
 }
 async function installLocalMcp() {
-  if (!(await confirmBox('Подключить локальные модели к Claude?', ['Будет записан ~/.ops-deck/local/mcp.js и выполнено: claude mcp add --scope user ops-deck-local -- node …', 'Claude получит инструмент local_llm: отдать Ollama дешёвую задачу (резюме, классификация). Выполняется только на вашем компьютере. При занятой видеокарте «тяжёлые» задачи отклоняются.'], 'Подключить'))) return;
+  if (!(await confirmBox('Подключить локальные модели к Claude?', ['Будет записан ~/.ops-deck/local/mcp.js и выполнено: claude mcp add --scope user ops-deck-local -- node …', 'Claude получит инструмент local_llm для задач на локальном или LAN-сервере (Ollama или OpenAI-совместимом). При включённой защите VRAM тяжёлые задачи отклоняются, если видеокарта занята.'], 'Подключить'))) return;
   await writeLocalConfig();
   await desktop.fs.writeFile('~/.ops-deck/local/mcp.js', window.OpsCore.llmMcpSource, 'utf8');
   const mcpPath = await opsPath('local/mcp.js');
   const r = await runCmd(isWin ? 'cmd.exe' : 'sh', isWin ? ['/c', 'claude', 'mcp', 'add', '--scope', 'user', 'ops-deck-local', '--', 'node', mcpPath] : ['-c', 'claude mcp add --scope user ops-deck-local -- node "' + mcpPath + '"']);
-  note('Локальные модели подключены. ' + (firstLine(r.out) || firstLine(r.err) || 'Перезапустите claude.'), 12000);
+  note('Локальные модели подключены к Claude. ' + (firstLine(r.out) || firstLine(r.err) || 'Перезапустите claude.'), 12000);
+}
+async function installLocalMcpAgy() {
+  if (!(await confirmBox('Подключить локальные модели к Antigravity?', ['Будет записан ~/.ops-deck/local/mcp.js и добавлен MCP-сервер ops-deck-local в настройки agy.', 'Antigravity получит инструмент local_llm для локальных и LAN-моделей.'], 'Подключить'))) return;
+  await writeLocalConfig();
+  await desktop.fs.writeFile('~/.ops-deck/local/mcp.js', window.OpsCore.llmMcpSource, 'utf8');
+  const mcpPath = await opsPath('local/mcp.js');
+  const args = CC.agyMcpAddArgs ? CC.agyMcpAddArgs('ops-deck-local', 'node', [mcpPath]) : ['mcp', 'add', 'ops-deck-local', '--', 'node', mcpPath];
+  const r = await agyRun(args, 15000);
+  note('Локальные модели подключены к Antigravity. ' + (firstLine(r.out) || firstLine(r.err) || 'Перезапустите agy.'), 12000);
 }
 async function usageDialog() {
   return modal((box, close) => {
@@ -6704,8 +11307,25 @@ async function gitlabDialog(startId, pre) {
     };
     async function drawPipes() {
       if (job) {
-        body.append(row(btn('← К джобам', () => { job = null; draw(); }), el('span', 'name', job.name + ' · ' + job.status), btn('Обновить', draw)));
         const r = await glUser(id, 'gl_job_log', { project, job: job.id, max_chars: 200000 });
+        const rcaBtn = btn('Расследовать с AI (RCA)', async () => {
+          const ok = await openRcaDialog({
+            kind: 'gitlab-job',
+            title: project + ' · ' + job.name + ' (' + job.status + ')',
+            host: job.runner || '',
+            isProd: /prod/i.test(String(job.name || '') + ' ' + String(pipeline && pipeline.ref || '')),
+            problems: [{ level: job.status === 'failed' ? 'error' : 'info', text: 'Джоба GitLab CI «' + job.name + '» завершилась со статусом: ' + job.status }],
+            summaryLines: [
+              'Проект GitLab: ' + project,
+              'Пайплайн: #' + (pipeline ? pipeline.id : '?') + (pipeline && pipeline.ref ? ' (ветка ' + pipeline.ref + ')' : ''),
+              'Джоба: ' + job.name + ' (stage: ' + (job.stage || '?') + ', статус: ' + job.status + ', длительность: ' + (job.duration || 0) + ' с)',
+              ...(job.runner ? ['Раннер: ' + job.runner] : []),
+            ],
+            logs: r.ok ? String(r.data || '').slice(-30000) : ('Ошибка чтения лога: ' + r.error),
+          });
+          if (ok) close();
+        }, 'primary');
+        body.append(row(btn('← К джобам', () => { job = null; draw(); }), el('span', 'name', job.name + ' · ' + job.status), rcaBtn, btn('Обновить', draw)));
         const pre = el('pre', 'mono'); pre.style.cssText = 'background:var(--bg);border-radius:6px;padding:8px;font-size:12px;white-space:pre-wrap;max-height:55vh;overflow:auto'; pre.textContent = r.ok ? r.data : 'Не удалось: ' + r.error; body.appendChild(pre); pre.scrollTop = pre.scrollHeight; return;
       }
       if (pipeline) {
@@ -6754,7 +11374,7 @@ async function gitlabDialog(startId, pre) {
     async function drawMrs() {
       const r = await glUser(id, 'gl_mrs', { project, state: 'opened' }); if (!r.ok) return body.appendChild(msg('Не удалось: ' + r.error, true));
       if (!r.data.length) body.appendChild(msg('Открытых merge request нет.'));
-      for (const m of r.data) body.appendChild(row(el('span', 'name', '!' + m.iid + ' ' + m.title), el('span', 'tag', m.source + ' → ' + m.target), el('span', 'tag', m.merge_status || ''), btn('Открыть', () => { if (desktop.shell) close(); openWebTab(m.url, '!' + m.iid + ' ' + m.title.slice(0, 24), id); }), btn('Слить…', async () => { if (!(await confirmBox('Слить !' + m.iid + '?', [project, m.title, m.source + ' → ' + m.target], 'Слить'))) return; const rr = await glUser(id, 'gl_merge_mr', { project, iid: m.iid }); note(rr.ok ? 'Слито.' : 'Не удалось: ' + rr.error, 9000); draw(); })));
+      for (const m of r.data) body.appendChild(row(el('span', 'name', '!' + m.iid + ' ' + m.title), el('span', 'tag', m.source + ' → ' + m.target), el('span', 'tag', m.merge_status || ''), btn('Ревью с AI', () => reviewGitLabMr(id, project, m, () => close())), btn('Открыть', () => { if (desktop.shell) close(); openWebTab(m.url, '!' + m.iid + ' ' + m.title.slice(0, 24), id); }), btn('Слить…', async () => { if (!(await confirmBox('Слить !' + m.iid + '?', [project, m.title, m.source + ' → ' + m.target], 'Слить'))) return; const rr = await glUser(id, 'gl_merge_mr', { project, iid: m.iid }); note(rr.ok ? 'Слито.' : 'Не удалось: ' + rr.error, 9000); draw(); })));
     }
     draw();
   }, 980);
@@ -6974,42 +11594,246 @@ async function backlogDialog() {
 
 async function localModelsDialog() {
   return modal((box, close) => {
-    const draw = async () => {
+    let fetchedMap = {};
+    let probeStatus = '';
+    const draw = async (doProbe = true) => {
+      const cfgAll = lcfg();
+      let prof = LM.activeProfile(cfgAll);
       box.textContent = '';
-      box.appendChild(el('div', 'od-title', 'Локальные модели (Ollama)'));
-      const st = el('div'); st.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5'; st.textContent = 'Проверяю Ollama и видеокарту…'; box.appendChild(st);
-      const [models, gpus] = await Promise.all([ollamaTags(), gpuInfo()]);
-      st.textContent = (models ? 'Ollama отвечает: моделей ' + models.length : 'Ollama не отвечает на ' + lcfg().baseUrl + '. Установите (ollama.com) и запустите.') + ' · ' + (gpus.length ? gpus.map((g) => g.name + ': свободно ' + g.freeMB + ' из ' + g.totalMB + ' МБ').join('; ') : 'NVIDIA GPU не найден');
-      if (models) for (const m of models) {
-        const v = LM.gpuVerdict(m, gpus);
-        const r = el('div', 'row host'); r.append(el('span', 'name', m.name), el('span', 'tag', m.gb + ' ГБ' + (m.params ? ' · ' + m.params : '')), el('span', 'tag', v.fits ? 'GPU ✓' : v.mode === 'cpu' && !gpus.length ? 'CPU' : 'GPU занята'));
-        r.title = v.text;
-        const pv = el('button', 'btn', 'Как провайдер'); pv.onclick = async () => {
-          if (!(await confirmBox('Добавить «Ollama · ' + m.name + '» как провайдер?', ['Адрес: ' + lcfg().baseUrl + ' (Anthropic-совместимый API Ollama)', 'Токен-заглушка «ollama» сохранится зашифрованно. Нужна версия Ollama с поддержкой Anthropic API.'], 'Добавить'))) return;
-          const p = PV.normalize({ ...LM.providerFromOllama(m.name, lcfg().baseUrl) }); let id = p.id, n = 1; while (providers()[id]) id = p.id + '-' + (++n); p.id = id;
-          await saveToken(id, 'ollama'); providers()[id] = p; save(); note('Провайдер добавлен. Проверить: окно «Провайдеры».');
-        };
-        r.appendChild(pv); box.appendChild(r);
+      box.appendChild(el('div', 'od-title', 'Локальные и LAN-модели'));
+
+      // Profile selector bar
+      const pbar = el('div', 'bar');
+      const pSel = el('select'); pSel.style.cssText = 'flex:1;min-width:200px';
+      for (const p of cfgAll.profiles) {
+        const o = el('option', '', p.name + ' (' + (p.kind === 'openai' ? 'OpenAI API' : 'Ollama') + ')');
+        o.value = p.id; pSel.appendChild(o);
       }
-      const c = lcfg();
-      const g = el('div'); g.style.cssText = 'display:grid;grid-template-columns:1fr 1fr 110px;gap:8px';
-      const opts = (sel, cur) => { sel.appendChild(el('option', '', '(не выбрана)')).value = ''; for (const m of models || []) { const o = el('option', '', m.name); o.value = m.name; sel.appendChild(o); } sel.value = cur || ''; };
-      const lg = labeled(g, 'Лёгкая модель (резюме, классификация)', el('select')); opts(lg, c.light);
-      const hv = labeled(g, 'Тяжёлая модель', el('select')); opts(hv, c.heavy);
-      const mf = labeled(g, 'Мин. свободно VRAM, МБ', el('input')); mf.value = c.minFreeMB;
-      box.appendChild(el('div', '', 'Маршрутизация для Claude: инструмент local_llm берёт лёгкую или тяжёлую модель; тяжёлые задачи отклоняются, если свободно меньше указанного (например, идёт игра).')).style.cssText = 'font-size:12px;color:var(--muted)';
-      box.appendChild(g);
-      const row = el('div'); row.style.cssText = 'display:flex;gap:8px;flex-wrap:wrap;margin-top:4px';
-      const auto = el('button', 'btn', 'Подобрать по свободной VRAM'); auto.onclick = () => { if (!models) return; lg.value = LM.pickModel(models, gpus, 'light') || ''; hv.value = LM.pickModel(models, gpus, 'heavy') || ''; };
-      const sv = el('button', 'btn primary', 'Сохранить маршрутизацию'); sv.onclick = async () => { c.light = lg.value; c.heavy = hv.value; c.minFreeMB = +mf.value || 0; save(); await writeLocalConfig(); note('Сохранено.'); };
+      pSel.value = prof.id;
+      pSel.onchange = async () => { cfgAll.activeId = pSel.value; save(); await writeLocalConfig(); probeStatus = ''; draw(true); };
+      const addP = el('button', 'btn', '::plus Добавить профиль');
+      addP.onclick = async () => {
+        const items = LM.PRESETS.map((pr) => ({
+          label: pr.name + ' (' + pr.baseUrl + ')',
+          click: async () => {
+            let id = pr.id, n = 1;
+            while (cfgAll.profiles.some((x) => x.id === id)) id = pr.id + '-' + (++n);
+            const np = LM.normalizeProfile({ ...pr, id, name: n > 1 ? pr.name + ' ' + n : pr.name });
+            cfgAll.profiles.push(np); cfgAll.activeId = np.id; save(); await writeLocalConfig(); probeStatus = ''; draw(true);
+          },
+        }));
+        desktop.Menu.popup(items).catch(() => {});
+      };
+      const delP = el('button', 'btn', 'Удалить');
+      delP.disabled = cfgAll.profiles.length <= 1;
+      delP.onclick = async () => {
+        if (cfgAll.profiles.length <= 1) return;
+        if (!(await dialog({ title: 'Удалить профиль «' + prof.name + '»?', text: 'Сохранённый API-ключ этого профиля тоже будет удалён.', ok: 'Удалить', danger: true }))) return;
+        await deleteToken(LM.secretId(prof.id)).catch(() => {});
+        cfgAll.profiles = cfgAll.profiles.filter((x) => x.id !== prof.id);
+        cfgAll.activeId = cfgAll.profiles[0].id;
+        save(); await writeLocalConfig(); probeStatus = ''; draw(true);
+      };
+      pbar.append(pSel, addP, delP);
+      box.appendChild(pbar);
+
+      // Connection card
+      const connCard = el('div', 'card');
+      const g1 = el('div'); g1.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px';
+      const nmIn = labeled(g1, 'Название профиля', el('input')); nmIn.value = prof.name;
+      const kdSel = labeled(g1, 'Тип бэкенда', el('select'));
+      for (const k of Object.values(LM.KINDS)) { const o = el('option', '', k.title); o.value = k.id; kdSel.appendChild(o); }
+      kdSel.value = prof.kind;
+      const urlIn = labeled(connCard, 'Базовый URL сервера', el('input')); urlIn.value = prof.baseUrl; urlIn.placeholder = prof.kind === 'openai' ? 'http://localhost:8080' : 'http://localhost:11434';
+      kdSel.onchange = () => {
+        if (kdSel.value === 'openai' && urlIn.value.trim() === LM.DEFAULT_URL) urlIn.value = LM.DEFAULT_OPENAI_URL;
+        if (kdSel.value === 'ollama' && urlIn.value.trim() === LM.DEFAULT_OPENAI_URL) urlIn.value = LM.DEFAULT_URL;
+        tokRow.style.display = kdSel.value === 'openai' ? 'flex' : 'none';
+      };
+
+      const tokRow = el('div', 'bar');
+      tokRow.style.display = prof.kind === 'openai' ? 'flex' : 'none';
+      const tokSt = el('span', 'tag', 'проверяю ключ…');
+      const setTokBtn = el('button', 'btn small', '::key Задать API-ключ…');
+      const delTokBtn = el('button', 'btn small', 'Удалить ключ'); delTokBtn.style.display = 'none';
+      const refreshTok = async () => {
+        const has = await hasToken(LM.secretId(prof.id)).catch(() => false);
+        tokSt.textContent = has ? 'API-ключ сохранён (зашифровано)' : 'API-ключ не задан (опционально)';
+        delTokBtn.style.display = has ? '' : 'none';
+      };
+      setTokBtn.onclick = async () => {
+        const v = await dialog({ title: 'API-ключ для «' + (nmIn.value.trim() || prof.name) + '»', text: 'Отправляется как Authorization: Bearer. Хранится только в зашифрованном хранилище ~/.ops-deck/secrets.', value: '', ok: 'Сохранить', secret: true });
+        if (!v || !v.trim()) return;
+        try { await saveToken(LM.secretId(prof.id), v.trim()); note('API-ключ сохранён зашифровано.'); await refreshTok(); } catch (e) { note('Ошибка: ' + e.message, 9000); }
+      };
+      delTokBtn.onclick = async () => { await deleteToken(LM.secretId(prof.id)).catch(() => {}); note('API-ключ удалён.'); await refreshTok(); };
+      tokRow.append(tokSt, setTokBtn, delTokBtn);
+
+      const syncDraft = () => {
+        prof.name = nmIn.value.trim() || prof.name;
+        prof.kind = kdSel.value === 'openai' ? 'openai' : 'ollama';
+        prof.baseUrl = LM.normalizeBaseUrl(urlIn.value, prof.kind);
+      };
+
+      const st = el('div'); st.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5';
+      st.textContent = probeStatus || 'Проверяю сервер и видеокарту…';
+      const testBar = el('div', 'bar');
+      const testBtn = el('button', 'btn', '::check Проверить соединение');
+      const refBtn = el('button', 'btn', '::refresh Обновить список моделей');
+      testBar.append(testBtn, refBtn);
+      connCard.append(g1, urlIn, tokRow, testBar, st);
+      box.appendChild(connCard);
+      refreshTok();
+
+      // Fetch models & GPU
+      const [probe, gpus] = doProbe ? await Promise.all([fetchLocalModels(prof), gpuInfo()]) : [{ ok: !!fetchedMap[prof.id], models: fetchedMap[prof.id] || null, error: '' }, await gpuInfo()];
+      if (probe.ok) fetchedMap[prof.id] = probe.models || [];
+      const fetched = fetchedMap[prof.id] || [];
+      const allModels = LM.mergeModels(fetched, prof.manualModels);
+      const gpuLine = gpus.length ? gpus.map((g) => g.name + ': свободно ' + g.freeMB + ' из ' + g.totalMB + ' МБ').join('; ') : 'NVIDIA GPU не найден';
+      probeStatus = (probe.ok ? (prof.kind === 'openai' ? 'OpenAI-сервер' : 'Ollama') + ' отвечает: моделей ' + fetched.length : (prof.kind === 'openai' ? 'Сервер' : 'Ollama') + ' не отвечает на ' + prof.baseUrl + (probe.error ? ' (' + probe.error + ')' : '')) + ' · ' + gpuLine;
+      st.textContent = probeStatus;
+
+      testBtn.onclick = async () => {
+        syncDraft();
+        const errs = LM.validateProfile(prof); if (errs.length) return note(errs.join('; '), 8000);
+        st.textContent = 'Проверяю ' + LM.modelsUrl(prof) + '…';
+        const r = await fetchLocalModels(prof);
+        if (r.ok) { fetchedMap[prof.id] = r.models; probeStatus = 'Соединение успешно: найдено моделей ' + r.models.length + ' · ' + gpuLine; note('Соединение успешно: моделей ' + r.models.length); draw(false); }
+        else { probeStatus = 'Не удалось подключиться: ' + r.error; st.textContent = probeStatus; note('Ошибка подключения: ' + r.error, 9000); }
+      };
+      refBtn.onclick = () => { syncDraft(); draw(true); };
+
+      // Models list + manual add
+      const mCard = el('div', 'card');
+      const mHead = el('div', 'bar');
+      mHead.append(el('b', '', 'Доступные модели (' + allModels.length + ')'));
+      const manIn = el('input'); manIn.placeholder = 'Добавить имя модели вручную (напр. qwen2.5-coder:14b)'; manIn.style.cssText = 'flex:1;min-width:200px';
+      const manBtn = el('button', 'btn small', '::plus Добавить');
+      manBtn.onclick = async () => {
+        const nm = manIn.value.trim(); if (!nm) return;
+        prof.manualModels = [...new Set([...(prof.manualModels || []), nm])];
+        save(); await writeLocalConfig(); draw(false);
+      };
+      mHead.append(manIn, manBtn);
+      mCard.appendChild(mHead);
+      const mList = el('div'); mList.style.cssText = 'max-height:190px;overflow:auto;display:flex;flex-direction:column;gap:2px';
+      if (!allModels.length) {
+        mList.appendChild(el('div', '', 'Моделей пока нет. Обновите список с сервера или добавьте имя модели вручную.')).style.cssText = 'font-size:12px;color:var(--muted);padding:4px 2px';
+      }
+      for (const m of allModels) {
+        const v = LM.gpuVerdict(m, gpus);
+        const r = el('div', 'row host');
+        r.append(el('span', 'name mono', m.name));
+        if (m.gb) r.append(el('span', 'tag', m.gb + ' ГБ' + (m.params ? ' · ' + m.params : '')));
+        if (m.manual) r.append(el('span', 'tag', 'вручную'));
+        if (prof.vramGuard && m.bytes) r.append(el('span', 'tag', v.fits ? 'GPU ✓' : v.mode === 'cpu' && !gpus.length ? 'CPU' : 'GPU занята'));
+        r.title = v.text;
+        const ocBtn = el('button', 'btn small', 'В OpenCode');
+        ocBtn.title = 'Добавить модель как агентный провайдер OpenCode (OpenAI-совместимый API)';
+        ocBtn.onclick = async () => {
+          syncDraft();
+          const hasK = prof.kind === 'openai' && (await hasToken(LM.secretId(prof.id)).catch(() => false));
+          const p = PV.normalize(LM.providerFromLocalOpenCode(prof, m.name, { useApiKey: hasK }));
+          let id = p.id, n = 1; while (providers()[id]) id = p.id + '-' + (++n); p.id = id;
+          if (hasK) {
+            const tokVal = await readToken(LM.secretId(prof.id)).catch(() => null);
+            if (tokVal) await saveToken(id, tokVal);
+          }
+          providers()[id] = p; save();
+          note('Провайдер OpenCode добавлен: ' + p.name + '. Запуск: «Новый…» или окно «Провайдеры».', 9000);
+        };
+        r.appendChild(ocBtn);
+        if (prof.kind === 'ollama') {
+          const pv = el('button', 'btn small', 'Как провайдер Claude');
+          pv.onclick = async () => {
+            if (!(await confirmBox('Добавить «Ollama · ' + m.name + '» как провайдер?', ['Адрес: ' + prof.baseUrl + ' (Anthropic-совместимый API Ollama)', 'Токен-заглушка «ollama» сохранится зашифрованно. Нужна версия Ollama с поддержкой Anthropic API.'], 'Добавить'))) return;
+            const p = PV.normalize({ ...LM.providerFromOllama(m.name, prof.baseUrl) }); let id = p.id, n = 1; while (providers()[id]) id = p.id + '-' + (++n); p.id = id;
+            await saveToken(id, 'ollama'); providers()[id] = p; save(); note('Провайдер добавлен. Проверить: окно «Провайдеры».');
+          };
+          r.appendChild(pv);
+        }
+        if (m.manual) {
+          const rm = el('button', 'btn small ghost', '::x'); rm.title = 'Убрать из ручного списка';
+          rm.onclick = async () => { prof.manualModels = (prof.manualModels || []).filter((x) => x !== m.name); save(); await writeLocalConfig(); draw(false); };
+          r.appendChild(rm);
+        }
+        mList.appendChild(r);
+      }
+      mCard.appendChild(mList);
+      box.appendChild(mCard);
+
+      // Role routing + generation params
+      const rCard = el('div', 'card');
+      rCard.appendChild(el('b', '', 'Назначение моделей по ролям и параметры генерации'));
+      const gRoles = el('div'); gRoles.style.cssText = 'display:grid;grid-template-columns:1fr 1fr 1fr;gap:8px';
+      const fillSel = (sel, cur) => {
+        sel.appendChild(el('option', '', '(не выбрана)')).value = '';
+        const names = new Set(allModels.map((m) => m.name));
+        if (cur && !names.has(cur)) { const o = el('option', '', cur + ' (текущая)'); o.value = cur; sel.appendChild(o); }
+        for (const m of allModels) { const o = el('option', '', m.name); o.value = m.name; sel.appendChild(o); }
+        sel.value = cur || '';
+      };
+      const lg = labeled(gRoles, 'Лёгкая (резюме, классификация)', el('select')); fillSel(lg, prof.light);
+      const hv = labeled(gRoles, 'Тяжёлая (сложный анализ)', el('select')); fillSel(hv, prof.heavy);
+      const dc = labeled(gRoles, 'Документы и логи (docs)', el('select')); fillSel(dc, prof.docs);
+
+      const gGen = el('div'); gGen.style.cssText = 'display:grid;grid-template-columns:repeat(4,1fr);gap:8px';
+      const tmpIn = labeled(gGen, 'Temperature', el('input')); tmpIn.type = 'number'; tmpIn.step = '0.05'; tmpIn.min = '0'; tmpIn.max = '2'; tmpIn.value = String(prof.temperature);
+      const mtIn = labeled(gGen, 'max_tokens', el('input')); mtIn.type = 'number'; mtIn.min = '64'; mtIn.value = String(prof.maxTokens);
+      const ctxIn = labeled(gGen, 'Контекст (num_ctx)', el('input')); ctxIn.type = 'number'; ctxIn.min = '512'; ctxIn.value = String(prof.numCtx);
+      const toIn = labeled(gGen, 'Таймаут, с', el('input')); toIn.type = 'number'; toIn.min = '10'; toIn.value = String(prof.timeoutSec);
+
+      const vramRow = el('div', 'bar');
+      const vramLbl = el('label', 'chk');
+      const vramChk = el('input'); vramChk.type = 'checkbox'; vramChk.checked = !!prof.vramGuard;
+      vramLbl.append(vramChk, el('span', '', 'Проверять свободную VRAM перед тяжёлыми задачами (выключите для удалённого LAN-сервера)'));
+      const mfIn = el('input'); mfIn.type = 'number'; mfIn.style.width = '110px'; mfIn.value = String(prof.minFreeMB); mfIn.disabled = !prof.vramGuard;
+      const mfLbl = el('span', '', 'Мин. МБ:'); mfLbl.style.cssText = 'font-size:12px;color:var(--muted)';
+      vramChk.onchange = () => { mfIn.disabled = !vramChk.checked; };
+      vramRow.append(vramLbl, mfLbl, mfIn);
+
+      rCard.append(gRoles, gGen, vramRow);
+      box.appendChild(rCard);
+
+      // Footer actions
+      const row = el('div', 'bar'); row.style.marginTop = '4px';
+      const auto = el('button', 'btn', 'Подобрать по VRAM');
+      auto.onclick = () => {
+        if (!allModels.length) return;
+        lg.value = LM.pickModel(allModels, gpus, 'light') || '';
+        hv.value = LM.pickModel(allModels, gpus, 'heavy') || '';
+        dc.value = LM.pickModel(allModels, gpus, 'docs') || '';
+      };
+      const sv = el('button', 'btn primary', 'Сохранить');
+      sv.onclick = async () => {
+        syncDraft();
+        const errs = LM.validateProfile(prof); if (errs.length) return note(errs.join('; '), 8000);
+        const updated = LM.normalizeProfile({
+          ...prof,
+          light: lg.value, heavy: hv.value, docs: dc.value,
+          temperature: +tmpIn.value, maxTokens: +mtIn.value, numCtx: +ctxIn.value, timeoutSec: +toIn.value,
+          vramGuard: vramChk.checked, minFreeMB: +mfIn.value || 0,
+        }, prof.id);
+        const idx = cfgAll.profiles.findIndex((x) => x.id === prof.id);
+        if (idx >= 0) cfgAll.profiles[idx] = updated;
+        save(); await writeLocalConfig(); note('Настройки локальных моделей сохранены.'); draw(false);
+      };
       const mc = el('button', 'btn', 'Подключить к Claude (MCP)'); mc.onclick = installLocalMcp;
-      const pull = el('button', 'btn', 'Скачать модель…'); pull.onclick = async () => { const nm = await dialog({ title: 'Скачать модель', text: 'Название из ollama.com/library, например qwen3:8b. Команда запустится во вкладке терминала.', value: '', ok: 'Скачать' }); if (nm && /^[\w.:\/-]+$/.test(nm.trim())) { close(); addTab('ollama pull', 'shell', shellCandidates(), undefined, () => 'ollama pull ' + nm.trim()); } else if (nm) note('Недопустимое имя модели.'); };
-      const rf = el('button', 'btn', 'Обновить'); rf.onclick = draw;
-      const x = el('button', 'btn', 'Закрыть'); x.onclick = () => close();
-      row.append(auto, sv, mc, pull, rf, x); box.appendChild(row);
+      const ma = el('button', 'btn', 'К Antigravity (MCP)'); ma.onclick = installLocalMcpAgy;
+      const pull = el('button', 'btn', 'Скачать модель (Ollama)…');
+      pull.style.display = prof.kind === 'ollama' ? '' : 'none';
+      pull.onclick = async () => {
+        const nm = await dialog({ title: 'Скачать модель', text: 'Название из ollama.com/library, например qwen3:8b. Команда запустится во вкладке терминала.', value: '', ok: 'Скачать' });
+        if (nm && /^[\w.:\/-]+$/.test(nm.trim())) { close(); addTab('ollama pull', 'shell', shellCandidates(), undefined, () => 'ollama pull ' + nm.trim()); }
+        else if (nm) note('Недопустимое имя модели.');
+      };
+      const x = el('button', 'btn', 'Закрыть'); x.style.marginLeft = 'auto'; x.onclick = () => close();
+      row.append(sv, auto, mc, ma, pull, x);
+      box.appendChild(row);
     };
-    draw();
-  }, 720);
+    draw(true);
+  }, 820);
 }
 
 /* ---------- settings, first-run wizard, update check ---------- */
@@ -7213,7 +12037,7 @@ async function settingsDialog(startSection) {
         pane.appendChild(el('div', '', 'Предпросмотр')).style.cssText = 'font-weight:600;margin-top:6px'; pane.appendChild(monoSample());
       } else if (key === 'claudeopt') {
         head('Запуск и сессии');
-        choice('Провайдер по умолчанию', Object.values(providers()).map((p) => [p.id, p.name, PV.cliOf(p) === 'agy' ? 'Antigravity CLI' : 'Claude Code']), defaultProviderId(), (v) => { cfg().defaultProvider = v; save(); chrome(); }, 'Используется кнопкой быстрого запуска, док-панелью, редактором, разбором конфликтов и диагностикой хостов.');
+        choice('Провайдер по умолчанию', Object.values(providers()).map((p) => [p.id, p.name, PV.cliOf(p) === 'agy' ? 'Antigravity CLI' : PV.cliOf(p) === 'opencode' ? 'OpenCode' : 'Claude Code']), defaultProviderId(), (v) => { cfg().defaultProvider = v; save(); chrome(); }, 'Используется кнопкой быстрого запуска, док-панелью, редактором, разбором конфликтов и диагностикой хостов.');
         toggleRow(pane, 'Каждая новая сессия в своём git worktree', 'Перед запуском создаётся новая локальная ветка claude/… и копия репозитория в ~/.ops-deck/worktrees. Основная папка и существующие ветки не затрагиваются, ничего не отправляется. Папки не из git запускаются как обычно.', () => !!cfg().worktreeAlways, (v) => { cfg().worktreeAlways = v; });
         toggleRow(pane, 'AI может читать Docker на этом компьютере', 'Список контейнеров, логи, статистика, inspect. Изменения всегда спрашивают. На хостах работают выданные вам доступы.', () => cfg().claudeLocalDocker !== false, (v) => { cfg().claudeLocalDocker = v; });
       } else if (key === 'security') {
@@ -7792,9 +12616,16 @@ let sessCount = 0;
 function setSessCount(n) { if (n === sessCount) return; sessCount = n; chrome(); }
 function chrome() {
   const set = (id, icon, label, extra) => { const b = $(id); if (!b) return; b.innerHTML = IC.svg(icon, 15) + (label ? '<span>' + esc(label) + '</span>' : '') + (extra || ''); };
-  const defIsAgy = state && state.providers && PV.cliOf(providers()[defaultProviderId()]) === 'agy';
-  set('b-claude', 'plus', defIsAgy ? 'Новый Antigravity' : 'Новый Claude'); $('b-claude').title = 'Запустить новую AI-сессию. Стрелка рядом: другой провайдер, проект или отдельный worktree'; $('b-dock').title = 'Показать или скрыть AI рядом с текущим разделом. Сессия остаётся запущенной (Ctrl+Shift+D)'; set('b-claude-more', 'down', ''); set('b-shell', 'terminal', 'Терминал'); $('b-shell').title = 'Новый терминал на этом компьютере';
+  const defCli = state && state.providers ? PV.cliOf(providers()[defaultProviderId()]) : 'claude';
+  set('b-claude', 'plus', defCli === 'agy' ? 'Новый Antigravity' : defCli === 'opencode' ? 'Новый OpenCode' : 'Новый Claude'); $('b-claude').title = 'Запустить новую AI-сессию. Стрелка рядом: другой провайдер, проект или отдельный worktree'; $('b-dock').title = 'Показать или скрыть AI рядом с текущим разделом. Сессия остаётся запущенной (Ctrl+Shift+D)'; set('b-claude-more', 'down', ''); set('b-shell', 'terminal', 'Терминал'); $('b-shell').title = 'Новый терминал на этом компьютере';
   set('b-sessions', 'list', 'Сессии', sessCount ? '<span class="count">' + sessCount + '</span>' : '');
+  const gSum = activeGrantsSummary();
+  set('b-grants', 'shield', 'Доступы', gSum.total ? '<span class="count">' + gSum.total + '</span>' : '');
+  const bg = $('b-grants');
+  if (bg) {
+    bg.title = 'Активные разрешения AI: ' + gSum.total + ' (хосты: ' + gSum.hostCount + ', запомненные: ' + gSum.rememberedCount + '). Нажмите, чтобы открыть журнал аудита или отозвать все.';
+    bg.classList.toggle('on', gSum.total > 0);
+  }
   set('b-dock', 'sparkle', 'Claude рядом'); set('b-scripts', 'scroll', 'Скрипты'); set('b-menu', 'dots', 'Меню'); set('b-k', 'search', 'Поиск', '<kbd>Ctrl K</kbd>');
   set('b-settings', 'gear', ''); set('b-shot', 'camera', ''); set('b-file', 'clip', '');
   $('st2').textContent = 'Ops Deck ' + APP_VERSION;
@@ -7869,7 +12700,7 @@ async function main() {
   isWin = (await desktop.os.platform().catch(() => '')) === 'win32';
   desktop.app.dock.setIcon(icon()).catch(() => {});
   desktop.window.setOptions({ width: 1280, height: 800, minWidth: 900, minHeight: 560 }).catch(() => {});
-  await load(); installDebugHooks(); await initDesign(); pruneLogs(); setInterval(pruneLogs, 3600e3); restoreSnippets().then(loadSources).catch(() => {});
+  await load(); installDebugHooks(); await initDesign(); pruneLogs(); pruneAuditFiles(); loadMonCache(); setInterval(pruneLogs, 3600e3); setInterval(pruneAuditFiles, 3600e3); setInterval(() => { pollPrometheusSources().catch(() => {}); pollWatchlistHosts().catch(() => {}); }, 60000); setTimeout(() => { pollPrometheusSources().catch(() => {}); }, 8000); restoreSnippets().then(loadSources).catch(() => {});
   providers();
   render(); renderTabs(); setMode(['hosts', 'claude'].includes(state.ui.mode) ? state.ui.mode : (state.ui.baseMode || 'hosts'), true);
   if (!state.ui.wizardDone) setTimeout(wizard, 400);
@@ -7881,6 +12712,13 @@ async function main() {
   initShell().catch((e) => note('Интеграция с системой: ' + e.message, 9000));
   if (cfg().updateCheck && UPD.shouldCheck(state.ui.lastUpdateCheck, Date.now())) setTimeout(() => checkUpdates(false), 3000);
   $('q').oninput = (e) => { filter.q = e.target.value; render(); };
+  if ($('s-prov')) $('s-prov').onchange = () => renderSessions();
+  if ($('s-age')) $('s-age').onchange = () => renderSessions();
+  if ($('s-sort')) {
+    if (state.ui.sessionSort) $('s-sort').value = state.ui.sessionSort;
+    $('s-sort').onchange = () => { state.ui.sessionSort = $('s-sort').value; save(); renderSessions(); };
+  }
+  if ($('s-pin')) $('s-pin').onclick = () => { $('s-pin').classList.toggle('on'); renderSessions(); };
   if (state.ui.brokerOn) { syncBrokerMcp(); publishGrants(); setInterval(pollBroker, 800); }
   window.addEventListener('ops-broker-on', () => setInterval(pollBroker, 800), { once: true });
   $('b-claude').onclick = () => openClaude(defaultProviderId());
@@ -7888,6 +12726,7 @@ async function main() {
   if ($('b-model')) $('b-model').onclick = () => openModelMenu(activeTab);
   if ($('b-handoff')) $('b-handoff').onclick = () => handoffActiveTab(activeTab);
   $('b-sessions').onclick = () => sessionsOverview();
+  if ($('b-grants')) $('b-grants').onclick = () => actionJournal();
   setInterval(notifyTick, 1500);
   $('b-newhost').onclick = () => addHostDialog(null);
   $('b-hostmenu').onclick = () => desktop.Menu.popup([
@@ -7909,7 +12748,7 @@ async function main() {
   const claudeMenuItems = () => ([
     { label: 'Провайдеры…', icon: 'plug', click: providersDialog },
     { label: 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)…', icon: 'gear', click: () => claudeManager() },
-    { label: 'Локальные модели (Ollama)…', icon: 'monitor', click: localModelsDialog },
+    { label: 'Локальные модели…', icon: 'monitor', click: localModelsDialog },
     { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
     { type: 'separator' },
     { label: 'Очередь передачи…', icon: 'list', click: handoffQueueDialog },
@@ -7930,8 +12769,13 @@ async function main() {
     { label: 'Файлы: компьютер и хосты', icon: 'files', click: () => openSection('files', () => fileBrowserDialog()) },
     { label: 'Репозитории: просмотр и правка', icon: 'branch', click: () => openSection('repos', workspacePick) },
     { label: 'Docker: контейнеры, логи, нагрузка', icon: 'box', click: () => openSection('docker', () => dockerDialog()) },
+    { label: 'Мониторинг и массовая проверка хостов', icon: 'monitor', click: () => openSection('monitoring', () => openMonitoringPage()) },
+    { label: 'Сервисы (systemd) и логи…', icon: 'scroll', click: () => openSystemdLogsPage({}) },
     { label: 'Ansible: плейбуки, проверка, запуск', icon: 'play', click: () => openSection('ansible', () => ansibleDialog()) },
     { type: 'separator' },
+    { label: 'История команд (Ctrl+Shift+R)…', icon: 'search', click: () => cmdHistoryDialog(activeTab) },
+    { label: 'Хранилища и секреты (KeePass, Vault, Passwork, DVLS)…', icon: 'key', click: () => secretsDialog() },
+    { label: 'Быстрый поиск секретов (Ctrl+Shift+K)…', icon: 'lock', click: () => quickSecretsSearchDialog() },
     { label: 'Журнал действий (вы и Claude)', icon: 'scroll', click: () => openSection('journal', () => actionJournal()) },
   ]);
   // Scripts: the commands that fit the active tab, grouped by folder; each opens «вставить / выполнить».
@@ -7950,6 +12794,7 @@ async function main() {
     { type: 'separator' },
     { label: 'GitLab: пайплайны, файлы, раннеры…', click: () => gitlabDialog() },
     { label: 'Сводка времени и ворклоги Jira…', click: () => worklogDialog() },
+    { label: 'Генератор отчётов по инциденту (Jira / HTML)…', click: () => incidentReportDialog() },
     { label: 'Динамика бэклога Jira…', click: backlogDialog },
   ]);
   $('b-menu').onclick = () => desktop.Menu.popup([{ label: 'Хосты и SSH', icon: 'server', submenu: sshMenuItems() }, { label: 'Инструменты', icon: 'layout', submenu: toolMenuItems() }, { label: 'Claude', icon: 'sparkle', submenu: claudeMenuItems() }, { label: 'Интеграции', icon: 'plug', submenu: intMenuItems() }, { type: 'separator' }, ...(desktop.debug && desktop.debug.on ? [{ label: 'Отладка: открыть папку с логами', icon: 'alert', click: () => desktop.debug.openFolder() }, { type: 'separator' }] : []), { label: 'Настройки…', icon: 'gear', click: () => settingsDialog() }]).catch(() => {});
@@ -7968,6 +12813,8 @@ async function main() {
   $('b-rescan').onclick = scanSessions;
   document.addEventListener('keydown', (e) => {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
+    else if (e.ctrlKey && e.shiftKey && (e.code === 'KeyR' || e.key.toLowerCase() === 'r')) { e.preventDefault(); cmdHistoryDialog(activeTab); }
+  else if (e.ctrlKey && e.shiftKey && (e.code === 'KeyK' || e.key.toLowerCase() === 'k')) { e.preventDefault(); quickSecretsSearchDialog(); }
     else if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) && !document.activeElement?.classList.contains('xterm-helper-textarea')) { e.preventDefault(); $('q').focus(); }
   });
   new ResizeObserver(() => { fitTab(activeTab); }).observe($('terms'));

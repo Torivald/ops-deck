@@ -224,8 +224,100 @@ function parseAgySession(full, { id, title = '', size = 0, mtimeMs = 0, history 
   return { id, cli: 'agy', cwd, title: finalTitle, started, size: size || 0, mtime: mtimeMs || started || 0, model, ai: !!title };
 }
 
+/* ---------- OpenCode CLI (`opencode`) session discovery ---------- */
+// Parses `opencode session list --max-count 200 --format json` (JSON array or table fallback).
+function parseOpencodeSessions(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return [];
+  try {
+    const j = JSON.parse(s);
+    const arr = Array.isArray(j) ? j : (Array.isArray(j && j.sessions) ? j.sessions : []);
+    if (arr.length) {
+      return arr.map((x) => {
+        if (!x || !x.id) return null;
+        const t = x.time || {};
+        const created = Number(t.created || x.created || x.createdAt || 0) || (typeof x.created === 'string' ? Date.parse(x.created) || 0 : 0);
+        const updated = Number(t.updated || x.updated || x.updatedAt || 0) || (typeof x.updated === 'string' ? Date.parse(x.updated) || 0 : 0);
+        return {
+          id: String(x.id),
+          cli: 'opencode',
+          cwd: String(x.directory || x.cwd || x.path || '').trim(),
+          title: cleanTitle(x.title || x.name || '') || '(без названия)',
+          started: created,
+          mtime: updated || created || 0,
+          size: 0,
+          model: String(x.model || '').trim(),
+          ai: !!x.title,
+        };
+      }).filter(Boolean);
+    }
+  } catch (e) { /* try plain text fallback */ }
+  const out = [];
+  for (const line of s.split(/\r?\n/)) {
+    const m = /^(ses_[A-Za-z0-9_-]+)\s+(.+?)\s+(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?)/.exec(line.trim());
+    if (!m) continue;
+    const ts = Date.parse(m[3].replace(' ', 'T')) || 0;
+    out.push({ id: m[1], cli: 'opencode', cwd: '', title: cleanTitle(m[2]) || '(без названия)', started: ts, mtime: ts, size: 0, model: '', ai: true });
+  }
+  return out;
+}
+
+function displayTitle(s, customNames) {
+  if (!s) return '';
+  const custom = customNames && s.id ? String(customNames[s.id] || '').trim() : '';
+  return custom || s.title || '(без названия)';
+}
+
+function filterAndSortSessions(items, opts) {
+  const o = opts || {};
+  const q = String(o.query || '').trim().toLowerCase();
+  const provider = String(o.provider || '').trim().toLowerCase();
+  const days = Number(o.periodDays) || 0;
+  const since = days > 0 ? (Number(o.now) || Date.now()) - days * 86400e3 : 0;
+  const pinned = o.pinned || {};
+  const customNames = o.customNames || {};
+  const liveIds = o.liveIds || null;
+  const onlyPinned = !!o.onlyPinned;
+  const onlyLive = !!o.onlyLive;
+  const sortBy = String(o.sortBy || 'mtime_desc');
+
+  const getS = (it) => (it && it.s ? it.s : it);
+  const getProj = (it) => (it && it.v && it.v.name ? it.v.name : '');
+
+  const filtered = (items || []).filter((it) => {
+    const s = getS(it);
+    if (!s) return false;
+    const cli = s.cli || 'claude';
+    if (provider && cli !== provider) return false;
+    if (onlyPinned && !pinned[s.id]) return false;
+    if (onlyLive && (!liveIds || !liveIds.has(s.id))) return false;
+    const ts = s.mtime || s.started || 0;
+    if (since && ts && ts < since) return false;
+    if (q) {
+      const hay = [displayTitle(s, customNames), s.title, s.cwd, getProj(it), s.id, s.model, cli].join(' ').toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+
+  const pinRank = (s) => (o.ignorePinned ? 0 : (pinned[s.id] ? 1 : 0));
+  filtered.sort((a, b) => {
+    const sa = getS(a); const sb = getS(b);
+    const pr = pinRank(sb) - pinRank(sa);
+    if (pr) return pr;
+    if (sortBy === 'mtime_asc') return (sa.mtime || sa.started || 0) - (sb.mtime || sb.started || 0);
+    if (sortBy === 'started_desc') return (sb.started || sb.mtime || 0) - (sa.started || sa.mtime || 0);
+    if (sortBy === 'started_asc') return (sa.started || sa.mtime || 0) - (sb.started || sb.mtime || 0);
+    if (sortBy === 'title_asc') return displayTitle(sa, customNames).localeCompare(displayTitle(sb, customNames), 'ru');
+    if (sortBy === 'project_asc') return getProj(a).localeCompare(getProj(b), 'ru') || (sb.mtime || 0) - (sa.mtime || 0);
+    return (sb.mtime || sb.started || 0) - (sa.mtime || sa.started || 0);
+  });
+  return filtered;
+}
+
 module.exports = {
-  parseSessionHead, groupByProject, searchSessions, addProject, claudeArgs, lastAiTitle, parseSession,
+  parseSessionHead, groupByProject, searchSessions, displayTitle, filterAndSortSessions, addProject, claudeArgs, lastAiTitle, parseSession,
   projectKey, claudeSlug, moveTranscript,
   parseAgyConversations, parseAgyAnnotationTitle, parseAgyHistory, parseAgySession,
+  parseOpencodeSessions,
 };

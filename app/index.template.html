@@ -381,6 +381,7 @@ body[data-bgfx=scanlines]::after{content:'';display:block!important;position:fix
   <button class="btn" id="b-shell"></button>
   <span class="gap"></span>
   <button class="btn" id="b-sessions" title="Все сессии и их статус на одном экране"></button>
+  <button class="btn" id="b-grants" title="Активные разрешения AI-брокера и журнал аудита"></button>
   <button class="btn" id="b-dock" title="Claude рядом с любым разделом (Ctrl+Shift+D)"></button>
   <button class="btn" id="b-scripts" title="Сохранённые команды и скрипты для текущей вкладки"></button>
   <button class="btn" id="b-menu" title="Хосты и SSH, инструменты, Claude и интеграции"></button>
@@ -398,7 +399,13 @@ body[data-bgfx=scanlines]::after{content:'';display:block!important;position:fix
    <div id="tree" role="tree"></div>
    </div>
    <div id="claudepane" style="display:none;flex:1;min-height:0;flex-direction:column;gap:8px">
-    <input id="sq" placeholder="Поиск по сессиям и проектам" aria-label="Поиск по сессиям">
+    <input id="sq" placeholder="Поиск по сессиям, проектам, моделям, ID" aria-label="Поиск по сессиям">
+    <div id="sfilters" style="display:flex;gap:4px;flex-wrap:wrap;align-items:center">
+     <select id="s-prov" style="flex:1;min-width:74px;font-size:11.5px;padding:3px 5px" aria-label="Фильтр провайдера"><option value="">Все AI</option><option value="claude">Claude</option><option value="agy">AGY</option><option value="opencode">OpenCode</option></select>
+     <select id="s-age" style="flex:1;min-width:68px;font-size:11.5px;padding:3px 5px" aria-label="Фильтр периода"><option value="0">За всё время</option><option value="1">Сутки</option><option value="7">7 дней</option><option value="30">30 дней</option></select>
+     <select id="s-sort" style="flex:1.4;min-width:110px;font-size:11.5px;padding:3px 5px" aria-label="Сортировка сессий"><option value="mtime_desc">Обновл. (новые)</option><option value="mtime_asc">Обновл. (старые)</option><option value="started_desc">Создана (новые)</option><option value="started_asc">Создана (старые)</option><option value="title_asc">По имени (А-Я)</option><option value="project_asc">По проекту</option></select>
+     <button class="btn small" id="s-pin" title="Показать только закреплённые сессии" style="padding:3px 6px">Закр.</button>
+    </div>
     <div id="meta2"><span id="scount"></span><span><button class="btn small" id="b-proj">Проект</button> <button class="btn small" id="b-rescan">Обновить</button></span></div>
     <div id="plist" style="max-height:38%;overflow:auto;border-bottom:1px solid var(--line);padding-bottom:6px"></div>
     <div id="slist" style="flex:1;overflow:auto;min-height:0"></div>

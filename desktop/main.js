@@ -1,8 +1,9 @@
 'use strict';
 // Ops Deck desktop shell: a window that loads the Ops Deck page and gives it the `desktop` API
 // (files, terminals, commands, menus) that Claude's installed-app runtime provides to the artifact version.
-const { app, BrowserWindow, ipcMain, Menu, Notification, nativeImage, dialog, screen, clipboard } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Notification, nativeImage, dialog, screen, clipboard, shell } = require('electron');
 const path = require('path');
+const KH = require('./kdbx-helper');
 // Screenshots and checks next to a running Ops Deck: own Electron profile (so the single-instance lock does not hand over
 // to the real window) and own home folder (~/.ops-deck with a test state.json), never the user's data.
 if (process.env.OPSDECK_TEST_HOME) {
@@ -197,6 +198,39 @@ ipcMain.handle('clipboard:writeText', (_e, text) => wrap(async () => {
   clipboard.writeText(String(text == null ? '' : text));
   return true;
 }));
+let secretClipTimer = null;
+ipcMain.handle('clipboard:writeSecret', (_e, text, clearSec) => wrap(async () => {
+  const val = String(text == null ? '' : text);
+  clipboard.writeText(val);
+  if (secretClipTimer) { clearTimeout(secretClipTimer); secretClipTimer = null; }
+  const sec = Math.max(0, Math.min(300, Number(clearSec ?? 30) || 0));
+  if (sec > 0 && val) {
+    secretClipTimer = setTimeout(() => {
+      try { if (clipboard.readText() === val) clipboard.writeText(''); } catch (er) { /* ignore */ }
+      secretClipTimer = null;
+    }, sec * 1000);
+    if (secretClipTimer.unref) secretClipTimer.unref();
+  }
+  return true;
+}));
+/* ---------- Secrets subsystem (KeePass kdbxweb in-memory + Vault OIDC localhost callback) ---------- */
+ipcMain.handle('secrets:kdbxUnlock', (_e, o) => wrap(() => KH.unlock(o)));
+ipcMain.handle('secrets:kdbxCreateDb', (_e, o) => wrap(() => KH.createDb(o)));
+ipcMain.handle('secrets:kdbxLock', (_e, id) => wrap(async () => KH.lock(id)));
+ipcMain.handle('secrets:kdbxLockAll', () => wrap(async () => KH.lockAll()));
+ipcMain.handle('secrets:kdbxStatus', () => wrap(async () => KH.status()));
+ipcMain.handle('secrets:kdbxSearch', (_e, o) => wrap(async () => KH.search(o)));
+ipcMain.handle('secrets:kdbxGet', (_e, o) => wrap(async () => KH.getEntry(o)));
+ipcMain.handle('secrets:kdbxCreateEntry', (_e, o) => wrap(() => KH.createEntry(o)));
+ipcMain.handle('secrets:oidcWait', (_e, o) => wrap(() => KH.oidcWait({
+  ...(o || {}),
+  onReady: () => {
+    if (o && o.authUrl && /^https?:\/\//i.test(String(o.authUrl))) {
+      shell.openExternal(String(o.authUrl)).catch(() => {});
+    }
+  },
+})));
+app.on('will-quit', () => { try { KH.lockAll(); } catch (e) { /* ignore */ } });
 const activeMainNotes = new Map();
 ipcMain.handle('notify', (_e, n) => wrap(async () => {
   if (!Notification.isSupported()) throw new Error('уведомления не поддерживаются системой');

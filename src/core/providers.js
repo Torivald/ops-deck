@@ -26,10 +26,12 @@ function slug(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9а-яё
 function cliOf(p) {
   if (!p) return 'claude';
   if (p.kind === 'agy' || p.kind === 'agy-api') return 'agy';
+  if (p.kind === 'opencode') return 'opencode';
   if (p.kind === 'launcher' && p.cli === 'agy') return 'agy';
+  if (p.kind === 'launcher' && p.cli === 'opencode') return 'opencode';
   return 'claude';
 }
-function needsToken(p) { return !!(p && (p.kind === 'endpoint' || p.kind === 'agy-api')); }
+function needsToken(p) { return !!(p && (p.kind === 'endpoint' || p.kind === 'agy-api' || (p.kind === 'opencode' && p.useApiKey))); }
 
 function defaultProviders() {
   return {
@@ -47,7 +49,7 @@ function cleanExtraEnv(extraEnv, blocked = []) {
 }
 
 function normalize(p) {
-  const kinds = ['official', 'endpoint', 'launcher', 'agy', 'agy-api'];
+  const kinds = ['official', 'endpoint', 'launcher', 'agy', 'agy-api', 'opencode'];
   const o = { id: p.id || slug(p.name), name: String(p.name || '').trim(), kind: kinds.includes(p.kind) ? p.kind : 'endpoint' };
   if (o.kind === 'endpoint') {
     o.baseUrl = String(p.baseUrl || '').trim().replace(/\/+$/, '');
@@ -65,9 +67,20 @@ function normalize(p) {
     }
     o.extraEnv = cleanExtraEnv(p.extraEnv, ['GEMINI_API_KEY', 'GOOGLE_GEMINI_BASE_URL']);
   }
+  if (o.kind === 'opencode') {
+    if (p.baseUrl && String(p.baseUrl).trim()) o.baseUrl = String(p.baseUrl).trim().replace(/\/+$/, '');
+    if (p.providerKey && String(p.providerKey).trim()) o.providerKey = slug(p.providerKey);
+    if (p.model && String(p.model).trim()) o.model = String(p.model).trim();
+    if (p.useApiKey) o.useApiKey = true;
+    if (Array.isArray(p.extraModels)) {
+      const m = [...new Set(p.extraModels.map((x) => String(x || '').trim()).filter(Boolean))];
+      if (m.length) o.extraModels = m;
+    }
+    o.extraEnv = cleanExtraEnv(p.extraEnv, ['OPENCODE_CONFIG', 'OPENCODE_OPSDECK_API_KEY']);
+  }
   if (o.kind === 'launcher') {
     o.cmd = String(p.cmd || '').trim();
-    if (p.cli === 'agy') o.cli = 'agy';
+    if (p.cli === 'agy' || p.cli === 'opencode') o.cli = p.cli;
   }
   if (p.note) o.note = String(p.note);
   return o;
@@ -85,6 +98,10 @@ function validate(p) {
   if (!p.name) e.push('нужно название');
   if (p.kind === 'endpoint') e.push(...validateUrl(p.baseUrl));
   if (p.kind === 'agy-api' && p.baseUrl) e.push(...validateUrl(p.baseUrl));
+  if (p.kind === 'opencode' && p.baseUrl) {
+    if (p.useApiKey) e.push(...validateUrl(p.baseUrl));
+    else if (!/^https?:\/\/[^\s/]+/i.test(p.baseUrl)) e.push('адрес должен начинаться с http:// или https://');
+  }
   if (p.kind === 'launcher' && !p.cmd) e.push('нужен путь к скрипту запуска');
   return e;
 }
@@ -108,7 +125,48 @@ function envFor(p) {
     return { ...env, ...(p.extraEnv || {}) };
   }
   if (p.kind === 'agy') return { ...(p.extraEnv || {}) };
+  if (p.kind === 'opencode') return { ...(p.extraEnv || {}) };
   return {};
+}
+
+// Per-tab opencode.json (passed via OPENCODE_CONFIG so the user's global ~/.config/opencode/opencode.json is untouched).
+// Never embeds raw API keys: uses {env:OPENCODE_OPSDECK_API_KEY} populated by the per-tab launcher from the encrypted store.
+function opencodeModelRef(p, modelOverride) {
+  const m = String(modelOverride !== undefined ? modelOverride : (p && p.model) || '').trim();
+  if (!m) return '';
+  if (p && p.baseUrl) {
+    const pk = p.providerKey || slug(p.id || p.name) || 'custom';
+    return m.includes('/') && m.startsWith(pk + '/') ? m : pk + '/' + m;
+  }
+  return m;
+}
+function opencodeConfig(p, { modelOverride } = {}) {
+  if (!p || p.kind !== 'opencode') return null;
+  const obj = { $schema: 'https://opencode.ai/config.json' };
+  const activeModel = String(modelOverride !== undefined ? modelOverride : (p.model || '')).trim();
+  if (p.baseUrl) {
+    const pk = p.providerKey || slug(p.id || p.name) || 'custom';
+    const base = p.baseUrl.replace(/\/+$/, '');
+    const baseURL = /\/v1$/i.test(base) ? base : base + '/v1';
+    const stripPk = (x) => (x.startsWith(pk + '/') ? x.slice(pk.length + 1) : x);
+    const modelIds = [...new Set([activeModel, p.model, ...(p.extraModels || [])].map((x) => stripPk(String(x || '').trim())).filter(Boolean))];
+    const models = {};
+    for (const id of modelIds) models[id] = { name: id };
+    const options = { baseURL };
+    if (p.useApiKey) options.apiKey = '{env:OPENCODE_OPSDECK_API_KEY}';
+    obj.provider = {
+      [pk]: {
+        npm: '@ai-sdk/openai-compatible',
+        name: p.name || pk,
+        options,
+        models,
+      },
+    };
+    if (activeModel) obj.model = pk + '/' + stripPk(activeModel);
+  } else if (activeModel) {
+    obj.model = activeModel;
+  }
+  return JSON.stringify(obj, null, 2) + '\n';
 }
 
 // Per-session settings.json for `agy --settings <file>` (never modifies ~/.gemini/antigravity-cli/settings.json).
@@ -138,9 +196,36 @@ function readTokenSh(v, secretPath) {
   return `if [ -f ${shq(once)} ]; then ${v}="$(cat ${shq(once)})"; rm -f ${shq(once)}; else ${v}="$(cat ${shq(secretPath)} 2>/dev/null)"; fi`;
 }
 
-// Script that sets the environment, reads the token and runs claude or agy with the given arguments.
-function renderLauncher(p, { platform, secretPath, settingsPath, modelOverride, claudeCmd = 'claude', agyCmd = 'agy' }) {
+// Script that sets the environment, reads the token and runs claude, agy or opencode with the given arguments.
+function renderLauncher(p, { platform, secretPath, settingsPath, modelOverride, claudeCmd = 'claude', agyCmd = 'agy', opencodeCmd = 'opencode' }) {
   const env = envFor(p);
+  if (p.kind === 'opencode') {
+    const fixed = [];
+    const modelRef = opencodeModelRef(p, modelOverride);
+    if (modelRef) fixed.push('--model', modelRef);
+    if (platform === 'win32') {
+      const L = ["$ErrorActionPreference = 'Stop'"];
+      if (p.useApiKey && secretPath) {
+        L.push(`$sec = Get-Content -Raw -LiteralPath ${psq(secretPath)} | ConvertTo-SecureString`);
+        L.push('$b = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec)');
+        L.push('$env:OPENCODE_OPSDECK_API_KEY = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($b)');
+        L.push('[Runtime.InteropServices.Marshal]::ZeroFreeBSTR($b)');
+      }
+      if (settingsPath) L.push(`$env:OPENCODE_CONFIG = ${psq(settingsPath)}`);
+      for (const [k, v] of Object.entries(env)) L.push(`$env:${k} = ${psq(v)}`);
+      const fargs = fixed.map(psq).join(' ');
+      L.push(`& ${psq(opencodeCmd)}${fargs ? ' ' + fargs : ''} @args`);
+      L.push('exit $LASTEXITCODE');
+      return L.join('\r\n') + '\r\n';
+    }
+    const L = ['#!/bin/sh'];
+    if (p.useApiKey && secretPath) L.push(readTokenSh('OPENCODE_OPSDECK_API_KEY', secretPath) + '; export OPENCODE_OPSDECK_API_KEY');
+    if (settingsPath) L.push(`OPENCODE_CONFIG=${shq(settingsPath)}; export OPENCODE_CONFIG`);
+    for (const [k, v] of Object.entries(env)) L.push(`${k}=${shq(v)}; export ${k}`);
+    const fargs = fixed.map(shq).join(' ');
+    L.push(`exec ${shq(opencodeCmd)}${fargs ? ' ' + fargs : ''} "$@"`);
+    return L.join('\n') + '\n';
+  }
   if (p.kind === 'agy-api' || p.kind === 'agy') {
     const fixed = [];
     if (p.kind === 'agy-api' && settingsPath) fixed.push('--settings', settingsPath);
@@ -200,15 +285,35 @@ function launchSpec(p, { platform, scriptPath } = {}) {
     if (p.effort) prefix.push('--effort', p.effort);
     return { command: 'agy', prefix };
   }
+  if (p.kind === 'opencode') {
+    if (scriptPath) {
+      if (platform === 'win32') return { command: 'powershell', prefix: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath] };
+      return { command: 'sh', prefix: [scriptPath] };
+    }
+    const prefix = [];
+    const modelRef = opencodeModelRef(p);
+    if (modelRef) prefix.push('--model', modelRef);
+    return { command: 'opencode', prefix };
+  }
   if (p.kind === 'launcher') return { command: p.cmd || 'claude', prefix: [] };
   if (platform === 'win32') return { command: 'powershell', prefix: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', scriptPath] };
   return { command: 'sh', prefix: [scriptPath] };
 }
 
-// Unified CLI argument builder for both `claude` and `agy`.
+// Unified CLI argument builder for `claude`, `agy` and `opencode`.
 function cliArgs(p, { resumeId, extraDirs = [], sessionId, prompt, print = false, model } = {}) {
   const cli = cliOf(p);
   const a = [];
+  if (cli === 'opencode') {
+    if (print) a.push('run');
+    if (model) a.push('--model', opencodeModelRef(p, model));
+    if (resumeId) a.push('--session', resumeId);
+    if (prompt) {
+      if (print) a.push(prompt);
+      else a.push('--prompt', prompt);
+    }
+    return a;
+  }
   if (model) a.push('--model', model);
   if (resumeId) a.push('--resume', resumeId);
   for (const d of extraDirs || []) if (d) a.push('--add-dir', d);
@@ -389,6 +494,19 @@ function parseEndpointModelsJson(text) {
   return res;
 }
 
+// `opencode models` outputs lines like "provider/model-id"
+function parseOpencodeModels(out) {
+  const res = []; const seen = new Set();
+  for (const raw of String(out || '').split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line || /\s/.test(line) || !line.includes('/')) continue;
+    if (seen.has(line)) continue;
+    seen.add(line);
+    res.push({ id: line, label: line });
+  }
+  return res;
+}
+
 // Merge provider-configured models, fetched models and built-in presets into one deduplicated list.
 function modelsForProvider(p, fetched = []) {
   const out = []; const seen = new Set();
@@ -399,6 +517,12 @@ function modelsForProvider(p, fetched = []) {
     out.push({ id, label: label || id, group: group || '' });
   };
   const cli = cliOf(p);
+  if (cli === 'opencode') {
+    if (p && p.model) add(p.model, p.model + ' (по умолчанию)', 'Провайдер');
+    for (const m of (p && p.extraModels) || []) add(m, m, 'Провайдер');
+    for (const m of fetched || []) add(m.id, m.label, 'OpenCode');
+    return out;
+  }
   if (p && p.kind === 'endpoint') {
     for (const [k, tag] of [['model', 'основная'], ['opus', 'opus'], ['sonnet', 'sonnet'], ['haiku', 'haiku'], ['small', 'быстрая']]) {
       if (p[k]) add(p[k], p[k] + ' (' + tag + ')', 'Провайдер');
@@ -499,11 +623,40 @@ function parseAgyMessages(jsonl, title = '') {
   return { msgs, files: [...new Set(files.reverse())], title, cwd, model: lastModel };
 }
 
+function parseOpencodeMessages(raw, title = '') {
+  const msgs = []; const files = []; let cwd = ''; let aiTitle = title; let lastModel = '';
+  let j; try { j = JSON.parse(String(raw || '')); } catch (e) { return { msgs, files, title: aiTitle, cwd, model: lastModel }; }
+  const info = j.info || j.session || {};
+  if (info.title && !aiTitle) aiTitle = String(info.title);
+  if (info.directory || info.cwd) cwd = String(info.directory || info.cwd);
+  const arr = Array.isArray(j.messages) ? j.messages : [];
+  for (const m of arr) {
+    if (!m) continue;
+    const mi = m.info || m;
+    const role = mi.role === 'user' || mi.role === 'assistant' ? mi.role : null;
+    if (mi.modelID || mi.model) lastModel = String(mi.modelID || mi.model);
+    if (!role) continue;
+    const parts = Array.isArray(m.parts) ? m.parts : (typeof m.content === 'string' ? [{ type: 'text', text: m.content }] : []);
+    const texts = [];
+    for (const part of parts) {
+      if (!part) continue;
+      if (part.type === 'text' && typeof part.text === 'string' && part.text.trim()) texts.push(part.text.trim());
+      if (part.type === 'tool' && part.state && part.state.input) {
+        const fp = part.state.input.filePath || part.state.input.file_path || part.state.input.path;
+        if (fp && /edit|write|patch/i.test(String(part.tool || ''))) files.push(String(fp));
+      }
+    }
+    const joined = texts.join('\n').trim();
+    if (joined) msgs.push({ role, text: joined });
+  }
+  return { msgs, files: [...new Set(files.reverse())], title: aiTitle, cwd, model: lastModel };
+}
+
 // Rich handoff package: brief (fits cleanly in initial prompt reading) + optional full history file.
 function handoffBundle(jsonl, { cli = 'claude', title = '', cwd = '', branch = '', sessionId = '', fullPath = '', artifacts = [], turns = 20, perTurn = 1400, maxChars = 28000 } = {}) {
-  const parsed = cli === 'agy' ? parseAgyMessages(jsonl, title) : parseClaudeMessages(jsonl, title);
-  const srcLabel = cli === 'agy' ? 'Antigravity CLI' : 'Claude Code';
-  const asstLabel = cli === 'agy' ? 'Antigravity' : 'Claude';
+  const parsed = cli === 'agy' ? parseAgyMessages(jsonl, title) : cli === 'opencode' ? parseOpencodeMessages(jsonl, title) : parseClaudeMessages(jsonl, title);
+  const srcLabel = cli === 'agy' ? 'Antigravity CLI' : cli === 'opencode' ? 'OpenCode' : 'Claude Code';
+  const asstLabel = cli === 'agy' ? 'Antigravity' : cli === 'opencode' ? 'OpenCode' : 'Claude';
   const firstUser = parsed.msgs.find((m) => m.role === 'user');
   const tail = parsed.msgs.slice(-turns);
   const truncated = parsed.msgs.length > turns || parsed.msgs.some((m) => m.text.length > perTurn);
@@ -536,12 +689,12 @@ function handoffBundle(jsonl, { cli = 'claude', title = '', cwd = '', branch = '
 }
 
 function handoffBrief(jsonl, { turns = 10, perTurn = 700, maxChars = 12000, title = '', cli = 'claude' } = {}) {
-  const parsed = cli === 'agy' ? parseAgyMessages(jsonl, title) : parseClaudeMessages(jsonl, title);
-  const asstLabel = cli === 'agy' ? 'Antigravity' : 'Claude';
+  const parsed = cli === 'agy' ? parseAgyMessages(jsonl, title) : cli === 'opencode' ? parseOpencodeMessages(jsonl, title) : parseClaudeMessages(jsonl, title);
+  const asstLabel = cli === 'agy' ? 'Antigravity' : cli === 'opencode' ? 'OpenCode' : 'Claude';
   const firstUser = parsed.msgs.find((m) => m.role === 'user');
   const tail = parsed.msgs.slice(-turns);
   let out = '# Передача контекста между провайдерами\n\n';
-  out += 'Это краткая выжимка предыдущей сессии ' + (cli === 'agy' ? 'Antigravity CLI' : 'Claude Code') + '. Прочитай её и продолжи работу с того места, где она остановилась. Если чего-то не хватает, уточни у пользователя, не додумывай.\n\n';
+  out += 'Это краткая выжимка предыдущей сессии ' + (cli === 'agy' ? 'Antigravity CLI' : cli === 'opencode' ? 'OpenCode' : 'Claude Code') + '. Прочитай её и продолжи работу с того места, где она остановилась. Если чего-то не хватает, уточни у пользователя, не додумывай.\n\n';
   if (parsed.title) out += '**О чём сессия:** ' + parsed.title + '\n\n';
   if (firstUser) out += '## Исходная задача\n\n' + clip(firstUser.text, 1500) + '\n\n';
   const uniq = parsed.files.slice(0, 20);
@@ -554,8 +707,8 @@ function handoffBrief(jsonl, { turns = 10, perTurn = 700, maxChars = 12000, titl
 
 module.exports = {
   AUTH_VARS, AGY_DEFAULT_BASE_URL, AGY_EFFORTS, CLAUDE_DEFAULT_MODELS, AGY_API_DEFAULT_MODELS,
-  slug, cliOf, needsToken, defaultProviders, normalize, validate, envFor, agySettings,
+  slug, cliOf, needsToken, defaultProviders, normalize, validate, envFor, agySettings, opencodeModelRef, opencodeConfig,
   renderLauncher, launchSpec, cliArgs, renderTest, renderModelsFetch, interpretTest,
-  parseAgyModels, parseGeminiModelsJson, parseEndpointModelsJson, modelsForProvider,
-  cleanAgyUserText, parseClaudeMessages, parseAgyMessages, handoffBrief, handoffBundle,
+  parseAgyModels, parseOpencodeModels, parseGeminiModelsJson, parseEndpointModelsJson, modelsForProvider,
+  cleanAgyUserText, parseClaudeMessages, parseAgyMessages, parseOpencodeMessages, handoffBrief, handoffBundle,
 };

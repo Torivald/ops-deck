@@ -45,6 +45,24 @@ test('projectKey normalizes slashes, case, trailing slash', () => {
   assert.equal(S.projectKey(''), '~');
 });
 
+test('displayTitle and filterAndSortSessions support custom rename, filters, and sorting', () => {
+  const now = Date.UTC(2026, 6, 10, 12, 0, 0);
+  const items = [
+    { s: { id: 's1', cli: 'claude', title: 'Old deploy', cwd: '/a', started: now - 10 * 86400e3, mtime: now - 5 * 86400e3 }, v: { name: 'Alpha' } },
+    { s: { id: 's2', cli: 'agy', title: 'Fix bug', cwd: '/b', started: now - 2 * 86400e3, mtime: now - 1000 }, v: { name: 'Beta' } },
+    { s: { id: 's3', cli: 'opencode', title: 'Alpha review', cwd: '/c', started: now - 1 * 86400e3, mtime: now - 3600e3 }, v: { name: 'Gamma' } },
+  ];
+  const names = { s1: 'Разбор падения прод-БД' };
+  assert.equal(S.displayTitle(items[0].s, names), 'Разбор падения прод-БД');
+
+  assert.deepEqual(S.filterAndSortSessions(items, { query: 'прод-БД', customNames: names }).map((x) => x.s.id), ['s1']);
+  assert.deepEqual(S.filterAndSortSessions(items, { provider: 'opencode' }).map((x) => x.s.id), ['s3']);
+  assert.deepEqual(S.filterAndSortSessions(items, { periodDays: 3, now }).map((x) => x.s.id), ['s2', 's3']);
+  assert.deepEqual(S.filterAndSortSessions(items, { sortBy: 'started_desc', ignorePinned: true }).map((x) => x.s.id), ['s3', 's2', 's1']);
+  assert.deepEqual(S.filterAndSortSessions(items, { sortBy: 'started_asc', ignorePinned: true }).map((x) => x.s.id), ['s1', 's2', 's3']);
+  assert.deepEqual(S.filterAndSortSessions(items, { sortBy: 'mtime_desc', pinned: { s1: true } }).map((x) => x.s.id), ['s1', 's2', 's3']);
+});
+
 test('parseAgyConversations, annotation title, history and parseAgySession', () => {
   const listOut = 'Saved conversations: 1 (total 2.4 MB)\n\nID                                    SIZE    MODIFIED          STATUS  TITLE\n546c064e-cb9d-47a5-81da-ac8d6b427776  2.4 MB  2026-12-10 12:44  active  Integrating API Keys Into Project\n';
   const rows = S.parseAgyConversations(listOut);

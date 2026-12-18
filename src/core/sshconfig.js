@@ -88,6 +88,8 @@ function render(hosts, header = '# Managed by Ops Deck. Do not edit by hand; use
     if (h.user) out.push(`    User ${h.user}`);
     if (h.port && Number(h.port) !== 22) out.push(`    Port ${h.port}`);
     if (h.proxyJump) out.push(`    ProxyJump ${h.proxyJump}`);
+    if (h.keyFile) out.push(`    IdentityFile ${h.keyFile}`);
+    if (h.certFile) out.push(`    CertificateFile ${h.certFile}`);
     out.push('');
   }
   return out.join('\n');
@@ -182,6 +184,7 @@ function renderManaged({ rules = [], hosts = [], existing = [], matches = [] }) 
     if (h.port && Number(h.port) !== 22) out.push(`    Port ${h.port}`);
     if (h.proxyJump) out.push(`    ProxyJump ${h.proxyJump}`);
     if (h.keyFile) out.push(`    IdentityFile ${h.keyFile}`);
+    if (h.certFile) out.push(`    CertificateFile ${h.certFile}`);
     out.push('');
     emitted.add(h.alias);
   }
@@ -215,6 +218,7 @@ function renderManaged({ rules = [], hosts = [], existing = [], matches = [] }) 
     if (h.port && Number(h.port) !== 22) out.push(`    Port ${h.port}`);
     if (h.proxyJump) out.push(`    ProxyJump ${h.proxyJump}`);
     if (h.keyFile) out.push(`    IdentityFile ${h.keyFile}`);
+    if (h.certFile) out.push(`    CertificateFile ${h.certFile}`);
     out.push('');
   }
   return { text: out.join('\n'), toAdd: plan.toAdd, skipped: plan.skipped, knockAdded, knockExisting };
@@ -255,6 +259,10 @@ function targetOpts(alias, info, host, fallbackUser, defaultKey) {
   const effKey = h.authMode === 'password' ? '' : (h.keyFile || defaultKey || '');
   if (!i.keyFile && effKey && !/[\r\n"'\0]/.test(String(effKey)) && !/\.ppk$/i.test(effKey)) {
     o.push('-o', 'IdentityFile=' + effKey, '-o', 'IdentitiesOnly=yes');
+  }
+  const effCert = h.authMode === 'password' ? '' : (h.certFile || '');
+  if (!i.certFile && effCert && !/[\r\n"'\0]/.test(String(effCert))) {
+    o.push('-o', 'CertificateFile=' + effCert);
   }
   if (!i.proxyJump && ok(h.proxyJump)) o.push('-o', 'ProxyJump=' + h.proxyJump);
   return o;

@@ -177,6 +177,8 @@ function cmd(kind, a) {
     case 'networks': return ['docker', 'network', 'ls', '--format', 'json'];
     case 'df': return ['docker', 'system', 'df', '--format', 'json'];
     case 'events': return ['docker', 'events', '--format', 'json', '--since', String(a.since || '10m'), '--until', '0s'];
+    case 'eventsFor': return ['docker', 'events', '--format', 'json', '--since', String(a.since || '30m'), '--until', '0s', '--filter', 'container=' + id];
+    case 'composePs': return ['docker', 'ps', '-a', '--no-trunc', '--filter', 'label=com.docker.compose.project=' + String(a.project || ''), '--format', 'json'];
     case 'prune': return ['docker', a.what === 'volumes' ? 'volume' : a.what === 'images' ? 'image' : 'system', 'prune', '-f'];
     case 'cp': return ['docker', 'cp', a.src, a.dst];
     case 'composeUp': return ['docker', 'compose', '-p', a.project, 'up', '-d'];
@@ -243,7 +245,152 @@ function isDaemonDown(err) {
   return /cannot connect to the docker daemon|is the docker daemon running|dockerDesktopLinuxEngine|pipe\/docker|error during connect|docker\.sock.*(?:no such file|connection refused)/i.test(String(err || ''));
 }
 
+/* ---------- container diagnostics (read-only, Config.Env stripped, secrets masked) ---------- */
+const SECRET_LABEL_RE = /(?:pass(?:word|wd)?|secret|token|api[_-]?key|private[_-]?key|auth|credential|pwd)/i;
+
+function sanitizeInspect(raw, maskFn) {
+  const mask = typeof maskFn === 'function' ? maskFn : (s) => String(s || '');
+  let obj = raw;
+  if (typeof raw === 'string') {
+    try { const j = JSON.parse(raw); obj = Array.isArray(j) ? j[0] : j; } catch (e) { return null; }
+  } else if (Array.isArray(raw)) {
+    obj = raw[0];
+  }
+  if (!obj || typeof obj !== 'object') return null;
+  const st = obj.State || {};
+  const hc = obj.HostConfig || {};
+  const cfg = obj.Config || {};
+  const labels = {};
+  for (const [k, v] of Object.entries(cfg.Labels || {})) {
+    labels[k] = SECRET_LABEL_RE.test(k) ? '***' : mask(String(v || ''));
+  }
+  const healthObj = st.Health || null;
+  const healthLogs = healthObj && Array.isArray(healthObj.Log)
+    ? healthObj.Log.slice(-5).map((x) => ({
+      start: x.Start || '',
+      end: x.End || '',
+      exitCode: Number(x.ExitCode) || 0,
+      output: mask(String(x.Output || '').trim()).slice(0, 400),
+    }))
+    : [];
+  const mounts = Array.isArray(obj.Mounts)
+    ? obj.Mounts.map((m) => ({
+      type: m.Type || '',
+      source: m.Source || m.Name || '',
+      destination: m.Destination || '',
+      rw: m.RW !== false,
+    }))
+    : [];
+  const nets = (obj.NetworkSettings && obj.NetworkSettings.Networks) || {};
+  const networks = Object.entries(nets).map(([name, n]) => ({
+    name,
+    ip: (n && n.IPAddress) || '',
+    gateway: (n && n.Gateway) || '',
+    aliases: Array.isArray(n && n.Aliases) ? n.Aliases.slice(0, 6) : [],
+  }));
+  const nanoCpus = Number(hc.NanoCpus) || 0;
+  const cpuQuota = Number(hc.CpuQuota) || 0;
+  const cpuPeriod = Number(hc.CpuPeriod) || 100000;
+  const cpuLimit = nanoCpus > 0 ? Math.round((nanoCpus / 1e9) * 100) / 100 : (cpuQuota > 0 ? Math.round((cpuQuota / cpuPeriod) * 100) / 100 : 0);
+  // Config.Env is intentionally omitted so environment secrets never enter diagnostics or AI bundles.
+  return {
+    id: String(obj.Id || '').slice(0, 12),
+    name: String(obj.Name || '').replace(/^\//, ''),
+    image: String(cfg.Image || obj.Image || ''),
+    created: String(obj.Created || ''),
+    status: String(st.Status || '').toLowerCase(),
+    running: !!st.Running,
+    exitCode: Number(st.ExitCode) || 0,
+    oomKilled: !!st.OOMKilled,
+    error: mask(String(st.Error || '').trim()),
+    startedAt: String(st.StartedAt || ''),
+    finishedAt: String(st.FinishedAt || ''),
+    restartCount: Number(obj.RestartCount) || 0,
+    restartPolicy: (hc.RestartPolicy && hc.RestartPolicy.Name) || '',
+    health: healthObj ? String(healthObj.Status || '').toLowerCase() : '',
+    healthLogs,
+    memLimit: Number(hc.Memory) || 0,
+    cpuLimit,
+    mounts,
+    networks,
+    project: labels['com.docker.compose.project'] || '',
+    service: labels['com.docker.compose.service'] || '',
+    envStripped: Array.isArray(cfg.Env) ? cfg.Env.length : 0,
+  };
+}
+
+function parseContainerDiag({ inspectRaw = '', logsRaw = '', eventsRaw = '', statsRaw = '', siblingsRaw = '' } = {}, maskFn) {
+  const mask = typeof maskFn === 'function' ? maskFn : (s) => String(s || '');
+  const info = sanitizeInspect(inspectRaw, mask);
+  const statsList = parseStats(statsRaw);
+  const stat = statsList[0] || null;
+  const events = jsonLines(eventsRaw).map((e) => {
+    const a = e.Actor || {};
+    const at = a.Attributes || {};
+    return {
+      time: e.time ? new Date(e.time * 1000).toISOString() : '',
+      action: String(e.Action || e.status || ''),
+      exitCode: at.exitCode !== undefined ? String(at.exitCode) : '',
+      signal: at.signal !== undefined ? String(at.signal) : '',
+    };
+  });
+  const logs = String(logsRaw || '').split(/\r?\n/).filter(Boolean).slice(-200).map((l) => mask(l));
+  const siblings = parsePs(siblingsRaw).filter((c) => !info || c.name !== info.name);
+  const memLimit = (info && info.memLimit) || (stat && stat.memLimit) || 0;
+  const memUsage = stat ? stat.mem : 0;
+  const memPct = stat && stat.memPct ? stat.memPct : (memLimit > 0 && memUsage > 0 ? Math.round((1000 * memUsage) / memLimit) / 10 : 0);
+  return {
+    ok: !!info,
+    info,
+    stat,
+    memUsage,
+    memLimit,
+    memPct,
+    cpuPct: stat ? stat.cpu : 0,
+    logs,
+    events,
+    siblings,
+  };
+}
+
+function containerProblems(cd) {
+  const P = [];
+  if (!cd || !cd.ok || !cd.info) return [{ level: 'error', text: 'Не удалось прочитать docker inspect контейнера' }];
+  const i = cd.info;
+  if (i.oomKilled || i.exitCode === 137) P.push({ level: 'error', code: 'oom', text: 'Контейнер убит по OOM (OOMKilled / ExitCode ' + i.exitCode + ')' });
+  if (i.status === 'restarting' || i.restartCount >= 5) P.push({ level: 'error', code: 'crashloop', text: 'Возможный crash loop: статус ' + i.status + ', перезапусков ' + i.restartCount });
+  else if (i.restartCount >= 2) P.push({ level: 'warn', code: 'restarts', text: 'Повышенное число перезапусков: ' + i.restartCount });
+  if (i.health === 'unhealthy') P.push({ level: 'error', code: 'unhealthy', text: 'Healthcheck в состоянии unhealthy' });
+  if (i.status === 'exited' && i.exitCode !== 0 && i.exitCode !== 137) P.push({ level: 'error', code: 'exit', text: 'Завершён с кодом ошибки ExitCode ' + i.exitCode + (i.error ? ' (' + i.error + ')' : '') });
+  if (i.memLimit > 0 && cd.memPct >= 95) P.push({ level: 'error', code: 'memlimit', text: 'Упёрся в лимит памяти: ' + fmtBytes(cd.memUsage) + ' / ' + fmtBytes(i.memLimit) + ' (' + cd.memPct + '%)' });
+  else if (i.memLimit > 0 && cd.memPct >= 85) P.push({ level: 'warn', code: 'memlimit', text: 'Высокое потребление памяти: ' + fmtBytes(cd.memUsage) + ' / ' + fmtBytes(i.memLimit) + ' (' + cd.memPct + '%)' });
+  const badSibs = (cd.siblings || []).filter((s) => s.state !== 'running' || s.health === 'unhealthy');
+  if (badSibs.length) P.push({ level: 'warn', code: 'siblings', text: 'Проблемы у соседних контейнеров compose (' + i.project + '): ' + badSibs.map((s) => s.name + ' [' + s.state + (s.health ? '/' + s.health : '') + ']').slice(0, 6).join(', ') });
+  const oomEv = (cd.events || []).filter((e) => /oom|die|kill/i.test(e.action));
+  if (oomEv.length && !i.oomKilled) P.push({ level: 'warn', code: 'events', text: 'События за 30 мин: ' + oomEv.map((e) => e.action + (e.exitCode ? '(' + e.exitCode + ')' : '')).slice(-6).join(', ') });
+  return P.sort((a, b) => ({ error: 0, warn: 1, info: 2 }[a.level] - { error: 0, warn: 1, info: 2 }[b.level]));
+}
+
+function containerSummary(cd) {
+  if (!cd || !cd.info) return [];
+  const i = cd.info;
+  const L = [
+    'контейнер: ' + i.name + ' · образ ' + i.image + (i.project ? ' · compose ' + i.project + (i.service ? '/' + i.service : '') : ''),
+    'состояние: ' + i.status + ', ExitCode=' + i.exitCode + ', OOMKilled=' + i.oomKilled + ', RestartCount=' + i.restartCount + (i.restartPolicy ? ' (' + i.restartPolicy + ')' : ''),
+  ];
+  if (i.health) L.push('healthcheck: ' + i.health + (i.healthLogs.length ? ' (последний код ' + i.healthLogs[i.healthLogs.length - 1].exitCode + ')' : ''));
+  if (cd.stat || i.memLimit || i.cpuLimit) {
+    L.push('ресурсы: CPU ' + (cd.stat ? cd.cpuPct + '%' : 'n/a') + (i.cpuLimit ? ' / лимит ' + i.cpuLimit + ' CPU' : '') + ', RAM ' + (cd.stat ? fmtBytes(cd.memUsage) : 'n/a') + (i.memLimit ? ' / лимит ' + fmtBytes(i.memLimit) + ' (' + cd.memPct + '%)' : ' (без лимита)'));
+  }
+  if (i.mounts.length) L.push('mounts: ' + i.mounts.slice(0, 8).map((m) => (m.source || m.type) + ' -> ' + m.destination + (m.rw ? '' : ':ro')).join(', '));
+  if (i.networks.length) L.push('сети: ' + i.networks.map((n) => n.name + (n.ip ? ' (' + n.ip + ')' : '')).join(', '));
+  if (cd.siblings && cd.siblings.length) L.push('соседи compose: ' + cd.siblings.map((s) => s.name + '=' + s.state + (s.health ? '/' + s.health : '')).join(', '));
+  L.push('Config.Env вырезан (' + i.envStripped + ' переменных скрыто)');
+  return L;
+}
+
 module.exports = {
   READ, FREE, CONFIRM, q, validId, jsonLines, parseLabels, parsePs, groupByProject, filterContainers,
-  toBytes, parseStats, pushStats, fmtBytes, parseLogLine, filterLogs, cmd, shellLine, sshLine, policy, claudePolicy, listTable, isDaemonDown
+  toBytes, parseStats, pushStats, fmtBytes, parseLogLine, filterLogs, cmd, shellLine, sshLine, policy, claudePolicy, listTable, isDaemonDown,
+  sanitizeInspect, parseContainerDiag, containerProblems, containerSummary,
 };

@@ -35,11 +35,16 @@ const USER_ACTIONS = {
   // the user's own push events (for the worklog summary); Claude has no access
   gl_events: { req: (a) => ({ method: 'GET', path: '/events' + qs({ action: 'pushed', after: a.after, before: a.before, per_page: 100 }) }), shape: (j) => (j || []).map((e) => ({ title: e.push_data && e.push_data.commit_title, ref: e.push_data && e.push_data.ref, project: e.project_id, at: e.created_at })) },
   gl_runner_set: { req: (a) => ({ method: 'PUT', path: `/runners/${enc(a.id)}`, body: { paused: !!a.paused } }), shape: (j) => ({ id: j.id, paused: j.paused === true || j.active === false }) },
+  gl_mr_changes: { req: (a) => ({ method: 'GET', path: `/projects/${pid(a.project)}/merge_requests/${enc(a.iid)}/changes` }), shape: (j) => ({ ...mrShort(j), description: cut(j.description || '', 4000), changes: (j.changes || []).map((c) => ({ old_path: c.old_path, new_path: c.new_path, new_file: !!c.new_file, deleted_file: !!c.deleted_file, renamed_file: !!c.renamed_file, diff: cut(c.diff || '', 25000) })) }) },
 };
 // Same as plan(), plus USER_ACTIONS and without policy: the user acts directly.
 function userPlan(action, args = {}) {
   const U = USER_ACTIONS[action];
-  if (U) { if (action === 'gl_runner_set' && args.id === undefined) return { error: 'нужен параметр id' }; return { action, request: U.req(args), summary: action }; }
+  if (U) {
+    if (action === 'gl_runner_set' && args.id === undefined) return { error: 'нужен параметр id' };
+    if (action === 'gl_mr_changes') { const e = need(args, 'project', 'iid'); if (e) return { error: e }; }
+    return { action, request: U.req(args), summary: action };
+  }
   return plan(action, args);
 }
 const userShape = (action, json, args) => (USER_ACTIONS[action] ? USER_ACTIONS[action].shape(json, args || {}) : shape(action, json, args));

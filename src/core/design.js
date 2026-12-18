@@ -157,6 +157,7 @@ const MODES = [
   { id: 'docker', title: 'Docker', short: 'Docker', icon: 'box' },
   { id: 'ansible', title: 'Ansible', short: 'Ansible', icon: 'play' },
   { id: 'repos', title: 'Репозитории', short: 'Репо', icon: 'branch' },
+  { id: 'monitoring', title: 'Мониторинг', short: 'Монит.', icon: 'monitor' },
   { id: 'files', title: 'Файлы', short: 'Файлы', icon: 'files' },
   { id: 'journal', title: 'Журнал', short: 'Журнал', icon: 'scroll' },
 ];
