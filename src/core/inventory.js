@@ -141,9 +141,21 @@ function findLines(text, names) {
 }
 
 // ---- static inventory parsing (fallback when ansible-inventory is unavailable) ----
+// Ansible INI parsing runs shlex (outer quotes) then ast.literal_eval (inner quotes), so `"'host.vm'"` becomes `host.vm`.
+function unquoteIni(s) {
+  let v = String(s);
+  for (let i = 0; i < 2 && v.length >= 2; i++) {
+    const q = v[0];
+    if ((q !== '"' && q !== "'") || v[v.length - 1] !== q) break;
+    const inner = v.slice(1, -1);
+    if (q === '"' ? inner.replace(/\\./g, '').includes('"') : inner.includes("'")) break;
+    v = inner;
+  }
+  return v;
+}
 function kvVars(parts) {
   const v = {};
-  for (const p of parts) { const m = /^([A-Za-z_][\w]*)=(.*)$/.exec(p); if (m) v[m[1]] = m[2].replace(/^['"]|['"]$/g, ''); }
+  for (const p of parts) { const m = /^([A-Za-z_][\w]*)=(.*)$/.exec(p); if (m) v[m[1]] = unquoteIni(m[2]); }
   return v;
 }
 function expandRange(name) { // web[01:03].example.com
@@ -165,7 +177,8 @@ function parseIniInventory(text) {
     if (m) { group = m[1]; mode = m[2] || 'hosts'; ensure(group); continue; }
     if (mode === 'vars') { const kv = kvVars([line.replace(/\s*=\s*/, '=')]); const gv = ((json._meta.groupVars = json._meta.groupVars || {})[group] = json._meta.groupVars[group] || {}); Object.assign(gv, kv); continue; }
     if (mode === 'children') { ensure(group).children.push(line); ensure(line); continue; }
-    const parts = line.split(/\s+/);
+    const parts = line.match(/(?:[^\s"'\[]+|\[[^\]]*\]|"[^"]*"|'[^']*')+/g) || [];
+    if (!parts.length) continue;
     for (const h of expandRange(parts[0])) { ensure(group).hosts.push(h); json._meta.hostvars[h] = { ...(json._meta.hostvars[h] || {}), ...kvVars(parts.slice(1)) }; }
   }
   return json;

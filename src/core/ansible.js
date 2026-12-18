@@ -5,6 +5,17 @@
 const q = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 
 // ---- inventory (ini) ----
+function unquoteIni(s) {
+  let v = String(s);
+  for (let i = 0; i < 2 && v.length >= 2; i++) {
+    const q = v[0];
+    if ((q !== '"' && q !== "'") || v[v.length - 1] !== q) break;
+    const inner = v.slice(1, -1);
+    if (q === '"' ? inner.replace(/\\./g, '').includes('"') : inner.includes("'")) break;
+    v = inner;
+  }
+  return v;
+}
 function parseInventory(text) {
   const groups = {}; const hostVars = {}; const groupVars = {};
   let cur = 'ungrouped'; let kind = 'hosts';
@@ -16,12 +27,12 @@ function parseInventory(text) {
     const m = /^\[([^\]:]+)(?::(vars|children))?\]$/.exec(line);
     if (m) { cur = m[1]; kind = m[2] || 'hosts'; g(cur); continue; }
     if (kind === 'children') { g(cur).children.push(line); g(line); continue; }
-    if (kind === 'vars') { const i = line.indexOf('='); if (i > 0) (groupVars[cur] = groupVars[cur] || {})[line.slice(0, i).trim()] = line.slice(i + 1).trim(); continue; }
+    if (kind === 'vars') { const i = line.indexOf('='); if (i > 0) (groupVars[cur] = groupVars[cur] || {})[line.slice(0, i).trim()] = unquoteIni(line.slice(i + 1).trim()); continue; }
     const parts = line.match(/(?:[^\s"'\[]+|\[[^\]]*\]|"[^"]*"|'[^']*')+/g) || [];
     const name = parts[0]; if (!name) continue;
     if (!g(cur).hosts.includes(name)) g(cur).hosts.push(name);
     const v = hostVars[name] || (hostVars[name] = {});
-    for (const kv of parts.slice(1)) { const i = kv.indexOf('='); if (i > 0) v[kv.slice(0, i)] = kv.slice(i + 1).replace(/^["']|["']$/g, ''); }
+    for (const kv of parts.slice(1)) { const i = kv.indexOf('='); if (i > 0) v[kv.slice(0, i)] = unquoteIni(kv.slice(i + 1)); }
   }
   return { groups, hostVars, groupVars };
 }

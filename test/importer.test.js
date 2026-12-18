@@ -77,3 +77,17 @@ test('ssh-config: one address with different ports is several machines, same add
   assert.deepStrictEqual(['web-01', 'web-02', 'db-prod-01'].map((a) => s.hosts[a].port), [2201, 2202, 2203]);
   assert.deepStrictEqual(s.hosts.pg.aliasNames, ['pg-main']);
 });
+
+test('re-import repairs a previously stored quote-wrapped hostName without touching normal addresses', () => {
+  const s = T.emptyState();
+  M.importRecords(T, s, [
+    inv('os-node-01', '10.105.1.36', ['opensearch'], { hostName: "'os-node-01.uni.vm'" }),
+    inv('web-01', '10.105.1.10', ['web'], { hostName: 'web-01.uni.vm' }),
+  ]);
+  M.importRecords(T, s, [
+    inv('os-node-01', '10.105.1.36', ['opensearch'], { hostName: 'os-node-01.uni.vm' }),
+    inv('web-01', '10.105.1.10', ['web'], { hostName: 'other.uni.vm' }),
+  ]);
+  assert.strictEqual(s.hosts['os-node-01'].hostName, 'os-node-01.uni.vm');
+  assert.strictEqual(s.hosts['web-01'].hostName, 'web-01.uni.vm');
+});

@@ -134,3 +134,18 @@ test('placeInventory avoids duplicate top-level folder when group matches invent
   const child = s.folders[top.items[0].id];
   assert.equal(child.name, 'dev');
 });
+
+test('parseIniInventory unwraps nested quotes like Ansible and preserves quoted values with spaces', () => {
+  const ini = [
+    '[runners]',
+    'gitrunner-1 ansible_ssh_host="\'gitrunner-1.infra.uni.vm\'" dns_ip=10.105.1.134',
+    'gitrunner-2 ansible_ssh_host=\'"gitrunner-2.infra.uni.vm"\' dns_ip=10.105.1.34',
+    'jump-box ansible_ssh_host=jump.vm ansible_ssh_common_args=\'-o ProxyJump=bastion.vm\' note="\'a\' \'b\'"',
+  ].join('\n');
+  const j = I.parseIniInventory(ini);
+  const by = Object.fromEntries(I.fromAnsibleJson(j).map((h) => [h.alias, h]));
+  assert.strictEqual(by['gitrunner-1'].hostName, 'gitrunner-1.infra.uni.vm');
+  assert.strictEqual(by['gitrunner-2'].hostName, 'gitrunner-2.infra.uni.vm');
+  assert.strictEqual(by['jump-box'].proxyJump, 'bastion.vm');
+  assert.strictEqual(j._meta.hostvars['jump-box'].note, "'a' 'b'");
+});

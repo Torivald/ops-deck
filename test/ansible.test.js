@@ -20,6 +20,9 @@ test('inventory parse, children and graph', () => {
   assert.deepStrictEqual(A.groupHosts(i, 'app'), ['pg-1', 'pg-2']);
   assert.strictEqual(i.groupVars.app.env, 'prod');
   assert.ok(A.graph(i).includes('|--@pg:'));
+  const q = A.parseInventory('[runners]\ngitrunner-1 ansible_ssh_host="\'gitrunner-1.infra.uni.vm\'"\n[runners:vars]\nuser="\'staff\'"\n');
+  assert.strictEqual(q.hostVars['gitrunner-1'].ansible_ssh_host, 'gitrunner-1.infra.uni.vm');
+  assert.strictEqual(q.groupVars.runners.user, 'staff');
 });
 test('scan tags, required vars, howto', () => {
   const t = `- hosts: '{{ hosts_target | default([]) }}'\n  roles:\n    - {role: "proxy", tags: "cfg, update"}\n    - {role: v, tags: [vault-cert]}\n# ansible-playbook a.yml --tags x\n`;

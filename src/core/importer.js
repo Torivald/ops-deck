@@ -54,7 +54,11 @@ function mergeFields(h, rec, rank, conflicts, alias) {
     const cur = cleanVal(h[f]);
     if (cur === undefined) { h[f] = v; h.rk[f] = rank; changed++; continue; }
     if (String(cur) === String(v)) { h.rk[f] = Math.max(h.rk[f] || 0, rank); continue; }
-    if (f === 'hostName' || f === 'ip') continue; // addresses of one machine may legitimately differ (name vs IP)
+    if (f === 'hostName' || f === 'ip') {
+      // Repair a previously imported address that still carries stray quotes (e.g. "'host.vm'").
+      if (/^['"].*['"]$/.test(String(cur)) && !/['"]/.test(String(v))) { h[f] = v; h.rk[f] = rank; changed++; }
+      continue; // addresses of one machine may legitimately differ (name vs IP)
+    }
     const curRank = h.rk[f] || 0;
     if (rank > curRank) { conflicts.push({ alias, field: f, kept: v, other: cur, from: rec.origin }); h[f] = v; h.rk[f] = rank; changed++; }
     else if (rank < curRank) conflicts.push({ alias, field: f, kept: cur, other: v, from: rec.origin });
