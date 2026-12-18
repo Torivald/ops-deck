@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, whatsnew: WN, changelog: CHANGELOG_MD, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK, ansible: AN, sftp: FB, validate: VAL, editor: ED, worktree: WT, conflicts: CF, gitops: GO, gitgraph: GG, activity: ACT, hostdiag: HD , design: DZ, icons: IC } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, whatsnew: WN, changelog: CHANGELOG_MD, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK, ansible: AN, sftp: FB, validate: VAL, editor: ED, worktree: WT, conflicts: CF, gitops: GO, gitgraph: GG, activity: ACT, hostdiag: HD, design: DZ, icons: IC, termscroll: TS } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // el(tag, cls, text): text may start with '::name ' to put a line icon before the label ('::play Запуск').
@@ -533,16 +533,24 @@ function shellCandidates() {
     ? [{ file: 'cmd.exe', args: [], kind: 'cmd' }, { file: 'C:\\Windows\\System32\\cmd.exe', args: [], kind: 'cmd' }, { file: 'powershell.exe', args: ['-NoLogo'], kind: 'ps' }, { file: 'C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe', args: ['-NoLogo'], kind: 'ps' }]
     : [{ file: 'bash', args: ['-i'], kind: 'sh' }, { file: '/bin/bash', args: ['-i'], kind: 'sh' }, { file: '/bin/sh', args: [], kind: 'sh' }];
 }
+// Fit a visible terminal tab and resync xterm's viewport scroll area (fixes hidden-tab scroll desync).
+function fitTab(tab) {
+  if (!tab || !tab.host || !tab.host.offsetParent) return;
+  try { if (tab.fit) tab.fit.fit(); } catch (e) { /* hidden */ }
+  try { if (tab.term) TS.syncViewport(tab.term); } catch (e) { /* ignore */ }
+}
 // lineFor(kind) -> text typed into the shell after it starts (optional)
 function addTab(title, kind, candidates, cwd, lineFor, opts) {
   const host = el('div', 'term'); $('terms').appendChild(host);
   const term = new Terminal({ fontFamily: DZ.monoCss(D().term.family), fontSize: DZ.clampSize(D().term.size), lineHeight: 1.12, minimumContrastRatio: 4.5, cursorBlink: true, scrollback: 5000, theme: termTheme() });
   const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(host);
+  TS.patchViewport(term);
+  const cleanupWheel = TS.attachWheelBottomGuard(term, host);
   const tab = { id: Math.random().toString(36).slice(2), title, kind, host, term, fit, pty: null, alive: true, got: false };
   tab.projKey = kind === 'claude' ? S.projectKey(cwd) : null; tab.projDir = cwd || '';
   tabs.push(tab);
   if (opts && opts.dock) { tab.docked = true; dockTab = tab; $('dockbody').appendChild(host); state.ui.dockOn = true; syncDock(); } else activate(tab);
-  try { fit.fit(); } catch (e) { /* ignore */ }
+  fitTab(tab);
   let selDragging = false;
   let lastSelText = '';
   let lastCopiedText = '';
@@ -600,6 +608,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     });
   }
   tab._cleanupSel = () => {
+    cleanupWheel();
     host.removeEventListener('mousedown', onSelDown, true);
     window.removeEventListener('mouseup', endDrag, true);
     window.removeEventListener('blur', endDrag);
@@ -608,6 +617,15 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     if (osc52Disp && osc52Disp.dispose) osc52Disp.dispose();
   };
   term.attachCustomKeyEventHandler((ev) => {
+    if (TS.isShiftEnter(ev) && TS.shouldSendNewlineOnShiftEnter(tab.kind, term)) {
+      if (ev.type === 'keydown') {
+        ev.preventDefault();
+        if (tab.alive && tab.pty) term.input('\n', true);
+      } else if (ev.type === 'keypress') {
+        ev.preventDefault();
+      }
+      return false;
+    }
     if (ev.type !== 'keydown' || !ev.ctrlKey) return true;
     const k = /^Key[A-Z]$/.test(ev.code || '') ? ev.code.slice(3).toLowerCase() : ev.key.toLowerCase();
     if (ev.shiftKey && k === 'l') { (tab.docked ? toConsole : toClaude)(); return false; }
@@ -684,7 +702,10 @@ function showTab(tab) {
   syncDock(); syncProd(); syncTabControls();
   $('empty').style.display = tab ? 'none' : 'flex';
   renderTabs();
-  if (tab) setTimeout(() => { try { tab.fit.fit(); tab.term.focus(); } catch (e) { /* hidden */ } }, 30);
+  if (tab) {
+    requestAnimationFrame(() => fitTab(tab));
+    setTimeout(() => { fitTab(tab); try { tab.term.focus(); } catch (e) { /* hidden */ } }, 30);
+  }
 }
 function pickVisible() {
   const v = visibleTabs();
@@ -3309,7 +3330,7 @@ function syncDock() {
       const g = el('div', cls); g.id = 'dockgrip'; $('dock').appendChild(g);
       g.onmousedown = (ev) => {
         ev.preventDefault(); const r = $('main').getBoundingClientRect();
-        const mv = (e) => { const p = vertical ? (r.bottom - e.clientY) / r.height : (r.right - e.clientX) / r.width; state.ui.dockSize = Math.round(Math.min(75, Math.max(20, p * 100))); $('dock').style[vertical ? 'height' : 'width'] = state.ui.dockSize + '%'; try { dockTab.fit.fit(); activeTab.fit.fit(); } catch (x) { /* hidden */ } };
+        const mv = (e) => { const p = vertical ? (r.bottom - e.clientY) / r.height : (r.right - e.clientX) / r.width; state.ui.dockSize = Math.round(Math.min(75, Math.max(20, p * 100))); $('dock').style[vertical ? 'height' : 'width'] = state.ui.dockSize + '%'; fitTab(dockTab); fitTab(activeTab); };
         const up = () => { document.removeEventListener('mousemove', mv); document.removeEventListener('mouseup', up); save(); };
         document.addEventListener('mousemove', mv); document.addEventListener('mouseup', up);
       };
@@ -3335,7 +3356,8 @@ function syncDock() {
     const pos = el('button', 'btn', bottom ? '::layout Справа' : '::layout Снизу'); pos.classList.add('small'); pos.title = 'Где показывать AI: справа от терминала или под ним'; pos.onclick = () => { state.ui.dockPos = bottom ? 'right' : 'bottom'; state.ui.dockSize = 0; save(); syncDock(); }; bar.appendChild(pos);
     const hide = el('button', 'btn', 'Скрыть'); hide.classList.add('small'); hide.onclick = () => { state.ui.dockOn = false; save(); syncDock(); }; bar.appendChild(hide);
     const cl = el('button', 'btn', 'Закрыть'); cl.classList.add('small'); cl.onclick = () => closeTab(dockTab); bar.appendChild(cl);
-    setTimeout(() => { try { dockTab.fit.fit(); activeTab.fit.fit(); } catch (e) { /* hidden */ } }, 60);
+    requestAnimationFrame(() => { fitTab(dockTab); fitTab(activeTab); });
+    setTimeout(() => { fitTab(dockTab); fitTab(activeTab); }, 60);
   }
 }
 // "Claude ▸" in the tab bar: show the dock, or start AI in it (choose a project first)
@@ -7806,8 +7828,8 @@ function applyDesign() {
   root.style.setProperty('--mono-font', DZ.monoCss(d.term.family));
   const tt = termTheme(); root.style.setProperty('--term', tt.background);
   const sc = curScale() / 100;
-  if (desktop && desktop.window && desktop.window.setZoom) desktop.window.setZoom(sc).catch(() => {}); else root.style.zoom = String(sc);
-  for (const t of tabs) { try { t.term.options.fontFamily = DZ.monoCss(d.term.family); t.term.options.fontSize = DZ.clampSize(d.term.size); t.term.options.theme = tt; t.fit.fit(); } catch (e) { /* hidden */ } }
+  if (desktop && desktop.window && desktop.window.setZoom) desktop.window.setZoom(sc).then(() => setTimeout(() => { fitTab(activeTab); fitTab(dockTab); }, 60)).catch(() => {}); else root.style.zoom = String(sc);
+  for (const t of tabs) { try { t.term.options.fontFamily = DZ.monoCss(d.term.family); t.term.options.fontSize = DZ.clampSize(d.term.size); t.term.options.theme = tt; fitTab(t); } catch (e) { /* hidden */ } }
   try { if (window.monaco) { monaco.editor.setTheme(monacoTheme()); for (const ed of monaco.editor.getEditors()) ed.updateOptions({ fontFamily: DZ.monoCss(d.edit.family), fontSize: DZ.clampSize(d.edit.size), fontLigatures: false }); } } catch (e) { /* editor not open */ }
   drawModes(); chrome();
 }
@@ -7948,7 +7970,10 @@ async function main() {
     if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') { e.preventDefault(); openPalette(); }
     else if (e.key === '/' && !['INPUT', 'TEXTAREA'].includes(document.activeElement?.tagName) && !document.activeElement?.classList.contains('xterm-helper-textarea')) { e.preventDefault(); $('q').focus(); }
   });
-  new ResizeObserver(() => { if (activeTab) try { activeTab.fit.fit(); } catch (e) { /* hidden */ } }).observe($('terms'));
+  new ResizeObserver(() => { fitTab(activeTab); }).observe($('terms'));
+  new ResizeObserver(() => { fitTab(dockTab); }).observe($('dockbody'));
+  if (document.fonts && document.fonts.ready) document.fonts.ready.then(() => { fitTab(activeTab); fitTab(dockTab); });
+  document.addEventListener('visibilitychange', () => { if (!document.hidden) { fitTab(activeTab); fitTab(dockTab); } });
   if (!Object.keys(state.hosts).length) note('Начните с «Импорт ssh»: хосты возьмутся из вашего ~/.ssh/config.', 10000);
 }
 main().catch((e) => note('Ошибка запуска: ' + e.message, 15000));

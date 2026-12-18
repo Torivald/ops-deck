@@ -1,0 +1,172 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const TS = require('../src/core/termscroll.js');
+
+function makeFakeTerm({ offsetParent = {}, offsetHeight = 700, scrollTop = 0, scrollHeight = 4000, clientHeight = 700, baseY = 200, viewportY = 200, rowHeight = 16, float32Clamp = false, mouseActive = false, bufType = 'normal' } = {}) {
+  let _scrollTop = scrollTop;
+  const el = {
+    offsetParent,
+    offsetHeight,
+    scrollHeight,
+    clientHeight,
+    get scrollTop() { return _scrollTop; },
+    set scrollTop(v) {
+      const clamped = Math.max(0, Math.min(el.scrollHeight - el.clientHeight, v));
+      _scrollTop = float32Clamp ? Math.fround(clamped) : clamped;
+    },
+  };
+  let origCalls = 0;
+  let scrollToBottomCalls = 0;
+  const vp = {
+    _viewportElement: el,
+    _currentRowHeight: rowHeight,
+    _lastRecordedViewportHeight: offsetHeight,
+    _lastScrollTop: scrollTop,
+    _refreshAnimationFrame: 42,
+    _ignoreNextScrollEvent: false,
+    _innerRefresh() {
+      origCalls++;
+      vp._lastRecordedViewportHeight = el.offsetHeight;
+      const target = term.buffer.active.viewportY * vp._currentRowHeight;
+      if (el.scrollTop !== target) {
+        vp._ignoreNextScrollEvent = true;
+        el.scrollTop = target;
+      }
+      vp._refreshAnimationFrame = null;
+    },
+    syncScrollArea(immediate) {
+      if (immediate) vp._innerRefresh();
+    },
+  };
+  const term = {
+    buffer: { active: { type: bufType, baseY, viewportY } },
+    modes: { bracketedPasteMode: false },
+    scrollToBottom() {
+      scrollToBottomCalls++;
+      term.buffer.active.viewportY = term.buffer.active.baseY;
+    },
+    _core: {
+      viewport: vp,
+      coreMouseService: { areMouseEventsActive: mouseActive },
+    },
+  };
+  return { term, vp, el, getOrigCalls: () => origCalls, getScrollToBottomCalls: () => scrollToBottomCalls };
+}
+
+test('patchViewport skips _innerRefresh when terminal is hidden (display: none)', () => {
+  const { term, vp, el, getOrigCalls } = makeFakeTerm({ offsetParent: null, offsetHeight: 0, scrollTop: 0 });
+  assert.strictEqual(TS.patchViewport(term), true);
+  assert.strictEqual(TS.patchViewport(term), false, 'patching is idempotent');
+
+  vp._innerRefresh();
+  assert.strictEqual(getOrigCalls(), 0, 'original _innerRefresh must not run while hidden');
+  assert.strictEqual(vp._refreshAnimationFrame, null);
+  assert.strictEqual(vp._opsNeedsSync, true);
+  assert.strictEqual(vp._ignoreNextScrollEvent, false);
+
+  // Once visible again, syncViewport forces a refresh and clears _opsNeedsSync
+  el.offsetParent = {};
+  el.offsetHeight = 700;
+  assert.strictEqual(TS.syncViewport(term), true);
+  assert.strictEqual(getOrigCalls(), 1);
+  assert.strictEqual(vp._opsNeedsSync, false);
+});
+
+test('patchViewport clears _ignoreNextScrollEvent when fractional scrollTop did not actually change', () => {
+  // 258 * 16.8 = 4334.400000000001 (float64) vs Math.fround(4334.4) = 4334.39990234375 (Chromium float32)
+  const f32 = Math.fround(258 * 16.8);
+  const { term, vp, el } = makeFakeTerm({
+    offsetHeight: 622,
+    clientHeight: 622,
+    scrollHeight: 7000,
+    scrollTop: f32,
+    baseY: 275,
+    viewportY: 258,
+    rowHeight: 16.8,
+    float32Clamp: true,
+  });
+  TS.patchViewport(term);
+
+  vp._innerRefresh();
+  assert.strictEqual(el.scrollTop, f32);
+  assert.strictEqual(vp._ignoreNextScrollEvent, false, 'must not stay armed when scrollTop did not change');
+
+  // When scrollTop genuinely changes, _ignoreNextScrollEvent must stay true so xterm ignores its own programmatic scroll
+  term.buffer.active.viewportY = 260;
+  vp._innerRefresh();
+  assert.notStrictEqual(el.scrollTop, f32);
+  assert.strictEqual(vp._ignoreNextScrollEvent, true);
+});
+
+test('syncViewport returns false while hidden and resets stale state when visible', () => {
+  const { term, vp, el } = makeFakeTerm({ offsetParent: null, offsetHeight: 0 });
+  vp._ignoreNextScrollEvent = true;
+  assert.strictEqual(TS.syncViewport(term), false);
+
+  el.offsetParent = {};
+  el.offsetHeight = 700;
+  TS.patchViewport(term);
+  assert.strictEqual(TS.syncViewport(term), true);
+  assert.strictEqual(vp._lastRecordedViewportHeight, 700);
+});
+
+test('attachWheelBottomGuard scrolls to bottom when wheeling down at DOM bottom while viewportY < baseY', () => {
+  const listeners = new Map();
+  const host = {
+    addEventListener(ev, fn) { listeners.set(ev, fn); },
+    removeEventListener(ev, fn) { if (listeners.get(ev) === fn) listeners.delete(ev); },
+  };
+  const { term, getScrollToBottomCalls } = makeFakeTerm({
+    scrollTop: 3300,
+    scrollHeight: 4000,
+    clientHeight: 700,
+    baseY: 250,
+    viewportY: 200,
+  });
+  TS.patchViewport(term);
+  const cleanup = TS.attachWheelBottomGuard(term, host);
+
+  // Upward wheel must not jump to bottom
+  listeners.get('wheel')({ deltaY: -120 });
+  assert.strictEqual(getScrollToBottomCalls(), 0);
+
+  // Downward wheel at DOM bottom with viewportY < baseY jumps to bottom
+  listeners.get('wheel')({ deltaY: 120 });
+  assert.strictEqual(getScrollToBottomCalls(), 1);
+  assert.strictEqual(term.buffer.active.viewportY, 250);
+
+  cleanup();
+  assert.strictEqual(listeners.size, 0);
+});
+
+test('attachWheelBottomGuard ignores alternate screen and active mouse tracking', () => {
+  const listeners = new Map();
+  const host = { addEventListener(ev, fn) { listeners.set(ev, fn); }, removeEventListener() {} };
+
+  const alt = makeFakeTerm({ scrollTop: 3300, scrollHeight: 4000, clientHeight: 700, baseY: 250, viewportY: 200, bufType: 'alternate' });
+  TS.attachWheelBottomGuard(alt.term, host);
+  listeners.get('wheel')({ deltaY: 120 });
+  assert.strictEqual(alt.getScrollToBottomCalls(), 0);
+
+  const mouse = makeFakeTerm({ scrollTop: 3300, scrollHeight: 4000, clientHeight: 700, baseY: 250, viewportY: 200, mouseActive: true });
+  TS.attachWheelBottomGuard(mouse.term, host);
+  listeners.get('wheel')({ deltaY: 120 });
+  assert.strictEqual(mouse.getScrollToBottomCalls(), 0);
+});
+
+test('isShiftEnter and shouldSendNewlineOnShiftEnter', () => {
+  assert.strictEqual(TS.isShiftEnter({ key: 'Enter', shiftKey: true }), true);
+  assert.strictEqual(TS.isShiftEnter({ code: 'NumpadEnter', shiftKey: true }), true);
+  assert.strictEqual(TS.isShiftEnter({ key: 'Enter', shiftKey: false }), false);
+  assert.strictEqual(TS.isShiftEnter({ key: 'Enter', shiftKey: true, ctrlKey: true }), false);
+  assert.strictEqual(TS.isShiftEnter({ key: 'Enter', shiftKey: true, altKey: true }), false);
+  assert.strictEqual(TS.isShiftEnter({ key: 'Enter', shiftKey: true, metaKey: true }), false);
+  assert.strictEqual(TS.isShiftEnter({ key: 'Enter', shiftKey: true, isComposing: true }), false);
+  assert.strictEqual(TS.isShiftEnter({ key: 'Tab', shiftKey: true }), false);
+
+  assert.strictEqual(TS.shouldSendNewlineOnShiftEnter('claude', { modes: { bracketedPasteMode: false } }), true);
+  assert.strictEqual(TS.shouldSendNewlineOnShiftEnter('shell', { modes: { bracketedPasteMode: false } }), false);
+  assert.strictEqual(TS.shouldSendNewlineOnShiftEnter('shell', { modes: { bracketedPasteMode: true } }), true);
+  assert.strictEqual(TS.shouldSendNewlineOnShiftEnter('ssh', { modes: { bracketedPasteMode: true } }), true);
+});
