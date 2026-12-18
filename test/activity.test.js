@@ -160,3 +160,40 @@ test('preflight: no inventory read means the host list is unknown, not «all of 
   assert.ok(!r.lines.some((l) => /все из inventory/.test(l)));
   assert.ok(A.preflight({ mode: 'run' }, [], {}, null, 'x', 1e6).lines.some((l) => /Хостов: все из inventory/.test(l)));
 });
+
+test('notifications: do not spam done/ask on TUI redraws while waiting for user input, re-arm after lastInput', () => {
+  const base = { id: 'c1', kind: 'claude', title: 'claude · proj', alive: true, got: true, lastInput: 0 };
+  let mem = {};
+  // Busy for 10s, then idle -> single "done" notification
+  let r = A.transitions(mem, [{ ...base, lastOut: 1000 }], 1500); mem = r.next; assert.deepStrictEqual(r.events, []);
+  r = A.transitions(mem, [{ ...base, lastOut: 10000 }], 10500); mem = r.next; assert.deepStrictEqual(r.events, []);
+  r = A.transitions(mem, [{ ...base, lastOut: 10000 }], 15000); mem = r.next; assert.strictEqual(r.events.length, 1); assert.strictEqual(r.events[0].kind, 'done');
+
+  // TUI emits periodic redraws making busy->idle repeat without user input -> NO spam
+  r = A.transitions(mem, [{ ...base, lastOut: 20000 }], 21000); mem = r.next; assert.deepStrictEqual(r.events, []);
+  r = A.transitions(mem, [{ ...base, lastOut: 29000 }], 30000); mem = r.next; assert.deepStrictEqual(r.events, []);
+  r = A.transitions(mem, [{ ...base, lastOut: 29000 }], 35000); mem = r.next; assert.deepStrictEqual(r.events, []);
+
+  // Same for ask: fires once, flickering busy->ask without user input must NOT spam
+  r = A.transitions(mem, [{ ...base, lastOut: 40000, tail: 'Do you want to proceed?' }], 42000); mem = r.next;
+  assert.strictEqual(r.events.length, 1); assert.strictEqual(r.events[0].kind, 'ask');
+  r = A.transitions(mem, [{ ...base, lastOut: 45000, tail: 'Do you want to proceed?' }], 46000); mem = r.next; assert.deepStrictEqual(r.events, []);
+  r = A.transitions(mem, [{ ...base, lastOut: 45000, tail: 'Do you want to proceed?' }], 48000); mem = r.next; assert.deepStrictEqual(r.events, []);
+
+  // User sends input -> re-arms notifications for the next turn
+  const turn2 = { ...base, lastInput: 50000 };
+  r = A.transitions(mem, [{ ...turn2, lastOut: 50500, tail: 'Working...' }], 51000); mem = r.next; assert.deepStrictEqual(r.events, []);
+  r = A.transitions(mem, [{ ...turn2, lastOut: 59500, tail: 'Done.' }], 60000); mem = r.next; assert.deepStrictEqual(r.events, []);
+  r = A.transitions(mem, [{ ...turn2, lastOut: 59500, tail: 'Done.' }], 65000); mem = r.next;
+  assert.strictEqual(r.events.length, 1); assert.strictEqual(r.events[0].kind, 'done');
+});
+
+test('isVisibleOutput and isUserInput filter ANSI noise and terminal query replies', () => {
+  assert.strictEqual(A.isVisibleOutput('\x1b[?25h\x1b[0m\r\n'), false);
+  assert.strictEqual(A.isVisibleOutput('\x1b]0;Claude Code\x07'), false);
+  assert.strictEqual(A.isVisibleOutput('\x1b[32mOK\x1b[0m'), true);
+  assert.strictEqual(A.isUserInput('\x1b[12;40R'), false);
+  assert.strictEqual(A.isUserInput('\x1b[I'), false);
+  assert.strictEqual(A.isUserInput('\x1b[?1;2c'), false);
+  assert.strictEqual(A.isUserInput('y\r'), true);
+});

@@ -125,10 +125,15 @@ function createNotifier({
       note = new Notification({ title, body, silent, actions: [{ type: 'button', text: 'Отклонить' }], closeButtonText: 'Позже' });
       note.on('action', () => dispatch({ type: 'request', id: req, act: 'deny' }));
     } else {
-      note = new Notification({ title, body, silent, urgency: req ? 'critical' : 'normal' });
+      const opts = { title, body, silent, urgency: req ? 'critical' : 'normal' };
+      if (platform === 'linux' && n && n.persist) opts.timeoutType = 'never';
+      note = new Notification(opts);
     }
     note.on('click', () => dispatch(action || { type: 'show' }));
-    if (key) activeElectron.set(key, note);
+    if (key) {
+      note.on('close', () => { if (activeElectron.get(key) === note) activeElectron.delete(key); });
+      activeElectron.set(key, note);
+    }
     note.show();
     return note;
   }

@@ -143,3 +143,83 @@ test('monitoring: 2-stage fleet sweep, tabbed HTML report, memory.md and SVG cha
   assert.ok(MON.renderSparkline([25, 50]).includes('<polyline'));
   assert.ok(MON.renderSvgChart([{ name: 'CPU', points: [{ ts: 1000, value: 25 }, { ts: 2000, value: 50 }] }]).includes('<svg'));
 });
+
+test('monitoring: cleanGroupPath & buildCleanFolderTree collapse duplicate wrapper folders', () => {
+  assert.strictEqual(MON.cleanGroupPath('ai / ai / dev / ai_dev'), 'ai / dev / ai_dev');
+  assert.strictEqual(MON.cleanGroupPath(['nkc', 'NKC', 'nkc_prd']), 'nkc / nkc_prd');
+
+  const T = require('../src/core/tree');
+  const s = T.emptyState();
+  T.addHost(s, { alias: 'pg-01' });
+  T.addHost(s, { alias: 'loose-01' });
+  // Simulate legacy duplicated path ai -> ai -> dev -> ai_dev
+  T.addRef(s, T.ensurePath(s, ['ai', 'ai', 'dev', 'ai_dev']), 'pg-01');
+  const tree = MON.buildCleanFolderTree(s);
+  assert.strictEqual(tree.roots.length, 1);
+  assert.strictEqual(tree.roots[0].name, 'ai');
+  assert.strictEqual(tree.roots[0].children[0].name, 'dev');
+  assert.deepStrictEqual(tree.hostToPaths.get('pg-01'), ['ai / dev / ai_dev']);
+  assert.deepStrictEqual(tree.looseHosts, ['loose-01']);
+});
+
+test('monitoring: buildMonitoringCatalog unifies inventory, Prometheus, and Proxmox/vSphere origins', () => {
+  const T = require('../src/core/tree');
+  const s = T.emptyState();
+  T.addHost(s, { alias: 'web-01', hostName: '10.0.0.1', tags: ['prod'] });
+  T.addHost(s, { alias: 'db-01', hostName: '10.0.0.2', tags: [] });
+  T.addRef(s, T.ensurePath(s, ['it', 'it', 'prd']), 'web-01');
+  T.addRef(s, T.ensurePath(s, ['uni', 'db']), 'db-01');
+
+  const cat = MON.buildMonitoringCatalog({
+    hosts: s.hosts,
+    folders: s.folders,
+    root: s.root,
+    snapshots: {
+      'web-01': { host: 'web-01', status: 'ok', up: true, cpuPct: 15, ramPct: 40, diskMax: 50, promSourceId: 'p1', promInstance: '10.0.0.1:9100' },
+    },
+    promSources: [{ id: 'p1', kind: 'prometheus', name: 'IT' }],
+    promInstances: {
+      p1: [
+        { instance: '10.0.0.1:9100', nodename: 'web-01', job: 'node', up: true, cpuPct: 15, ramPct: 40, diskMax: 50 },
+        { instance: '10.0.0.1:9187', nodename: 'web-01', job: 'pg', up: true }, // duplicate exporter on same host
+        { instance: '10.0.0.99:9100', nodename: 'ext-prom-01', job: 'node', up: false },
+      ],
+    },
+    virtSources: [{ id: 'v1', kind: 'proxmox', name: 'gp-cluster' }],
+    virtVms: {
+      v1: [
+        { id: '101', name: 'db-01', status: 'running', node: 'pve1', vcpu: 4, cpuPct: 12, memBytes: 4e9, maxMemBytes: 8e9 },
+        { id: '102', name: 'pve-only-vm', status: 'stopped', node: 'pve2', vcpu: 2, cpuPct: 0, memBytes: 0, maxMemBytes: 4e9 },
+      ],
+    },
+  });
+
+  // 2 inventory + 1 prom-only + 1 pve-only = 4 unique items
+  assert.strictEqual(cat.items.length, 4);
+  const web = cat.byId.get('web-01');
+  assert.strictEqual(web.group, 'it / prd');
+  assert.deepStrictEqual(web.origins.map((o) => o.key), ['inventory', 'prom:p1']);
+
+  const db = cat.byId.get('db-01');
+  assert.deepStrictEqual(db.origins.map((o) => o.key), ['inventory', 'virt:v1']);
+  assert.strictEqual(db.snap.status, 'ok');
+  assert.strictEqual(db.snap.cpuPct, 12);
+
+  const extProm = cat.items.find((x) => x.name === 'ext-prom-01');
+  assert.strictEqual(extProm.inInventory, false);
+  assert.strictEqual(extProm.snap.status, 'down');
+  assert.deepStrictEqual(extProm.origins.map((o) => o.key), ['prom:p1']);
+
+  const extVm = cat.items.find((x) => x.name === 'pve-only-vm');
+  assert.strictEqual(extVm.inInventory, false);
+  assert.strictEqual(extVm.snap.status, 'down');
+  assert.deepStrictEqual(extVm.origins.map((o) => o.key), ['virt:v1']);
+
+  const pSrc = cat.sources.find((x) => x.key === 'prom:p1');
+  assert.strictEqual(pSrc.matched, 1);
+  assert.strictEqual(pSrc.onlyExternal, 1);
+  const vSrc = cat.sources.find((x) => x.key === 'virt:v1');
+  assert.strictEqual(vSrc.matched, 1);
+  assert.strictEqual(vSrc.onlyExternal, 1);
+  assert.deepStrictEqual(vSrc.nodes, ['pve1', 'pve2']);
+});

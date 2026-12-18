@@ -124,3 +124,13 @@ test('isWinInvalidPath: names a Windows checkout cannot create', () => {
   for (const p of ['d/UNI_PG: System.json', 'a?.yml', 'dir./x', 'trail ', 'x/nul.txt', 'COM1']) assert.equal(isWinInvalidPath(p), true, p);
   for (const p of ['d/UNI_PG - System.json', '.gitignore', 'console.log', 'inventories/uni/hosts']) assert.equal(isWinInvalidPath(p), false, p);
 });
+
+test('placeInventory avoids duplicate top-level folder when group matches inventory name', () => {
+  const s = T.emptyState();
+  T.addHost(s, { alias: 'srv-1' });
+  I.placeInventory(T, s, 'ai', { alias: 'srv-1', groupPaths: [['ai', 'dev', 'ai_dev']] });
+  const top = s.folders[s.root[0]];
+  assert.equal(top.name, 'ai');
+  const child = s.folders[top.items[0].id];
+  assert.equal(child.name, 'dev');
+});

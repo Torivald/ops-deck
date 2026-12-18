@@ -1002,6 +1002,378 @@ function renderSvgChart(seriesList, opts) {
   return '<svg viewBox="0 0 ' + w + ' ' + h + '" style="width:100%;height:' + h + 'px;display:block">' + grid + xLabels + paths + '</svg>';
 }
 
+/* ---------- 9. Clean Group Paths, Deduplicated Folder Tree & Unified Source-Aware Catalog ---------- */
+function cleanGroupPath(partsOrStr) {
+  const raw = Array.isArray(partsOrStr)
+    ? partsOrStr
+    : String(partsOrStr || '').split(/\s*\/\s*/);
+  const out = [];
+  for (const seg of raw) {
+    const s = String(seg || '').trim();
+    if (!s) continue;
+    if (out.length && out[out.length - 1].toLowerCase() === s.toLowerCase()) continue;
+    out.push(s);
+  }
+  return out.join(' / ');
+}
+
+function buildCleanFolderTree(state) {
+  const hostsObj = (state && state.hosts) || {};
+  const foldersObj = (state && state.folders) || {};
+  const rootIds = Array.isArray(state && state.root) ? state.root : [];
+  const hostToPaths = new Map();
+  const seenInTree = new Set();
+
+  const buildRaw = (fid, visited) => {
+    if (visited.has(fid)) return null;
+    const f = foldersObj[fid];
+    if (!f) return null;
+    const nextVisited = new Set(visited);
+    nextVisited.add(fid);
+    const directHosts = [];
+    const childNodes = [];
+    for (const it of (f.items || [])) {
+      if (it.t === 'h' && hostsObj[it.alias]) {
+        directHosts.push(it.alias);
+      } else if (it.t === 'f') {
+        const cn = buildRaw(it.id, nextVisited);
+        if (cn) childNodes.push(cn);
+      }
+    }
+    // Collapse redundant duplicate child wrapper folders (e.g. ai -> ai -> dev => ai -> dev).
+    const mergedDirect = new Set(directHosts);
+    const mergedChildren = [];
+    const sameNameQueue = [];
+    for (const cn of childNodes) {
+      if (cn.name.toLowerCase() === String(f.name || '').trim().toLowerCase()) sameNameQueue.push(cn);
+      else mergedChildren.push(cn);
+    }
+    while (sameNameQueue.length) {
+      const dup = sameNameQueue.shift();
+      for (const h of dup.hosts) mergedDirect.add(h);
+      for (const gc of dup.children) {
+        if (gc.name.toLowerCase() === String(f.name || '').trim().toLowerCase()) sameNameQueue.push(gc);
+        else mergedChildren.push(gc);
+      }
+    }
+    // Merge sibling children that ended up with the same name after collapsing.
+    const byName = new Map();
+    for (const cn of mergedChildren) {
+      const k = cn.name.toLowerCase();
+      if (!byName.has(k)) {
+        byName.set(k, cn);
+      } else {
+        const ex = byName.get(k);
+        ex.hosts = [...new Set([...ex.hosts, ...cn.hosts])];
+        ex.children = [...ex.children, ...cn.children];
+      }
+    }
+    return {
+      id: f.id,
+      name: String(f.name || '').trim() || 'Без имени',
+      hosts: [...mergedDirect].sort(),
+      children: [...byName.values()].sort((a, b) => a.name.localeCompare(b.name)),
+    };
+  };
+
+  const finalize = (node, prefixParts) => {
+    const segs = [...prefixParts, node.name];
+    const path = cleanGroupPath(segs);
+    const allSet = new Set(node.hosts);
+    const children = [];
+    for (const ch of node.children) {
+      const fin = finalize(ch, segs);
+      if (fin && fin.allHosts.length) {
+        children.push(fin);
+        for (const h of fin.allHosts) allSet.add(h);
+      }
+    }
+    for (const h of node.hosts) {
+      seenInTree.add(h);
+      if (!hostToPaths.has(h)) hostToPaths.set(h, []);
+      const arr = hostToPaths.get(h);
+      if (!arr.includes(path)) arr.push(path);
+    }
+    return {
+      id: node.id,
+      name: node.name,
+      path,
+      hosts: node.hosts,
+      allHosts: [...allSet].sort(),
+      children,
+    };
+  };
+
+  const rawRoots = [];
+  for (const id of rootIds) {
+    const rn = buildRaw(id, new Set());
+    if (rn) rawRoots.push(rn);
+  }
+  const roots = [];
+  for (const rn of rawRoots) {
+    const fin = finalize(rn, []);
+    if (fin && fin.allHosts.length) roots.push(fin);
+  }
+  roots.sort((a, b) => a.name.localeCompare(b.name));
+  const looseHosts = Object.keys(hostsObj).filter((a) => !seenInTree.has(a)).sort();
+  return { roots, hostToPaths, looseHosts };
+}
+
+function originMeta(kind, id, name) {
+  if (kind === 'inventory') return { key: 'inventory', kind: 'inventory', sourceId: 'inventory', label: 'Инвентори (SSH)', shortLabel: 'Инвентори' };
+  if (kind === 'prometheus') return { key: 'prom:' + id, kind: 'prometheus', sourceId: id, label: 'Prometheus: ' + name, shortLabel: 'Prom: ' + name };
+  if (kind === 'alertmanager') return { key: 'am:' + id, kind: 'alertmanager', sourceId: id, label: 'Alertmanager: ' + name, shortLabel: 'AM: ' + name };
+  if (kind === 'proxmox') return { key: 'virt:' + id, kind: 'proxmox', sourceId: id, label: 'Proxmox: ' + name, shortLabel: 'PVE: ' + name };
+  if (kind === 'vsphere') return { key: 'virt:' + id, kind: 'vsphere', sourceId: id, label: 'vSphere: ' + name, shortLabel: 'vSphere: ' + name };
+  return { key: 'virt:' + id, kind: kind || 'generic', sourceId: id, label: 'API: ' + name, shortLabel: 'API: ' + name };
+}
+
+function isVirtRunning(status) {
+  const s = String(status || '').toLowerCase();
+  return s === 'running' || s === 'powered_on' || s === 'online' || s === 'up' || s === 'ok';
+}
+
+function buildMonitoringCatalog({ hosts, folders, root, snapshots, promSources, promInstances, virtSources, virtVms }) {
+  const hostsObj = hosts || {};
+  const snapsObj = snapshots || {};
+  const tree = buildCleanFolderTree({ hosts: hostsObj, folders: folders || {}, root: root || [] });
+  const items = [];
+  const byId = new Map();
+  const invAliases = Object.keys(hostsObj).sort();
+
+  const addOrigin = (item, orig) => {
+    if (!item.origins.some((o) => o.key === orig.key)) item.origins.push(orig);
+  };
+
+  // 1. Inventory (SSH) hosts
+  const invOrigin = originMeta('inventory', 'inventory', 'Инвентори');
+  for (const al of invAliases) {
+    const hRec = hostsObj[al] || {};
+    const hGroups = tree.hostToPaths.get(al) || ['Без группы'];
+    const rawSnap = snapsObj[al] || {};
+    const snap = {
+      host: al,
+      status: rawSnap.status || 'unknown',
+      up: rawSnap.up !== undefined ? rawSnap.up : null,
+      cpuPct: rawSnap.cpuPct !== undefined ? rawSnap.cpuPct : null,
+      ramPct: rawSnap.ramPct !== undefined ? rawSnap.ramPct : null,
+      diskMax: rawSnap.diskMax !== undefined ? rawSnap.diskMax : null,
+      load1: rawSnap.load1 !== undefined ? rawSnap.load1 : null,
+      roles: Array.isArray(rawSnap.roles) ? rawSnap.roles : [],
+      problems: Array.isArray(rawSnap.problems) ? rawSnap.problems : [],
+      disks: Array.isArray(rawSnap.disks) ? rawSnap.disks : [],
+      containers: Array.isArray(rawSnap.containers) ? rawSnap.containers : [],
+      stage2: rawSnap.stage2 || null,
+      source: rawSnap.source || 'inventory',
+      promSourceId: rawSnap.promSourceId || '',
+      promInstance: rawSnap.promInstance || '',
+      checkedAt: rawSnap.checkedAt || 0,
+      virt: rawSnap.virt || null,
+    };
+    const item = {
+      id: al,
+      name: al,
+      inInventory: true,
+      sshAlias: al,
+      hostName: hRec.hostName || hRec.ip || '',
+      isProd: !!(hRec.tags || []).includes('prod'),
+      group: hGroups[0],
+      groups: hGroups,
+      origins: [invOrigin],
+      snap,
+      virt: rawSnap.virt || null,
+    };
+    items.push(item);
+    byId.set(al, item);
+  }
+
+  // 2. Prometheus sources (matched inventory hosts + discovered external targets)
+  const sources = [];
+  sources.push({
+    ...invOrigin,
+    total: invAliases.length,
+    matched: invAliases.length,
+    onlyExternal: 0,
+    checked: items.filter((x) => x.snap.status !== 'unknown').length,
+    problems: items.filter((x) => x.snap.status === 'down' || x.snap.status === 'critical' || x.snap.status === 'warning').length,
+  });
+
+  for (const src of (promSources || [])) {
+    if (src.kind !== 'prometheus') continue;
+    const orig = originMeta('prometheus', src.id, src.name || src.id);
+    const rawList = (promInstances && promInstances[src.id]) || [];
+    // Group scrape targets by normalized host so multiple exporters on one host do not duplicate cards.
+    const groupedTargets = new Map();
+    for (const t of rawList) {
+      const base = stripPort(t.nodename || t.instance) || String(t.instance || '');
+      if (!base) continue;
+      const cur = groupedTargets.get(base);
+      const hasNodeMetrics = t.cpuPct != null || t.ramPct != null || t.diskMax != null;
+      if (!cur || (hasNodeMetrics && !(cur.cpuPct != null || cur.ramPct != null || cur.diskMax != null))) {
+        groupedTargets.set(base, { ...t, base });
+      } else if (cur && t.up === false && cur.up !== false) {
+        cur.up = false;
+      }
+    }
+
+    const matchedIds = new Set();
+    const externalItems = [];
+    for (const t of groupedTargets.values()) {
+      const matchedAlias = invAliases.find((al) => matchHostInstance(al, hostsObj[al], [t])) || '';
+      if (matchedAlias && byId.has(matchedAlias)) {
+        const it = byId.get(matchedAlias);
+        addOrigin(it, orig);
+        if (!it.snap.promSourceId) {
+          it.snap.promSourceId = src.id;
+          it.snap.promInstance = t.instance;
+        }
+        matchedIds.add(matchedAlias);
+      } else {
+        const extId = 'prom:' + src.id + ':' + t.base;
+        const cpuPct = t.cpuPct !== undefined ? t.cpuPct : null;
+        const ramPct = t.ramPct !== undefined ? t.ramPct : null;
+        const diskMax = t.diskMax !== undefined ? t.diskMax : null;
+        const load1 = t.load1 !== undefined ? t.load1 : null;
+        const up = t.up !== false;
+        const status = !up ? 'down' : ((diskMax >= 95 || ramPct >= 92) ? 'critical' : (diskMax >= 85 || ramPct >= 85 || cpuPct >= 90) ? 'warning' : 'ok');
+        const problems = [];
+        if (!up) problems.push({ level: 'error', text: 'Таргет недоступен в ' + orig.label + ' (up == 0)' });
+        else {
+          if (diskMax != null && diskMax >= 95) problems.push({ level: 'error', text: 'Диск ' + diskMax + '%' });
+          else if (diskMax != null && diskMax >= 85) problems.push({ level: 'warn', text: 'Диск ' + diskMax + '%' });
+          if (ramPct != null && ramPct >= 92) problems.push({ level: 'error', text: 'RAM ' + ramPct + '%' });
+          else if (ramPct != null && ramPct >= 85) problems.push({ level: 'warn', text: 'RAM ' + ramPct + '%' });
+          if (cpuPct != null && cpuPct >= 90) problems.push({ level: 'warn', text: 'CPU ' + cpuPct + '%' });
+        }
+        const grp = t.job ? (orig.label + ' / ' + t.job) : orig.label;
+        const ext = {
+          id: extId,
+          name: t.nodename || t.base || t.instance,
+          inInventory: false,
+          sshAlias: '',
+          hostName: t.instance || t.base,
+          isProd: /\b(prod|prd)\b/i.test(t.nodename || t.base || t.job || ''),
+          group: grp,
+          groups: [grp],
+          origins: [orig],
+          snap: {
+            host: t.nodename || t.base || t.instance,
+            status, up, cpuPct, ramPct, diskMax, load1,
+            roles: t.job ? [t.job] : [],
+            problems,
+            disks: [], containers: [], stage2: null,
+            source: 'prometheus',
+            promSourceId: src.id,
+            promInstance: t.instance,
+            checkedAt: t.checkedAt || 0,
+          },
+          virt: null,
+        };
+        items.push(ext);
+        byId.set(extId, ext);
+        externalItems.push(ext);
+      }
+    }
+
+    const total = matchedIds.size + externalItems.length;
+    const allForSrc = [...[...matchedIds].map((id) => byId.get(id)), ...externalItems];
+    sources.push({
+      ...orig,
+      total,
+      rawTargets: rawList.length,
+      matched: matchedIds.size,
+      onlyExternal: externalItems.length,
+      checked: allForSrc.filter((x) => x.snap.status !== 'unknown').length,
+      problems: allForSrc.filter((x) => x.snap.status === 'down' || x.snap.status === 'critical' || x.snap.status === 'warning').length,
+    });
+  }
+
+  // 3. Virtualization sources (Proxmox VE / VMware vSphere / Generic)
+  for (const vsrc of (virtSources || [])) {
+    const orig = originMeta(vsrc.kind, vsrc.id, vsrc.name || vsrc.id);
+    const vms = (virtVms && virtVms[vsrc.id]) || [];
+    const matchedIds = new Set();
+    const externalItems = [];
+    for (const vm of vms) {
+      const vmWithSrc = { ...vm, sourceId: vsrc.id, sourceName: vsrc.name || vsrc.id, kind: vsrc.kind };
+      // Try matching against existing items (inventory first, then prometheus-discovered)
+      let hit = null;
+      for (const it of items) {
+        if (findVirtVm([vmWithSrc], it.name, { hostName: it.hostName })) { hit = it; break; }
+      }
+      const running = isVirtRunning(vm.status);
+      const vmRamPct = vm.maxMemBytes > 0 && vm.memBytes > 0 ? +((vm.memBytes / vm.maxMemBytes) * 100).toFixed(1) : null;
+      if (hit) {
+        addOrigin(hit, orig);
+        hit.virt = vmWithSrc;
+        hit.snap.virt = vmWithSrc;
+        if (hit.snap.cpuPct == null && vm.cpuPct != null) hit.snap.cpuPct = vm.cpuPct;
+        if (hit.snap.ramPct == null && vmRamPct != null) hit.snap.ramPct = vmRamPct;
+        if (hit.snap.status === 'unknown') {
+          hit.snap.up = running;
+          hit.snap.status = running ? 'ok' : 'down';
+          if (!running) hit.snap.problems = [{ level: 'error', text: 'ВМ остановлена в ' + orig.label + ' (' + (vm.status || 'stopped') + ')' }];
+        }
+        matchedIds.add(hit.id);
+      } else {
+        const extId = 'virt:' + vsrc.id + ':' + (vm.id || vm.name);
+        const grp = vm.node ? (orig.label + ' / ' + vm.node) : orig.label;
+        const status = running ? ((vmRamPct != null && vmRamPct >= 92) ? 'critical' : (vmRamPct != null && vmRamPct >= 85 || (vm.cpuPct != null && vm.cpuPct >= 90)) ? 'warning' : 'ok') : 'down';
+        const problems = [];
+        if (!running) problems.push({ level: 'error', text: 'ВМ остановлена (' + (vm.status || 'stopped') + ')' });
+        if (vmRamPct != null && vmRamPct >= 85) problems.push({ level: vmRamPct >= 92 ? 'error' : 'warn', text: 'RAM ' + vmRamPct + '%' });
+        if (vm.cpuPct != null && vm.cpuPct >= 90) problems.push({ level: 'warn', text: 'CPU ' + vm.cpuPct + '%' });
+        const ext = {
+          id: extId,
+          name: vm.name || ('vm-' + vm.id),
+          inInventory: false,
+          sshAlias: '',
+          hostName: vm.node ? ('node: ' + vm.node + (vm.id ? ' · #' + vm.id : '')) : (vm.id ? '#' + vm.id : ''),
+          isProd: /\b(prod|prd)\b/i.test(vm.name || ''),
+          group: grp,
+          groups: [grp],
+          origins: [orig],
+          snap: {
+            host: vm.name || ('vm-' + vm.id),
+            status,
+            up: running,
+            cpuPct: vm.cpuPct,
+            ramPct: vmRamPct,
+            diskMax: null,
+            load1: null,
+            roles: [vsrc.kind, ...(vm.node ? [vm.node] : [])],
+            problems,
+            disks: [], containers: [], stage2: null,
+            source: vsrc.kind,
+            virt: vmWithSrc,
+            checkedAt: Date.now(),
+          },
+          virt: vmWithSrc,
+        };
+        items.push(ext);
+        byId.set(extId, ext);
+        externalItems.push(ext);
+      }
+    }
+
+    const allForSrc = [...[...matchedIds].map((id) => byId.get(id)), ...externalItems];
+    sources.push({
+      ...orig,
+      total: allForSrc.length,
+      matched: matchedIds.size,
+      onlyExternal: externalItems.length,
+      checked: allForSrc.length,
+      problems: allForSrc.filter((x) => x.snap.status === 'down' || x.snap.status === 'critical' || x.snap.status === 'warning').length,
+      nodes: [...new Set(vms.map((v) => v.node).filter(Boolean))].sort(),
+    });
+  }
+
+  for (const it of items) {
+    it.primaryOrigin = it.origins[0] || invOrigin;
+  }
+  return { items, byId, folderTree: tree, sources };
+}
+
 module.exports = {
   SECRET_PATH,
   PROMQL_PRESETS,
@@ -1040,4 +1412,9 @@ module.exports = {
   renderInfraMemoryMd,
   renderSparkline,
   renderSvgChart,
+  cleanGroupPath,
+  buildCleanFolderTree,
+  originMeta,
+  isVirtRunning,
+  buildMonitoringCatalog,
 };

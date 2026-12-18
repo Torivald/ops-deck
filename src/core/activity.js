@@ -2,22 +2,59 @@
 // Pure helpers: notifications about sessions, the action journal, and the pre-run check screen.
 const WT = require('./worktree.js');
 
+// Strip ANSI/OSC/DCS escape sequences and control chars to tell real terminal output from TUI cursor/title refreshes.
+function isVisibleOutput(chunk) {
+  const s = String(chunk || '')
+    .replace(/\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b[PX^_][\s\S]*?\x1b\\/g, '')
+    .replace(/\x1b\[[0-9;?]*[ -/]*[@-~]/g, '')
+    .replace(/\x1b[@-Z\\-_]/g, '')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .trim();
+  return s.length > 0;
+}
+// Ignore automatic terminal query/focus replies (CPR, DA, focus in/out, OSC color reports) when tracking user input.
+function isUserInput(chunk) {
+  const s = String(chunk || '')
+    .replace(/\x1b\[\d+;\d+R/g, '')
+    .replace(/\x1b\[[?>=]?[\d;]*c/g, '')
+    .replace(/\x1b\[[IO]/g, '')
+    .replace(/\x1b\]1[01];[^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+  return s.length > 0;
+}
+
 // ---- 1. notifications -------------------------------------------------------------------------
-// prev: {id: {state, busySince}}, returns the events to notify about and the new memory.
+// prev: {id: {state, busySince, notifiedDone, notifiedAsk, notifiedInputAt}}, returns the events to notify about and the new memory.
 // Only claude tabs notify: «ждёт вашего ответа» (needs a click) and «закончил» (was busy for a while, now idle).
+// Once a wait notification fires for the current user turn (tab.lastInput), it will not repeat even if the TUI redraws
+// until the user actually sends new input into the tab.
 function transitions(prev, tabs, now) {
   const t = now || Date.now(); const next = {}; const events = [];
   for (const tab of tabs || []) {
     const st = WT.sessionState(tab, t).id; const old = (prev || {})[tab.id] || {};
+    const inputAt = Number(tab.lastInput) || 0;
+    const newTurn = old.notifiedInputAt !== undefined && inputAt > old.notifiedInputAt;
+    let notifiedDone = newTurn ? false : !!old.notifiedDone;
+    let notifiedAsk = newTurn ? false : !!old.notifiedAsk;
+    let notifiedInputAt = newTurn ? undefined : old.notifiedInputAt;
     let busySince = old.busySince || 0;
     if (st === 'busy') busySince = busySince || t; else if (st !== 'idle') busySince = 0;
     if (tab.kind === 'claude') {
-      if (st === 'ask' && old.state !== 'ask') events.push({ id: tab.id, title: tab.title, kind: 'ask', text: 'ждёт вашего ответа' });
-      else if (st === 'idle' && old.state === 'busy' && old.busySince && t - old.busySince >= 8000) events.push({ id: tab.id, title: tab.title, kind: 'done', text: 'закончил и ждёт ввода' });
-      else if (st === 'done' && old.state && old.state !== 'done') events.push({ id: tab.id, title: tab.title, kind: 'exit', text: 'сессия завершилась' });
+      if (st === 'ask' && old.state !== 'ask' && !notifiedAsk) {
+        events.push({ id: tab.id, title: tab.title, kind: 'ask', text: 'ждёт вашего ответа' });
+        notifiedAsk = true;
+        notifiedDone = true;
+        notifiedInputAt = inputAt;
+      } else if (st === 'idle' && old.state === 'busy' && old.busySince && t - old.busySince >= 8000 && !notifiedDone) {
+        events.push({ id: tab.id, title: tab.title, kind: 'done', text: 'закончил и ждёт ввода' });
+        notifiedDone = true;
+        notifiedInputAt = inputAt;
+      } else if (st === 'done' && old.state && old.state !== 'done') {
+        events.push({ id: tab.id, title: tab.title, kind: 'exit', text: 'сессия завершилась' });
+      }
     }
     if (st === 'idle' && old.state === 'busy') busySince = 0;
-    next[tab.id] = { state: st, busySince };
+    next[tab.id] = { state: st, busySince, notifiedDone, notifiedAsk, notifiedInputAt };
   }
   return { events, next };
 }
@@ -93,4 +130,4 @@ function searchNotes(hosts, q) {
   return Object.entries(hosts || {}).filter(([, h]) => h.notes && (String(h.notes.text || '') + ' ' + (h.notes.items || []).map((i) => i.t).join(' ')).toLowerCase().includes(q)).map(([a]) => a);
 }
 
-module.exports = { transitions, badge, parseJournal, filterJournal, journalReport, preflight, noteSummary, cleanNotes, searchNotes };
+module.exports = { transitions, badge, isVisibleOutput, isUserInput, parseJournal, filterJournal, journalReport, preflight, noteSummary, cleanNotes, searchNotes };

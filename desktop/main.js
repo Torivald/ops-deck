@@ -236,8 +236,13 @@ ipcMain.handle('notify', (_e, n) => wrap(async () => {
   if (!Notification.isSupported()) throw new Error('уведомления не поддерживаются системой');
   const key = n && n.tag ? String((n.group || 'ops-deck') + ':' + n.tag) : '';
   if (key && activeMainNotes.has(key)) { try { activeMainNotes.get(key).close(); } catch (er) { /* ignore */ } activeMainNotes.delete(key); }
-  const note = new Notification({ title: (n && n.title) || 'Ops Deck', body: (n && n.body) || '', silent: !!(n && n.silent) });
-  if (key) activeMainNotes.set(key, note);
+  const nOpts = { title: (n && n.title) || 'Ops Deck', body: (n && n.body) || '', silent: !!(n && n.silent) };
+  if (process.platform === 'linux' && n && n.persist) nOpts.timeoutType = 'never';
+  const note = new Notification(nOpts);
+  if (key) {
+    note.on('close', () => { if (activeMainNotes.get(key) === note) activeMainNotes.delete(key); });
+    activeMainNotes.set(key, note);
+  }
   note.show();
 }));
 ipcMain.handle('notify:close', (_e, o) => wrap(async () => {

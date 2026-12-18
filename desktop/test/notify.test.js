@@ -120,3 +120,16 @@ test('non-win32 notifier replaces existing notification by (group, tag) and clos
   assert.equal(instances[1].closed, 1);
   assert.deepStrictEqual(notifier._state(), { electron: 0, winrt: 0 });
 });
+
+test('linux notifier passes timeoutType never when persist is set and clears state on user close', async () => {
+  const { FakeNotification, instances } = makeFakeNotification();
+  const notifier = N.createNotifier({ Notification: FakeNotification, platform: 'linux', linkFor: DL.linkFor });
+
+  await notifier.show({ title: 'Ops Deck · claude', body: 'Claude закончил и ждёт ввода', tag: 'tab-1', group: 'claude-tab', persist: true });
+  assert.equal(instances.length, 1);
+  assert.equal(instances[0].opts.timeoutType, 'never');
+  assert.deepStrictEqual(notifier._state(), { electron: 1, winrt: 0 });
+
+  instances[0].emit('close');
+  assert.deepStrictEqual(notifier._state(), { electron: 0, winrt: 0 });
+});

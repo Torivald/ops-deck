@@ -101,7 +101,10 @@ function placeIntoTree(T, s, hosts, { byGroup = true } = {}) {
 // `place(h)` of the importer is used for records; this helper is only the folder part.
 function placeInventory(T, s, inventory, h) {
   const paths = h.groupPaths && h.groupPaths.length ? h.groupPaths : [[]];
-  for (const p of paths) T.addRef(s, T.ensurePath(s, [inventory, ...p]), h.alias);
+  for (const p of paths) {
+    const segs = p.length && String(p[0]).toLowerCase() === String(inventory).toLowerCase() ? p : [inventory, ...p];
+    T.addRef(s, T.ensurePath(s, segs), h.alias);
+  }
 }
 
 const SKIP_DIRS = /^(\.|group_vars$|host_vars$|roles$|playbooks?$|node_modules$|templates?$|files$|molecule$|library$|plugins$|vars$|tasks$|handlers$)/i;

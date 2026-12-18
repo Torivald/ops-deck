@@ -676,7 +676,10 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     try { p = desktop.pty.spawn(at.file, at.args, opts); } catch (e) { if (permHint(e)) { term.write('\r\n\x1b[31m' + e.message + '\x1b[0m\r\n'); tab.alive = false; renderTabs(); return; } term.write('\x1b[90m[spawn ' + at.file + ': ' + e.message + ']\x1b[0m\r\n'); return next(); }
     tab.pty = p;
     p.onData((d) => {
-      tab.got = true; tab.lastOut = Date.now(); tab.tail = ((tab.tail || '') + d.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')).slice(-600); term.write(d);
+      const first = !tab.got;
+      tab.got = true;
+      if (first || tab.kind !== 'claude' || ACT.isVisibleOutput(d)) tab.lastOut = Date.now();
+      tab.tail = ((tab.tail || '') + d.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')).slice(-600); term.write(d);
       if (tab.sshAlias && cfg().sessionLog) logSession(tab, d);
       if (tab.sshAlias && !tab.resolveAsked) {
         tab.buf = ((tab.buf || '') + d).slice(-800);
@@ -699,6 +702,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
   }) : null;
   term.onData((d) => {
     if (cmdTracker) cmdTracker.feed(d);
+    if (tab.kind === 'claude' && ACT.isUserInput(d)) { tab.lastInput = Date.now(); closeTabNotification(tab.id); }
     if (tab.alive && tab.pty) tab.pty.write(d).catch(() => {});
   });
   term.onResize(({ cols, rows }) => { if (tab.alive && tab.pty) tab.pty.resize(cols, rows).catch(() => {}); });
@@ -717,6 +721,7 @@ function showTab(tab) {
   $('empty').style.display = tab ? 'none' : 'flex';
   renderTabs();
   if (tab) {
+    if (document.hasFocus()) closeTabNotification(tab.id);
     requestAnimationFrame(() => fitTab(tab));
     setTimeout(() => { fitTab(tab); try { tab.term.focus(); } catch (e) { /* hidden */ } }, 30);
   }
@@ -732,6 +737,7 @@ function activate(tab) {
   showTab(tab);
 }
 function closeTab(tab) {
+  closeTabNotification(tab.id);
   if (tab.logBuf) flushLog(tab);
   if (tab._cleanupSel) { try { tab._cleanupSel(); } catch (e) { /* ignore */ } }
   if (tab.alive && tab.pty) tab.pty.kill().catch(() => {});
@@ -4182,6 +4188,18 @@ function claudeMoreMenu() {
 }
 /* ---------- notifications, action journal, host diagnostics, notes, comparison ---------- */
 const notifyMem = { m: {} };
+const TAB_NOTIFY_GROUP = 'claude-tab';
+const activeTabNotes = new Set();
+function closeTabNotification(tabId) {
+  if (!tabId || !activeTabNotes.has(tabId)) return;
+  activeTabNotes.delete(tabId);
+  const tag = 'tab-' + tabId;
+  if (hasShell() && desktop.shell.closeNotify) desktop.shell.closeNotify({ tag, group: TAB_NOTIFY_GROUP }).catch(() => {});
+  else if (desktop && desktop.notification && desktop.notification.close) desktop.notification.close({ tag, group: TAB_NOTIFY_GROUP }).catch(() => {});
+}
+window.addEventListener('focus', () => {
+  if (activeTab && activeTab.kind === 'claude') closeTabNotification(activeTab.id);
+});
 function notifyTick() {
   const live = tabs.filter((t) => t.kind !== 'web');
   const r = ACT.transitions(notifyMem.m, live); notifyMem.m = r.next;
@@ -4192,8 +4210,26 @@ function notifyTick() {
     const t = tabs.find((x) => x.id === ev.id); if (!t) continue;
     const here = document.hasFocus() && activeTab === t;
     if (here && ev.kind !== 'exit') continue;
-    if (document.hasFocus()) note(ev.title + ': ' + ev.text, 7000);
-    else { try { const n = new Notification('Ops Deck · ' + ev.title, { body: 'Claude ' + ev.text, tag: 'opsdeck-tab-' + ev.id }); n.onclick = () => { try { window.focus(); } catch (e) { /* ignore */ } activate(t); }; } catch (e) { /* notifications unavailable */ } }
+    if (document.hasFocus()) { note(ev.title + ': ' + ev.text, 7000); continue; }
+    const nOpts = {
+      title: 'Ops Deck · ' + ev.title,
+      body: 'Claude ' + ev.text,
+      tag: 'tab-' + ev.id,
+      group: TAB_NOTIFY_GROUP,
+      persist: ev.kind !== 'exit',
+      action: { type: 'tab', id: ev.id },
+    };
+    activeTabNotes.add(ev.id);
+    if (hasShell() && desktop.shell.notify) {
+      desktop.shell.notify(nOpts).catch(() => {});
+    } else if (desktop && desktop.notification && desktop.notification.show) {
+      desktop.notification.show(nOpts).catch(() => {});
+    } else {
+      try {
+        const n = new Notification(nOpts.title, { body: nOpts.body, tag: 'opsdeck-tab-' + ev.id });
+        n.onclick = () => { try { window.focus(); } catch (e) { /* ignore */ } activate(t); };
+      } catch (e) { /* notifications unavailable */ }
+    }
   }
 }
 const maskLines = (t0) => { const t = HD.maskText(t0); const bad = new Set(ED.findSecrets(t).map((x) => x.line)); return String(t).split('\n').map((l, i) => (bad.has(i + 1) ? '<строка со значением секрета скрыта>' : l)).join('\n'); };
@@ -6872,8 +6908,11 @@ const monRuntime = {
   counters: {},        // host -> prev node_exporter counters
   cadCounters: {},     // host -> prev cAdvisor counters
   cadContainers: {},   // host -> cAdvisor containers array
-  promInstances: {},   // promId -> [{ instance, nodename }]
+  promInstances: {},   // promId -> [{ instance, nodename, job, up, cpuPct, ramPct, diskMax, load1, checkedAt }]
+  promAlertsBySrc: {}, // srcId -> alerts[]
   promAlerts: [],
+  virtVms: {},         // virtId -> parsed VMs[]
+  sourceStats: {},     // srcId -> { ok, error, checkedAt, ... }
   localAlerts: [],
   ruleState: {},
   lastSweep: null,     // { title, group, at, results[] }
@@ -6902,28 +6941,33 @@ function monCfg() {
   return c.monitoring;
 }
 function hostGroupsMap() {
-  const map = new Map();
-  const walk = (fid, prefix) => {
-    const f = (state.folders || {})[fid]; if (!f) return;
-    const gName = prefix ? (prefix + ' / ' + f.name) : f.name;
-    for (const it of (f.items || [])) {
-      if (it.t === 'h') {
-        if (!map.has(it.alias)) map.set(it.alias, []);
-        map.get(it.alias).push(gName);
-      } else if (it.t === 'f') walk(it.id, gName);
-    }
-  };
-  for (const id of (state.root || [])) walk(id, '');
-  return map;
+  return MON.buildCleanFolderTree(state).hostToPaths;
+}
+function monCatalog() {
+  const mc = monCfg();
+  return MON.buildMonitoringCatalog({
+    hosts: state.hosts || {},
+    folders: state.folders || {},
+    root: state.root || [],
+    snapshots: monRuntime.snapshots,
+    promSources: mc.sources || [],
+    promInstances: monRuntime.promInstances,
+    virtSources: mc.virtSources || [],
+    virtVms: monRuntime.virtVms,
+  });
 }
 function monAllAlerts() {
   const now = Date.now();
   const sils = (monCfg().silences || []).filter((s) => !s.until || s.until > now);
   const merged = [];
-  for (const a of monRuntime.localAlerts) merged.push({ ...a, silenced: MON.isSilenced(a.id, sils, now) });
+  for (const a of monRuntime.localAlerts) {
+    merged.push({ ...a, sourceKey: 'inventory', sourceLabel: 'Инвентори (локальные правила)', silenced: MON.isSilenced(a.id, sils, now) });
+  }
   for (const a of monRuntime.promAlerts) {
     const hostMatch = Object.keys(state.hosts || {}).find((al) => MON.matchHostInstance(al, state.hosts[al], [a.instance])) || '';
-    merged.push({ ...a, host: hostMatch || a.instance, isProd: !!(hostMatch && state.hosts[hostMatch] && (state.hosts[hostMatch].tags || []).includes('prod')), silenced: MON.isSilenced(a.id, sils, now) });
+    const sk = a.sourceKey || (a.source === 'alertmanager' ? 'am:' + (a.sourceId || a.sourceName || 'am') : 'prom:' + (a.sourceId || a.sourceName || 'prom'));
+    const sl = a.sourceLabel || ((a.source === 'alertmanager' ? 'Alertmanager: ' : 'Prometheus: ') + (a.sourceName || a.source));
+    merged.push({ ...a, sourceKey: sk, sourceLabel: sl, host: hostMatch || a.instance, isProd: !!(hostMatch && state.hosts[hostMatch] && (state.hosts[hostMatch].tags || []).includes('prod')), silenced: MON.isSilenced(a.id, sils, now) });
   }
   return merged;
 }
@@ -6952,6 +6996,9 @@ async function loadMonCache() {
     if (j && typeof j === 'object') {
       if (j.history && typeof j.history === 'object') monRuntime.history = j.history;
       if (j.snapshots && typeof j.snapshots === 'object') monRuntime.snapshots = j.snapshots;
+      if (j.promInstances && typeof j.promInstances === 'object') monRuntime.promInstances = j.promInstances;
+      if (j.virtVms && typeof j.virtVms === 'object') monRuntime.virtVms = j.virtVms;
+      if (j.sourceStats && typeof j.sourceStats === 'object') monRuntime.sourceStats = j.sourceStats;
     }
   } catch (e) { /* fresh cache */ }
 }
@@ -6959,7 +7006,14 @@ function scheduleMonCacheSave() {
   clearTimeout(monRuntime.cacheTimer);
   monRuntime.cacheTimer = setTimeout(async () => {
     try {
-      await desktop.fs.writeFile(MON_CACHE_FILE, JSON.stringify({ savedAt: Date.now(), history: monRuntime.history, snapshots: monRuntime.snapshots }), 'utf8');
+      await desktop.fs.writeFile(MON_CACHE_FILE, JSON.stringify({
+        savedAt: Date.now(),
+        history: monRuntime.history,
+        snapshots: monRuntime.snapshots,
+        promInstances: monRuntime.promInstances,
+        virtVms: monRuntime.virtVms,
+        sourceStats: monRuntime.sourceStats,
+      }), 'utf8');
     } catch (e) { /* ignore */ }
   }, 5000);
 }
@@ -6992,14 +7046,15 @@ async function monHttp(src, method, fullUrl, opts = {}) {
   }
   return secretHttpRetryCert(src, method, fullUrl, { headers, timeout: opts.timeout || 20, body: opts.body });
 }
-async function pollPrometheusSources() {
+async function pollPrometheusSources(onlySrcId) {
   const mc = monCfg();
-  const proms = mc.sources.filter((s) => s.enabled !== false && s.kind === 'prometheus' && s.url);
-  const ams = mc.sources.filter((s) => s.enabled !== false && s.kind === 'alertmanager' && s.url);
+  const proms = mc.sources.filter((s) => s.enabled !== false && s.kind === 'prometheus' && s.url && (!onlySrcId || s.id === onlySrcId));
+  const ams = mc.sources.filter((s) => s.enabled !== false && s.kind === 'alertmanager' && s.url && (!onlySrcId || s.id === onlySrcId));
   if (!proms.length && !ams.length) return;
-  const alerts = [];
   const gMap = hostGroupsMap();
   const now = Date.now();
+  const activeSrcIds = new Set(mc.sources.map((s) => s.id));
+  for (const k of Object.keys(monRuntime.promAlertsBySrc)) if (!activeSrcIds.has(k)) delete monRuntime.promAlertsBySrc[k];
 
   for (const src of proms) {
     try {
@@ -7011,18 +7066,45 @@ async function pollPrometheusSources() {
         monHttp(src, 'GET', MON.promQueryUrl(src.url, 'node_load1')),
         monHttp(src, 'GET', MON.promAlertsUrl(src.url)),
       ]);
+      if (!upR.ok && !alR.ok) {
+        monRuntime.sourceStats[src.id] = {
+          ...(monRuntime.sourceStats[src.id] || {}),
+          ok: false,
+          error: (upR.status ? 'HTTP ' + upR.status + ' ' : '') + (upR.error || 'нет ответа'),
+          checkedAt: now,
+        };
+        continue;
+      }
       const upVec = MON.parsePromVector(upR.json);
       const cpuMap = new Map(MON.parsePromVector(cpuR.json).map((x) => [x.metric.instance, +x.value.toFixed(1)]));
       const ramMap = new Map(MON.parsePromVector(ramR.json).map((x) => [x.metric.instance, +x.value.toFixed(1)]));
       const diskMap = new Map(MON.parsePromVector(diskR.json).map((x) => [x.metric.instance, +x.value.toFixed(1)]));
       const loadMap = new Map(MON.parsePromVector(loadR.json).map((x) => [x.metric.instance, +x.value.toFixed(2)]));
-      const instList = upVec.map((x) => ({ instance: x.metric.instance || '', nodename: x.metric.nodename || x.metric.host || '', up: x.value === 1 })).filter((x) => x.instance);
+      const instList = upVec.map((x) => {
+        const inst = x.metric.instance || '';
+        return {
+          instance: inst,
+          nodename: x.metric.nodename || x.metric.host || '',
+          job: x.metric.job || '',
+          up: x.value === 1,
+          cpuPct: cpuMap.has(inst) ? cpuMap.get(inst) : null,
+          ramPct: ramMap.has(inst) ? ramMap.get(inst) : null,
+          diskMax: diskMap.has(inst) ? diskMap.get(inst) : null,
+          load1: loadMap.has(inst) ? loadMap.get(inst) : null,
+          checkedAt: now,
+        };
+      }).filter((x) => x.instance);
       monRuntime.promInstances[src.id] = instList;
-      if (alR.ok) alerts.push(...MON.parsePromAlerts(alR.json, src.name));
+      const srcAlerts = alR.ok ? MON.parsePromAlerts(alR.json, src.name).map((a) => ({
+        ...a, sourceId: src.id, sourceKey: 'prom:' + src.id, sourceLabel: 'Prometheus: ' + src.name,
+      })) : [];
+      monRuntime.promAlertsBySrc[src.id] = srcAlerts;
 
+      let matchedCount = 0;
       for (const [alias, hRec] of Object.entries(state.hosts || {})) {
         const inst = MON.matchHostInstance(alias, hRec, instList);
         if (!inst) continue;
+        matchedCount++;
         const upObj = instList.find((x) => x.instance === inst);
         const cpuPct = cpuMap.has(inst) ? cpuMap.get(inst) : null;
         const ramPct = ramMap.has(inst) ? ramMap.get(inst) : null;
@@ -7045,18 +7127,101 @@ async function pollPrometheusSources() {
         };
         MON.pushHistory(monRuntime.history, alias, { ts: now, cpuPct, ramPct, diskMax, load1 }, now);
       }
-    } catch (e) { /* skip unreachable prometheus */ }
+
+      const metricsInsts = new Set([...cpuMap.keys(), ...ramMap.keys(), ...diskMap.keys()]);
+      monRuntime.sourceStats[src.id] = {
+        ok: true,
+        error: '',
+        checkedAt: now,
+        targetsTotal: instList.length,
+        targetsUp: instList.filter((x) => x.up).length,
+        targetsDown: instList.filter((x) => !x.up).length,
+        metricsHosts: metricsInsts.size,
+        alertsCount: srcAlerts.length,
+        matchedCount,
+      };
+    } catch (e) {
+      monRuntime.sourceStats[src.id] = {
+        ...(monRuntime.sourceStats[src.id] || {}),
+        ok: false,
+        error: (e && e.message) || 'ошибка запроса',
+        checkedAt: now,
+      };
+    }
   }
   for (const am of ams) {
     try {
       const r = await monHttp(am, 'GET', MON.amAlertsUrl(am.url));
-      if (r.ok) alerts.push(...MON.parseAlertmanagerAlerts(r.json, am.name));
-    } catch (e) { /* skip */ }
+      if (r.ok) {
+        const list = MON.parseAlertmanagerAlerts(r.json, am.name).map((a) => ({
+          ...a, sourceId: am.id, sourceKey: 'am:' + am.id, sourceLabel: 'Alertmanager: ' + am.name,
+        }));
+        monRuntime.promAlertsBySrc[am.id] = list;
+        monRuntime.sourceStats[am.id] = { ok: true, error: '', checkedAt: now, alertsCount: list.length };
+      } else {
+        monRuntime.sourceStats[am.id] = { ...(monRuntime.sourceStats[am.id] || {}), ok: false, error: (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || 'нет ответа'), checkedAt: now };
+      }
+    } catch (e) {
+      monRuntime.sourceStats[am.id] = { ...(monRuntime.sourceStats[am.id] || {}), ok: false, error: (e && e.message) || 'ошибка запроса', checkedAt: now };
+    }
   }
-  monRuntime.promAlerts = alerts;
+  monRuntime.promAlerts = Object.values(monRuntime.promAlertsBySrc).flat();
   evaluateMonAlerts();
   scheduleMonCacheSave();
   render();
+}
+async function pollVirtSources(onlySrcId) {
+  const vs = (monCfg().virtSources || []).filter((s) => s.enabled !== false && s.url && (!onlySrcId || s.id === onlySrcId));
+  if (!vs.length) return [];
+  const now = Date.now();
+  const all = [];
+  for (const src of vs) {
+    try {
+      const tok = await readToken('mon-virt-' + src.id).catch(() => null);
+      const req = MON.virtListReq(src, tok || '');
+      const r = await secretHttpRetryCert(src, req.method, req.url, { headers: req.headers, timeout: 15 });
+      if (r.ok) {
+        const vms = MON.parseVirtVms(src.kind, r.json);
+        monRuntime.virtVms[src.id] = vms;
+        all.push(...vms);
+        const running = vms.filter((v) => MON.isVirtRunning(v.status)).length;
+        const nodes = [...new Set(vms.map((v) => v.node).filter(Boolean))].sort();
+        const invKeys = Object.keys(state.hosts || {});
+        const matchedCount = vms.filter((v) => invKeys.some((al) => MON.findVirtVm([v], al, state.hosts[al]))).length;
+        monRuntime.sourceStats[src.id] = {
+          ok: true,
+          error: '',
+          checkedAt: now,
+          vmsTotal: vms.length,
+          vmsRunning: running,
+          vmsStopped: vms.length - running,
+          nodes,
+          matchedCount,
+          externalCount: Math.max(0, vms.length - matchedCount),
+        };
+      } else {
+        monRuntime.sourceStats[src.id] = {
+          ...(monRuntime.sourceStats[src.id] || {}),
+          ok: false,
+          error: (r.status ? 'HTTP ' + r.status + ' ' : '') + (r.error || 'нет ответа'),
+          checkedAt: now,
+        };
+      }
+    } catch (e) {
+      monRuntime.sourceStats[src.id] = {
+        ...(monRuntime.sourceStats[src.id] || {}),
+        ok: false,
+        error: (e && e.message) || 'ошибка запроса',
+        checkedAt: now,
+      };
+    }
+  }
+  scheduleMonCacheSave();
+  render();
+  return all;
+}
+async function pollAllMonitoringSources() {
+  await Promise.all([pollPrometheusSources(), pollVirtSources()]);
 }
 async function scrapeDirectHost(alias) {
   const mc = monCfg();
@@ -7168,17 +7333,9 @@ async function pollWatchlistHosts() {
   render();
 }
 async function fetchVirtMap() {
-  const vs = (monCfg().virtSources || []).filter((s) => s.enabled !== false && s.url);
-  const all = [];
-  for (const src of vs) {
-    try {
-      const tok = await readToken('mon-virt-' + src.id).catch(() => null);
-      const req = MON.virtListReq(src, tok || '');
-      const r = await secretHttpRetryCert(src, req.method, req.url, { headers: req.headers, timeout: 15 });
-      if (r.ok) all.push(...MON.parseVirtVms(src.kind, r.json));
-    } catch (e) { /* skip unreachable virt API */ }
-  }
-  return all;
+  const polled = await pollVirtSources();
+  if (polled.length) return polled;
+  return Object.values(monRuntime.virtVms).flat();
 }
 async function runFleetSweep({ hosts, title, groupName, onProgress }) {
   if (monRuntime.sweeping) { note('Массовая проверка уже выполняется.', 4000); return null; }
@@ -7255,17 +7412,310 @@ function openMonitoringPage(opts = {}) {
   $('side').style.display = D().nav !== 'side' ? 'none' : '';
   return monitoringPage(opts);
 }
+function monFmtAgo(ts) {
+  if (!ts) return 'не опрашивался';
+  const sec = Math.max(0, Math.round((Date.now() - ts) / 1000));
+  if (sec < 10) return 'только что';
+  if (sec < 60) return sec + ' с назад';
+  const min = Math.round(sec / 60);
+  if (min < 60) return min + ' мин назад';
+  const hr = Math.round(min / 60);
+  return hr + ' ч назад';
+}
+function monStatusPill(status) {
+  const cls = status === 'ok' ? 'ok' : status === 'warning' ? 'warn' : (status === 'critical' || status === 'down') ? 'err' : '';
+  const lbl = status === 'unknown' ? 'не проверен' : status === 'warning' ? 'WARN' : status === 'critical' ? 'CRIT' : String(status || '').toUpperCase();
+  return el('span', 'dg-pill ' + cls, lbl);
+}
+function monOriginTags(origins) {
+  const wrap = el('span', 'bar'); wrap.style.cssText = 'display:inline-flex;gap:4px;flex-wrap:wrap;align-items:center';
+  for (const o of (origins || [])) {
+    const t = el('span', 'tag', o.shortLabel || o.label);
+    t.title = o.label;
+    t.style.fontSize = '10.5px';
+    wrap.appendChild(t);
+  }
+  return wrap;
+}
+// Ansible-style hierarchical tree picker for selecting monitoring sweep targets (groups + individual SSH hosts).
+async function pickMonitoringTargets(catalog) {
+  const cat = catalog || monCatalog();
+  const invItems = cat.items.filter((x) => x.inInventory);
+  if (!invItems.length) { note('В инвентори нет SSH-хостов для проверки.', 5000); return null; }
+  const selHosts = new Set();
+  const openNodes = new Set();
+  let srcKey = '';
+
+  return modal((b2, c2) => {
+    b2.style.cssText += ';min-height:62vh;display:flex;flex-direction:column;gap:8px';
+    b2.appendChild(el('div', 'od-title', 'Хосты и группы для проверки'));
+    b2.appendChild(el('div', 'od-sub', 'Раскрывайте группы стрелкой, чтобы увидеть состав хостов. Можно отметить целые группы, отдельные хосты или отфильтровать по источнику.'));
+
+    const q = el('input'); q.placeholder = 'Поиск хоста или группы…'; b2.appendChild(q);
+
+    // Source filter pills (Inventory / Prometheus / Proxmox / vSphere)
+    const srcRow = el('div', 'bar'); srcRow.style.flexWrap = 'wrap';
+    b2.appendChild(srcRow);
+
+    const selRow = el('div', 'chips'); b2.appendChild(selRow);
+    const lst = el('div', 'panel'); lst.style.cssText = 'max-height:48vh;overflow:auto;flex:1'; b2.appendChild(lst);
+
+    const allowedSet = () => {
+      if (!srcKey) return null;
+      return new Set(invItems.filter((it) => it.origins.some((o) => o.key === srcKey)).map((it) => it.sshAlias));
+    };
+    const itemByAlias = new Map(invItems.map((it) => [it.sshAlias, it]));
+    const visibleHostsOf = (list, allow) => (allow ? list.filter((h) => allow.has(h)) : list);
+    const nodeSt = (hosts) => {
+      if (!hosts.length) return 'off';
+      const n = hosts.filter((h) => selHosts.has(h)).length;
+      return n === 0 ? 'off' : n === hosts.length ? 'on' : 'part';
+    };
+    const toggleHosts = (hosts, v) => { for (const h of hosts) { if (v) selHosts.add(h); else selHosts.delete(h); } };
+
+    const ft = el('div', 'od-foot');
+    const cnt = el('span', 'n'); cnt.style.cssText = 'margin-right:auto;color:var(--muted);align-self:center';
+    const selVisB = el('button', 'btn', 'Выбрать видимые');
+    const noneB = el('button', 'btn', 'Снять все');
+    const canB = el('button', 'btn', 'Отмена'); canB.onclick = () => c2(null);
+    const okB = el('button', 'btn primary', 'Проверить');
+
+    let curVisibleHosts = [];
+    const draw = () => {
+      const allow = allowedSet();
+      const f = q.value.trim().toLowerCase();
+
+      // Draw source pills
+      srcRow.textContent = '';
+      const mkPill = (key, label, count) => {
+        const b = el('button', 'btn small' + (srcKey === key ? ' primary' : ''), label + ' (' + count + ')');
+        b.onclick = () => { srcKey = key; draw(); };
+        srcRow.appendChild(b);
+      };
+      mkPill('', 'Все SSH-хосты', invItems.length);
+      for (const s of cat.sources) {
+        if (s.key === 'inventory') continue;
+        const n = invItems.filter((it) => it.origins.some((o) => o.key === s.key)).length;
+        if (n > 0) mkPill(s.key, s.shortLabel, n);
+      }
+
+      lst.textContent = '';
+      const visSet = new Set();
+
+      const matchNode = (node) => {
+        const hs = visibleHostsOf(node.allHosts, allow);
+        if (!hs.length) return false;
+        if (!f) return true;
+        if (node.name.toLowerCase().includes(f) || node.path.toLowerCase().includes(f)) return true;
+        return hs.some((h) => {
+          const it = itemByAlias.get(h);
+          return h.toLowerCase().includes(f) || ((it && it.hostName) || '').toLowerCase().includes(f);
+        });
+      };
+
+      const renderNode = (node, depth) => {
+        if (!matchNode(node)) return;
+        const hsAll = visibleHostsOf(node.allHosts, allow);
+        const direct = visibleHostsOf(node.hosts, allow);
+        const isOpen = !!f || openNodes.has(node.path);
+        const ch = el('button', 'btn small ghost', isOpen ? '▾' : '▸');
+        ch.style.cssText = 'min-height:20px;padding:0 6px';
+        ch.onclick = (e) => {
+          e.preventDefault(); e.stopPropagation();
+          if (openNodes.has(node.path)) openNodes.delete(node.path); else openNodes.add(node.path);
+          draw();
+        };
+        const r = chkRow(node.name, null, nodeSt(hsAll), (v) => { toggleHosts(hsAll, v); draw(); }, [el('span', 'n', hsAll.length + ' хост.')]);
+        r.firstChild.before(ch);
+        r.style.paddingLeft = (4 + depth * 18) + 'px';
+        r.querySelector('.t').style.fontWeight = '600';
+        lst.appendChild(r);
+        for (const h of hsAll) visSet.add(h);
+        if (!isOpen) return;
+
+        for (const c of node.children) renderNode(c, depth + 1);
+        const nodeMatchesF = !f || node.name.toLowerCase().includes(f) || node.path.toLowerCase().includes(f);
+        for (const h of direct) {
+          const it = itemByAlias.get(h);
+          if (f && !nodeMatchesF && !h.toLowerCase().includes(f) && !((it && it.hostName) || '').toLowerCase().includes(f)) continue;
+          const extras = [];
+          if (it && it.isProd) extras.push(el('span', 'tag prod', 'prod'));
+          if (it) for (const o of it.origins) if (o.key !== 'inventory') extras.push(el('span', 'tag', o.shortLabel));
+          const hr = chkRow(h, (it && it.hostName) || null, selHosts.has(h) ? 'on' : 'off', (v) => { if (v) selHosts.add(h); else selHosts.delete(h); draw(); }, extras);
+          hr.style.paddingLeft = (34 + (depth + 1) * 18) + 'px';
+          lst.appendChild(hr);
+        }
+      };
+
+      for (const rootNode of cat.folderTree.roots) renderNode(rootNode, 0);
+
+      const loose = visibleHostsOf(cat.folderTree.looseHosts, allow).filter((h) => {
+        if (!f) return true;
+        const it = itemByAlias.get(h);
+        return h.toLowerCase().includes(f) || ((it && it.hostName) || '').toLowerCase().includes(f);
+      });
+      if (loose.length) {
+        const hd = el('div', '', 'Без группы (' + loose.length + ')');
+        hd.style.cssText = 'font-size:11px;color:var(--faint);padding:8px 6px 2px;text-transform:uppercase;letter-spacing:.3px';
+        lst.appendChild(hd);
+        for (const h of loose) {
+          visSet.add(h);
+          const it = itemByAlias.get(h);
+          const extras = [];
+          if (it && it.isProd) extras.push(el('span', 'tag prod', 'prod'));
+          if (it) for (const o of it.origins) if (o.key !== 'inventory') extras.push(el('span', 'tag', o.shortLabel));
+          lst.appendChild(chkRow(h, (it && it.hostName) || null, selHosts.has(h) ? 'on' : 'off', (v) => { if (v) selHosts.add(h); else selHosts.delete(h); draw(); }, extras));
+        }
+      }
+      if (!lst.children.length) lst.appendChild(el('div', 'od-sub', 'Ничего не найдено.'));
+
+      curVisibleHosts = [...visSet];
+
+      // Selected chips summary (show collapsed group names when an entire group is selected, else host names)
+      selRow.textContent = '';
+      if (!selHosts.size) {
+        const tip = el('span', 'n', 'Отметьте нужные группы или хосты для запуска 2-фазной SSH-проверки.');
+        tip.style.cssText = 'font-size:12px;color:var(--muted)';
+        selRow.appendChild(tip);
+      } else {
+        const shown = [...selHosts].slice(0, 16);
+        for (const h of shown) {
+          const chip = el('button', 'btn small', h + '  ×');
+          chip.onclick = () => { selHosts.delete(h); draw(); };
+          selRow.appendChild(chip);
+        }
+        if (selHosts.size > shown.length) selRow.appendChild(el('span', 'tag', '+ ещё ' + (selHosts.size - shown.length)));
+      }
+      cnt.textContent = selHosts.size ? ('Выбрано хостов: ' + selHosts.size) : 'Ничего не выбрано';
+      okB.disabled = selHosts.size === 0;
+      okB.textContent = selHosts.size ? ('Проверить (' + selHosts.size + ')') : 'Проверить';
+    };
+
+    selVisB.onclick = () => { toggleHosts(curVisibleHosts, true); draw(); };
+    noneB.onclick = () => { selHosts.clear(); draw(); };
+    okB.onclick = () => {
+      if (!selHosts.size) return;
+      const picked = [...selHosts].sort();
+      c2({ hosts: picked, label: picked.length === 1 ? picked[0] : (picked.length + ' хост.') });
+    };
+    ft.append(cnt, selVisB, noneB, canB, okB);
+    b2.appendChild(ft);
+    q.oninput = draw;
+    draw();
+    setTimeout(() => q.focus(), 0);
+  }, 780);
+}
+// Searchable, source-filtered, grouped host selector for the Host Dashboard.
+async function pickMonitoringHostOne(catalog, currentId, initialSourceKey) {
+  const cat = catalog || monCatalog();
+  let srcKey = initialSourceKey || '';
+  const openGroups = new Set();
+
+  return modal((b2, c2) => {
+    b2.style.cssText += ';min-height:62vh;display:flex;flex-direction:column;gap:8px';
+    b2.appendChild(el('div', 'od-title', 'Выбор хоста для дашборда'));
+    const q = el('input'); q.placeholder = 'Поиск по имени, группе, IP, ноде, роли…'; b2.appendChild(q);
+    const srcRow = el('div', 'bar'); srcRow.style.flexWrap = 'wrap'; b2.appendChild(srcRow);
+    const lst = el('div', 'panel'); lst.style.cssText = 'max-height:54vh;overflow:auto;flex:1;padding:6px;display:flex;flex-direction:column;gap:4px'; b2.appendChild(lst);
+
+    const draw = () => {
+      const f = q.value.trim().toLowerCase();
+      srcRow.textContent = '';
+      const mkPill = (key, label, count) => {
+        const b = el('button', 'btn small' + (srcKey === key ? ' primary' : ''), label + ' (' + count + ')');
+        b.onclick = () => { srcKey = key; draw(); };
+        srcRow.appendChild(b);
+      };
+      mkPill('', 'Все', cat.items.length);
+      for (const s of cat.sources) mkPill(s.key, s.shortLabel, s.total);
+
+      const filtered = cat.items.filter((it) => {
+        if (srcKey && !it.origins.some((o) => o.key === srcKey)) return false;
+        if (!f) return true;
+        const hay = [it.name, it.hostName, it.group, ...(it.groups || []), ...(it.origins || []).map((o) => o.label), ...(it.snap.roles || []), (it.virt && it.virt.node) || ''].join(' ').toLowerCase();
+        return hay.includes(f);
+      });
+
+      const byGrp = new Map();
+      for (const it of filtered) {
+        const g = it.group || 'Без группы';
+        if (!byGrp.has(g)) byGrp.set(g, []);
+        byGrp.get(g).push(it);
+      }
+      const gNames = [...byGrp.keys()].sort((a, b) => a.localeCompare(b));
+      lst.textContent = '';
+      if (!gNames.length) {
+        lst.appendChild(el('div', 'od-sub', 'Ничего не найдено.'));
+        return;
+      }
+
+      const rank = { down: 4, critical: 3, warning: 2, ok: 1, unknown: 0 };
+      const autoExpand = !!f || gNames.length <= 6;
+
+      for (const g of gNames) {
+        const items = byGrp.get(g).sort((a, b) => (rank[b.snap.status] - rank[a.snap.status]) || a.name.localeCompare(b.name));
+        const hasCur = items.some((x) => x.id === currentId);
+        const badCnt = items.filter((x) => x.snap.status === 'down' || x.snap.status === 'critical' || x.snap.status === 'warning').length;
+        const isOpen = autoExpand || hasCur || openGroups.has(g);
+
+        const hdr = el('button', 'btn small ghost');
+        hdr.style.cssText = 'justify-content:flex-start;width:100%;text-align:left;padding:5px 8px;background:var(--raise);border-radius:6px;gap:8px';
+        hdr.append(el('span', 'mono', isOpen ? '▾' : '▸'), el('b', '', g), el('span', 'tag', String(items.length)));
+        if (badCnt) { const bt = el('span', 'dg-pill err', 'проблем: ' + badCnt); hdr.appendChild(bt); }
+        hdr.onclick = () => { if (openGroups.has(g)) openGroups.delete(g); else openGroups.add(g); draw(); };
+        lst.appendChild(hdr);
+
+        if (!isOpen) continue;
+        for (const it of items) {
+          const row = el('button', 'btn ghost');
+          row.style.cssText = 'justify-content:space-between;width:100%;text-align:left;padding:5px 10px 5px 24px;gap:8px;border-radius:6px' + (it.id === currentId ? ';background:var(--raise);border:1px solid var(--accent)' : '');
+          const left = el('span', 'bar'); left.style.gap = '6px';
+          left.append(monStatusPill(it.snap.status), el('span', 'mono', it.name));
+          if (it.isProd) left.appendChild(el('span', 'tag prod', 'prod'));
+          if (it.hostName && it.hostName !== it.name) { const hs = el('span', 'od-sub mono', it.hostName); hs.style.fontSize = '11px'; left.appendChild(hs); }
+          const right = el('span', 'bar'); right.style.gap = '6px';
+          if (it.snap.cpuPct != null || it.snap.ramPct != null || it.snap.diskMax != null) {
+            const mt = el('span', 'od-sub mono', [it.snap.cpuPct != null ? 'CPU ' + it.snap.cpuPct + '%' : '', it.snap.ramPct != null ? 'RAM ' + it.snap.ramPct + '%' : '', it.snap.diskMax != null ? 'Disk ' + it.snap.diskMax + '%' : ''].filter(Boolean).join(' · '));
+            mt.style.fontSize = '11px';
+            right.appendChild(mt);
+          }
+          right.appendChild(monOriginTags(it.origins));
+          row.append(left, right);
+          row.onclick = () => c2(it.id);
+          lst.appendChild(row);
+        }
+      }
+    };
+
+    const ft = el('div', 'od-foot');
+    const cl = el('button', 'btn', 'Отмена'); cl.onclick = () => c2(null);
+    ft.appendChild(cl); b2.appendChild(ft);
+    q.oninput = draw;
+    draw();
+    setTimeout(() => q.focus(), 0);
+  }, 820);
+}
 async function monitoringPage(startOpts = {}) {
   let subTab = startOpts.tab || 'overview';
   let selHost = startOpts.host || '';
   let rangeMin = 60;
-  let viewMode = 'cards';
+  let viewMode = 'table'; // Compact grouped table by default so 300+ hosts stay readable
+  let sourceFilter = startOpts.source || '';
+  let groupBy = 'status'; // 'status' | 'source' | 'group' | 'none'
   let groupFilter = '';
+  let statusFilter = '';  // '' | 'bad' | 'warn' | 'ok'
   let searchQ = '';
   let onlyBad = false;
   let onlyProd = false;
+  let alertSourceFilter = '';
+  let alertSeverityFilter = '';
+  let alertSearchQ = '';
+  let hideSilenced = false;
   let hostTimer = null;
   let autoRefresh = false;
+  const openSections = new Map();
+  const expandedLimits = new Map();
+  const expandedSources = new Set();
 
   const stopHostTimer = () => { if (hostTimer) { clearInterval(hostTimer); hostTimer = null; } };
 
@@ -7306,7 +7756,14 @@ async function monitoringPage(startOpts = {}) {
     const drawNav = () => {
       navBar.textContent = '';
       const activeCnt = monAllAlerts().filter((a) => !a.silenced).length;
-      for (const [id, lb] of [['overview', 'Обзор и массовая проверка'], ['host', 'Дашборд хоста'], ['alerts', 'Алерты и правила' + (activeCnt ? ' (' + activeCnt + ')' : '')], ['sources', 'Источники']]) {
+      const mc = monCfg();
+      const srcTotal = 1 + mc.sources.length + mc.virtSources.length;
+      for (const [id, lb] of [
+        ['overview', 'Обзор и проверка'],
+        ['host', 'Дашборд хоста'],
+        ['alerts', 'Алерты и правила' + (activeCnt ? ' (' + activeCnt + ')' : '')],
+        ['sources', 'Источники (' + srcTotal + ')'],
+      ]) {
         const b = el('button', 'btn small' + (subTab === id ? ' primary' : ''), lb);
         b.onclick = () => { stopHostTimer(); subTab = id; draw(); };
         navBar.appendChild(b);
@@ -7315,33 +7772,39 @@ async function monitoringPage(startOpts = {}) {
 
     const drawBody = () => {
       body.textContent = '';
-      const gMap = hostGroupsMap();
-      const allHosts = Object.keys(state.hosts || {}).sort();
-      const groups = [...new Set([...gMap.values()].flat())].sort();
+      const catalog = monCatalog();
+      const allSshHosts = Object.keys(state.hosts || {}).sort();
 
       if (subTab === 'overview') {
+        // 1. Action bar
         const sweepBar = el('div', 'bar'); sweepBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
-        const allB = el('button', 'btn small primary', '::play Проверить все хосты (' + allHosts.length + ')');
-        allB.disabled = monRuntime.sweeping;
+        const pickB = el('button', 'btn small primary', '::play Выбрать и проверить…');
+        pickB.disabled = monRuntime.sweeping;
+        pickB.title = 'Выбрать группы и хосты как в Ansible (дерево с составом групп) и запустить 2-фазную SSH-проверку';
+        pickB.onclick = async () => {
+          const picked = await pickMonitoringTargets(catalog);
+          if (!picked || !picked.hosts.length) return;
+          launchSweep(picked.hosts, 'Проверка: ' + picked.label, picked.label);
+        };
+        const allB = el('button', 'btn small', 'Проверить все SSH (' + allSshHosts.length + ')');
+        allB.disabled = monRuntime.sweeping || !allSshHosts.length;
         allB.onclick = async () => {
-          if (allHosts.length > 25 && !(await confirmBox('Проверить все хосты (' + allHosts.length + ')?', ['Пройдёт 2-фазная read-only проверка (пул 6 хостов): сначала быстрый скан, затем глубокий разбор только проблемных ВМ.'], 'Начать проверку'))) return;
-          launchSweep(allHosts, 'Комплексная проверка всех хостов', '');
+          if (allSshHosts.length > 25 && !(await confirmBox('Проверить все SSH-хосты (' + allSshHosts.length + ')?', ['Пройдёт 2-фазная read-only проверка (пул 6 хостов): сначала быстрый скан, затем глубокий разбор только проблемных ВМ.'], 'Начать проверку'))) return;
+          launchSweep(allSshHosts, 'Комплексная проверка всех хостов', '');
         };
-        const grpB = el('button', 'btn small', 'Проверить группу…');
-        grpB.disabled = monRuntime.sweeping;
-        grpB.onclick = async () => {
-          if (!groups.length) return note('В дереве хостов нет групп/папок.', 5000);
-          const picked = await pickFrom('Выберите группу хостов для проверки', groups);
-          if (!picked) return;
-          const hs = allHosts.filter((a) => (gMap.get(a) || []).includes(picked));
-          launchSweep(hs, 'Проверка группы: ' + picked, picked);
+        const syncAllB = el('button', 'btn small', '::refresh Обновить источники');
+        syncAllB.title = 'Опросить все подключённые серверы Prometheus, Alertmanager, Proxmox и vSphere';
+        syncAllB.onclick = async () => {
+          syncAllB.disabled = true;
+          note('Обновляю Prometheus, Alertmanager и API виртуализации…', 3500);
+          await pollAllMonitoringSources();
+          syncAllB.disabled = false;
+          draw();
         };
-        const promPollB = el('button', 'btn small', '::refresh Обновить Prometheus');
-        promPollB.onclick = async () => { note('Обновляю метрики и алерты Prometheus…', 3000); await pollPrometheusSources(); draw(); };
-        const htmlB = el('button', 'btn small', 'HTML-отчёт с вкладками');
+        const htmlB = el('button', 'btn small', 'HTML-отчёт');
         htmlB.onclick = async () => {
           const resList = (monRuntime.lastSweep && monRuntime.lastSweep.results) || Object.values(monRuntime.snapshots);
-          if (!resList.length) return note('Сначала запустите проверку хостов или обновите Prometheus.', 5000);
+          if (!resList.length) return note('Сначала запустите проверку хостов или обновите источники.', 5000);
           await desktop.fs.mkdir('~/.ops-deck/reports', { recursive: true }).catch(() => {});
           const fp = await opsPath('reports/fleet-diag-' + Date.now() + '.html');
           const html = MON.renderFleetHtmlReport({
@@ -7354,7 +7817,7 @@ async function monitoringPage(startOpts = {}) {
           if (desktop.shell && desktop.shell.open) await desktop.shell.open(fp).catch(() => {});
           copyText(fp); note('HTML-артефакт с вкладками сохранён: ' + fp, 6000);
         };
-        const memB = el('button', 'btn small', 'Экспорт memory.md');
+        const memB = el('button', 'btn small', 'memory.md');
         memB.onclick = async () => {
           const resList = (monRuntime.lastSweep && monRuntime.lastSweep.results) || Object.values(monRuntime.snapshots);
           if (!resList.length) return note('Сначала запустите проверку хостов.', 5000);
@@ -7366,52 +7829,102 @@ async function monitoringPage(startOpts = {}) {
           await desktop.fs.writeFile(fp.trim(), md, 'utf8');
           copyText(fp.trim()); note('memory.md сохранён: ' + fp.trim(), 5000);
         };
-        sweepBar.append(allB, grpB, promPollB, htmlB, memB);
+        sweepBar.append(pickB, allB, syncAllB, htmlB, memB);
         body.appendChild(sweepBar);
 
-        // Filter bar
+        // 2. Source filter pills (Inventory, Prometheus IT, Prometheus UNI, Proxmox gp-cluster, vSphere...)
+        const srcBar = el('div', 'bar'); srcBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+        const mkSrcPill = (key, label, count, badCnt) => {
+          const b = el('button', 'btn small' + (sourceFilter === key ? ' primary' : ''), label + ' (' + count + ')');
+          if (badCnt > 0 && sourceFilter !== key) b.title = 'С проблемами: ' + badCnt;
+          b.onclick = () => { sourceFilter = key; groupFilter = ''; drawBody(); };
+          srcBar.appendChild(b);
+        };
+        const totalBadAll = catalog.items.filter((x) => x.snap.status === 'down' || x.snap.status === 'critical' || x.snap.status === 'warning').length;
+        mkSrcPill('', 'Все источники', catalog.items.length, totalBadAll);
+        for (const s of catalog.sources) mkSrcPill(s.key, s.shortLabel, s.total, s.problems);
+        body.appendChild(srcBar);
+
+        // Compute base list after source filter so group dropdown & KPI reflect the chosen source
+        const bySource = catalog.items.filter((it) => !sourceFilter || it.origins.some((o) => o.key === sourceFilter));
+        const groupCounts = new Map();
+        for (const it of bySource) {
+          for (const g of (it.groups || [it.group || 'Без группы'])) groupCounts.set(g, (groupCounts.get(g) || 0) + 1);
+        }
+        const availGroups = [...groupCounts.keys()].sort((a, b) => a.localeCompare(b));
+
+        // 3. Filter & grouping bar
         const fltBar = el('div', 'bar'); fltBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
-        const gSel = el('select'); gSel.appendChild(Object.assign(el('option', '', 'Все группы'), { value: '' }));
-        for (const g of groups) gSel.appendChild(Object.assign(el('option', '', g), { value: g }));
-        gSel.value = groupFilter; gSel.onchange = () => { groupFilter = gSel.value; drawBody(); };
-        const qIn = el('input'); qIn.placeholder = 'Поиск хоста, роли, ошибки…'; qIn.value = searchQ; qIn.style.cssText = 'flex:1;min-width:160px';
+        const qIn = el('input'); qIn.placeholder = 'Поиск хоста, группы, IP, роли, ошибки…'; qIn.value = searchQ; qIn.style.cssText = 'flex:1;min-width:180px';
         qIn.oninput = () => { searchQ = qIn.value; drawBody(); };
-        const bLb = el('label', 'chk'); const bCb = el('input'); bCb.type = 'checkbox'; bCb.checked = onlyBad; bCb.onchange = () => { onlyBad = bCb.checked; drawBody(); }; bLb.append(bCb, el('span', 't', 'Только с проблемами'));
-        const pLb = el('label', 'chk'); const pCb = el('input'); pCb.type = 'checkbox'; pCb.checked = onlyProd; pCb.onchange = () => { onlyProd = pCb.checked; drawBody(); }; pLb.append(pCb, el('span', 't', 'Только prod'));
-        const vwB = el('button', 'btn small', viewMode === 'cards' ? 'Таблица' : 'Карточки'); vwB.onclick = () => { viewMode = viewMode === 'cards' ? 'table' : 'cards'; drawBody(); };
-        fltBar.append(gSel, qIn, bLb, pLb, vwB);
+        const gSel = el('select'); gSel.style.maxWidth = '240px';
+        gSel.appendChild(Object.assign(el('option', '', 'Все группы (' + availGroups.length + ')'), { value: '' }));
+        for (const g of availGroups) gSel.appendChild(Object.assign(el('option', '', g + ' (' + groupCounts.get(g) + ')'), { value: g }));
+        gSel.value = groupFilter; gSel.onchange = () => { groupFilter = gSel.value; drawBody(); };
+        const grpModeSel = el('select');
+        for (const [v, t] of [['status', 'Группировка: по статусу'], ['source', 'Группировка: по источнику'], ['group', 'Группировка: по группе'], ['none', 'Без группировки']]) {
+          grpModeSel.appendChild(Object.assign(el('option', '', t), { value: v }));
+        }
+        grpModeSel.value = groupBy; grpModeSel.onchange = () => { groupBy = grpModeSel.value; drawBody(); };
+        const bLb = el('label', 'chk'); const bCb = el('input'); bCb.type = 'checkbox'; bCb.checked = onlyBad; bCb.onchange = () => { onlyBad = bCb.checked; if (onlyBad) statusFilter = ''; drawBody(); }; bLb.append(bCb, el('span', 't', 'Только проблемы'));
+        const pLb = el('label', 'chk'); const pCb = el('input'); pCb.type = 'checkbox'; pCb.checked = onlyProd; pCb.onchange = () => { onlyProd = pCb.checked; drawBody(); }; pLb.append(pCb, el('span', 't', 'prod'));
+        const vwB = el('button', 'btn small', viewMode === 'table' ? 'Вид: карточки' : 'Вид: таблица');
+        vwB.onclick = () => { viewMode = viewMode === 'table' ? 'cards' : 'table'; drawBody(); };
+        fltBar.append(qIn, gSel, grpModeSel, bLb, pLb, vwB);
         body.appendChild(fltBar);
 
-        // KPI strip
-        const rows = allHosts.map((al) => {
-          const hRec = state.hosts[al] || {};
-          const sn = monRuntime.snapshots[al] || { host: al, status: 'unknown', up: null, cpuPct: null, ramPct: null, diskMax: null, load1: null, roles: [], problems: [] };
-          const hGroups = gMap.get(al) || ['Без группы'];
-          return { alias: al, isProd: !!(hRec.tags || []).includes('prod'), groups: hGroups, group: hGroups[0], snap: sn };
-        }).filter((x) => {
-          if (groupFilter && !x.groups.includes(groupFilter)) return false;
+        // Apply text / group / prod filters before KPI
+        const baseFiltered = bySource.filter((x) => {
+          if (groupFilter && !(x.groups || []).includes(groupFilter)) return false;
           if (onlyProd && !x.isProd) return false;
-          if (onlyBad && (x.snap.status === 'ok' || x.snap.status === 'unknown')) return false;
           if (searchQ) {
-            const hay = [x.alias, x.group, ...(x.snap.roles || []), ...(x.snap.problems || []).map((p) => p.text)].join(' ').toLowerCase();
+            const hay = [x.name, x.hostName, x.group, ...(x.groups || []), ...(x.origins || []).map((o) => o.label), ...(x.snap.roles || []), ...(x.snap.problems || []).map((p) => p.text), (x.virt && x.virt.node) || ''].join(' ').toLowerCase();
             if (!hay.includes(searchQ.toLowerCase())) return false;
           }
           return true;
         });
-        const rank = { down: 4, critical: 3, warning: 2, ok: 1, unknown: 0 };
-        rows.sort((a, b) => (rank[b.snap.status] - rank[a.snap.status]) || (b.isProd - a.isProd) || a.alias.localeCompare(b.alias));
 
+        const cDown = baseFiltered.filter((x) => x.snap.status === 'down').length;
+        const cCrit = baseFiltered.filter((x) => x.snap.status === 'critical').length;
+        const cWarn = baseFiltered.filter((x) => x.snap.status === 'warning').length;
+        const cOk = baseFiltered.filter((x) => x.snap.status === 'ok').length;
+        const cUnk = baseFiltered.filter((x) => x.snap.status === 'unknown').length;
+
+        // 4. Clickable KPI strip
         const kpi = el('div', 'dg-kpis');
-        const cDown = rows.filter((x) => x.snap.status === 'down').length;
-        const cCrit = rows.filter((x) => x.snap.status === 'critical').length;
-        const cWarn = rows.filter((x) => x.snap.status === 'warning').length;
-        const cOk = rows.filter((x) => x.snap.status === 'ok').length;
-        const mkK = (k, v, s) => { const d = el('div', 'dg-kpi'); d.append(el('div', 'k', k), el('div', 'v', String(v)), el('div', 's', s)); return d; };
-        kpi.append(mkK('Хостов по фильтру', rows.length, 'из ' + allHosts.length), mkK('Down / Критично', cDown + ' / ' + cCrit, 'требуют внимания'), mkK('Предупреждения', cWarn, 'ресурсы / NTP'), mkK('В норме (OK)', cOk, 'проверено: ' + (cDown + cCrit + cWarn + cOk)));
+        const mkK = (k, v, s, fltKey) => {
+          const d = el('div', 'dg-kpi');
+          d.style.cursor = 'pointer';
+          if (statusFilter === fltKey && fltKey) d.style.borderColor = 'var(--accent)';
+          d.append(el('div', 'k', k), el('div', 'v', String(v)), el('div', 's', s));
+          d.onclick = () => {
+            statusFilter = (statusFilter === fltKey) ? '' : fltKey;
+            if (statusFilter) onlyBad = false;
+            drawBody();
+          };
+          return d;
+        };
+        kpi.append(
+          mkK('Хостов и ВМ', baseFiltered.length, 'не проверено: ' + cUnk, ''),
+          mkK('Down / Критично', cDown + ' / ' + cCrit, 'клик для фильтра', 'bad'),
+          mkK('Предупреждения', cWarn, 'ресурсы / NTP', 'warn'),
+          mkK('В норме (OK)', cOk, 'проверено: ' + (cDown + cCrit + cWarn + cOk), 'ok'),
+        );
         body.appendChild(kpi);
+
+        const rows = baseFiltered.filter((x) => {
+          if (onlyBad && (x.snap.status === 'ok' || x.snap.status === 'unknown')) return false;
+          if (statusFilter === 'bad' && x.snap.status !== 'down' && x.snap.status !== 'critical') return false;
+          if (statusFilter === 'warn' && x.snap.status !== 'warning') return false;
+          if (statusFilter === 'ok' && x.snap.status !== 'ok') return false;
+          return true;
+        });
+        const rank = { down: 4, critical: 3, warning: 2, ok: 1, unknown: 0 };
+        rows.sort((a, b) => (rank[b.snap.status] - rank[a.snap.status]) || (b.isProd - a.isProd) || a.name.localeCompare(b.name));
 
         const wlSet = new Set(monCfg().watchlist || []);
         const toggleWl = (al) => {
+          if (!al) return;
           const mc = monCfg();
           if (wlSet.has(al)) { mc.watchlist = mc.watchlist.filter((x) => x !== al); }
           else {
@@ -7421,74 +7934,234 @@ async function monitoringPage(startOpts = {}) {
           save(); drawBody();
         };
 
-        if (viewMode === 'table') {
-          const tb = el('table', 'dg-table');
-          const hr = el('tr'); for (const h of ['Хост', 'Группа', 'Статус', 'CPU', 'RAM', 'Диск', 'Роли / контейнеры', 'Проблемы', '★']) hr.appendChild(el('th', '', h)); tb.appendChild(hr);
-          for (const x of rows.slice(0, 200)) {
-            const s = x.snap;
-            const tr = el('tr'); tr.style.cursor = 'pointer';
-            tr.onclick = () => { selHost = x.alias; subTab = 'host'; draw(); };
-            const hTd = el('td', 'mono', x.alias); if (x.isProd) hTd.append(' ', el('span', 'tag prod', 'prod'));
-            const stCls = s.status === 'ok' ? 'ok' : s.status === 'warning' ? 'warn' : (s.status === 'critical' || s.status === 'down') ? 'err' : '';
-            const stTd = el('td'); stTd.appendChild(el('span', 'dg-pill ' + stCls, s.status === 'unknown' ? 'не проверен' : s.status.toUpperCase()));
-            const wlTd = el('td'); const wb = el('button', 'btn small ghost', wlSet.has(x.alias) ? '★' : '☆'); wb.title = 'Watchlist (фоновый опрос 1 хоста)'; wb.onclick = (e) => { e.stopPropagation(); toggleWl(x.alias); }; wlTd.appendChild(wb);
-            tr.append(hTd, el('td', '', x.group), stTd, el('td', 'mono', s.cpuPct != null ? s.cpuPct + '%' : '-'), el('td', 'mono', s.ramPct != null ? s.ramPct + '%' : '-'), el('td', 'mono', s.diskMax != null ? s.diskMax + '%' : '-'), el('td', 'od-sub', (s.roles || []).join(', ')), el('td', 'od-sub', (s.problems || []).map((p) => p.text).join('; ').slice(0, 120)), wlTd);
-            tb.appendChild(tr);
-          }
-          body.appendChild(tb);
-        } else {
-          const grid = el('div'); grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:8px';
-          for (const x of rows.slice(0, 150)) {
-            const s = x.snap;
-            const card = el('div', 'dg-kpi'); card.style.cssText = 'cursor:pointer;gap:6px';
-            card.onclick = () => { selHost = x.alias; subTab = 'host'; draw(); };
-            const ch = el('div', 'bar'); ch.style.justifyContent = 'space-between';
-            const left = el('div', 'bar'); left.append(el('b', 'mono', x.alias), ...(x.isProd ? [el('span', 'tag prod', 'prod')] : []));
-            const stCls = s.status === 'ok' ? 'ok' : s.status === 'warning' ? 'warn' : (s.status === 'critical' || s.status === 'down') ? 'err' : '';
-            const right = el('div', 'bar');
-            const wb = el('button', 'btn small ghost', wlSet.has(x.alias) ? '★' : '☆'); wb.title = 'Watchlist'; wb.onclick = (e) => { e.stopPropagation(); toggleWl(x.alias); };
-            right.append(el('span', 'dg-pill ' + stCls, s.status === 'unknown' ? 'нет данных' : s.status.toUpperCase()), wb);
-            ch.append(left, right); card.appendChild(ch);
-            card.appendChild(el('div', 'od-sub', x.group + (s.roles && s.roles.length ? ' · ' + s.roles.slice(0, 4).join(', ') : '')));
-            const hist = MON.sliceHistory(monRuntime.history, x.alias, rangeMin, Date.now());
-            const mRow = el('div', 'bar'); mRow.style.cssText = 'justify-content:space-between;font-size:11.5px';
-            mRow.append(el('span', 'mono', 'CPU ' + (s.cpuPct != null ? s.cpuPct + '%' : '-')), el('span', 'mono', 'RAM ' + (s.ramPct != null ? s.ramPct + '%' : '-')), el('span', 'mono', 'Disk ' + (s.diskMax != null ? s.diskMax + '%' : '-')));
-            if (hist.length >= 2) { const sp = el('span'); sp.innerHTML = MON.renderSparkline(hist.map((p) => p.cpu), { width: 64, height: 18, max: 100 }); mRow.appendChild(sp); }
-            card.appendChild(mRow);
-            if (s.problems && s.problems.length) {
-              const prEl = el('div', 'od-sub', s.problems.slice(0, 2).map((p) => p.text).join(' · '));
-              prEl.style.color = s.status === 'warning' ? 'var(--warn)' : 'var(--err)';
-              card.appendChild(prEl);
+        // Build grouped sections cleanly
+        let sections = [];
+        if (groupBy === 'status') {
+          const sBad = rows.filter((x) => x.snap.status === 'down' || x.snap.status === 'critical');
+          const sWarn = rows.filter((x) => x.snap.status === 'warning');
+          const sOk = rows.filter((x) => x.snap.status === 'ok');
+          const sUnk = rows.filter((x) => x.snap.status === 'unknown');
+          if (sBad.length) sections.push({ id: 'st:bad', title: 'Требуют внимания (Down / Критично)', pill: 'err', items: sBad, defaultOpen: true });
+          if (sWarn.length) sections.push({ id: 'st:warn', title: 'Предупреждения', pill: 'warn', items: sWarn, defaultOpen: true });
+          if (sOk.length) sections.push({ id: 'st:ok', title: 'В норме (OK)', pill: 'ok', items: sOk, defaultOpen: rows.length <= 35 || statusFilter === 'ok' });
+          if (sUnk.length) sections.push({ id: 'st:unk', title: 'Не проверены (нет данных опроса)', pill: '', items: sUnk, defaultOpen: rows.length <= 35 && !sBad.length && !sWarn.length && !sOk.length });
+        } else if (groupBy === 'source') {
+          for (const src of catalog.sources) {
+            if (sourceFilter && src.key !== sourceFilter) continue;
+            const list = rows.filter((x) => x.origins.some((o) => o.key === src.key));
+            if (list.length) {
+              const badN = list.filter((x) => x.snap.status === 'down' || x.snap.status === 'critical').length;
+              sections.push({ id: 'src:' + src.key, title: src.label, pill: badN ? 'err' : 'ok', items: list, defaultOpen: catalog.sources.length <= 3 || badN > 0 });
             }
-            grid.appendChild(card);
           }
-          body.appendChild(grid);
+        } else if (groupBy === 'group') {
+          const gm = new Map();
+          for (const x of rows) {
+            const g = x.group || 'Без группы';
+            if (!gm.has(g)) gm.set(g, []);
+            gm.get(g).push(x);
+          }
+          const sortedG = [...gm.entries()].sort((a, b) => {
+            const badA = a[1].filter((x) => x.snap.status === 'down' || x.snap.status === 'critical').length;
+            const badB = b[1].filter((x) => x.snap.status === 'down' || x.snap.status === 'critical').length;
+            return (badB - badA) || a[0].localeCompare(b[0]);
+          });
+          for (const [g, list] of sortedG) {
+            const badN = list.filter((x) => x.snap.status === 'down' || x.snap.status === 'critical').length;
+            sections.push({ id: 'grp:' + g, title: g, pill: badN ? 'err' : '', items: list, defaultOpen: sortedG.length <= 6 || (badN > 0 && sortedG.length <= 20) });
+          }
+        } else {
+          sections.push({ id: 'all', title: 'Все объекты', pill: '', items: rows, defaultOpen: true });
+        }
+
+        if (!sections.length) {
+          body.appendChild(el('div', 'od-sub', 'По текущему фильтру ничего не найдено.'));
+          return;
+        }
+
+        const renderItemsBlock = (secId, list) => {
+          const lim = expandedLimits.get(secId) || 60;
+          const slice = list.slice(0, lim);
+          const wrap = el('div'); wrap.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+
+          if (viewMode === 'table') {
+            const tb = el('table', 'dg-table');
+            const hr = el('tr');
+            for (const h of ['Хост / ВМ', 'Источники', 'Группа', 'Статус', 'CPU', 'RAM', 'Диск', 'Проблема / детали', '★']) hr.appendChild(el('th', '', h));
+            tb.appendChild(hr);
+            for (const x of slice) {
+              const s = x.snap;
+              const tr = el('tr'); tr.style.cursor = 'pointer';
+              tr.onclick = () => { selHost = x.id; subTab = 'host'; draw(); };
+              const hTd = el('td', 'mono');
+              hTd.append(el('span', '', x.name));
+              if (x.isProd) hTd.append(' ', el('span', 'tag prod', 'prod'));
+              const srcTd = el('td'); srcTd.appendChild(monOriginTags(x.origins));
+              const grpTd = el('td', 'od-sub', x.group); grpTd.style.cssText = 'max-width:210px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; grpTd.title = x.group;
+              const stTd = el('td'); stTd.appendChild(monStatusPill(s.status));
+              const probText = (s.problems && s.problems.length)
+                ? s.problems.map((p) => p.text).join('; ').slice(0, 120)
+                : (x.virt ? ('node ' + (x.virt.node || '-') + ' · ' + (x.virt.vcpu ? x.virt.vcpu + ' vCPU' : x.virt.status)) : (s.roles || []).slice(0, 4).join(', '));
+              const probTd = el('td', 'od-sub', probText);
+              if (s.problems && s.problems.length) probTd.style.color = s.status === 'warning' ? 'var(--warn)' : 'var(--err)';
+              const wlTd = el('td');
+              if (x.inInventory) {
+                const wb = el('button', 'btn small ghost', wlSet.has(x.sshAlias) ? '★' : '☆');
+                wb.title = 'Watchlist (фоновый опрос 1 хоста)';
+                wb.onclick = (e) => { e.stopPropagation(); toggleWl(x.sshAlias); };
+                wlTd.appendChild(wb);
+              }
+              tr.append(
+                hTd, srcTd, grpTd, stTd,
+                el('td', 'mono', s.cpuPct != null ? s.cpuPct + '%' : '-'),
+                el('td', 'mono', s.ramPct != null ? s.ramPct + '%' : '-'),
+                el('td', 'mono', s.diskMax != null ? s.diskMax + '%' : '-'),
+                probTd, wlTd
+              );
+              tb.appendChild(tr);
+            }
+            wrap.appendChild(tb);
+          } else {
+            const grid = el('div'); grid.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fill,minmax(320px,1fr));gap:8px';
+            for (const x of slice) {
+              const s = x.snap;
+              const card = el('div', 'dg-kpi'); card.style.cssText = 'cursor:pointer;gap:6px';
+              card.onclick = () => { selHost = x.id; subTab = 'host'; draw(); };
+              const ch = el('div', 'bar'); ch.style.justifyContent = 'space-between';
+              const left = el('div', 'bar'); left.append(el('b', 'mono', x.name), ...(x.isProd ? [el('span', 'tag prod', 'prod')] : []));
+              const right = el('div', 'bar');
+              right.appendChild(monStatusPill(s.status));
+              if (x.inInventory) {
+                const wb = el('button', 'btn small ghost', wlSet.has(x.sshAlias) ? '★' : '☆');
+                wb.title = 'Watchlist'; wb.onclick = (e) => { e.stopPropagation(); toggleWl(x.sshAlias); };
+                right.appendChild(wb);
+              }
+              ch.append(left, right); card.appendChild(ch);
+
+              const subRow = el('div', 'bar'); subRow.style.cssText = 'justify-content:space-between;gap:6px';
+              const gEl = el('span', 'od-sub', x.group); gEl.style.cssText = 'overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:1'; gEl.title = x.group;
+              subRow.append(gEl, monOriginTags(x.origins));
+              card.appendChild(subRow);
+
+              if (s.cpuPct != null || s.ramPct != null || s.diskMax != null) {
+                const hist = MON.sliceHistory(monRuntime.history, x.id, rangeMin, Date.now());
+                const mRow = el('div', 'bar'); mRow.style.cssText = 'justify-content:space-between;font-size:11.5px';
+                mRow.append(
+                  el('span', 'mono', 'CPU ' + (s.cpuPct != null ? s.cpuPct + '%' : '-')),
+                  el('span', 'mono', 'RAM ' + (s.ramPct != null ? s.ramPct + '%' : '-')),
+                  el('span', 'mono', 'Disk ' + (s.diskMax != null ? s.diskMax + '%' : '-'))
+                );
+                if (hist.length >= 2) { const sp = el('span'); sp.innerHTML = MON.renderSparkline(hist.map((p) => p.cpu), { width: 64, height: 18, max: 100 }); mRow.appendChild(sp); }
+                card.appendChild(mRow);
+              } else if (x.virt) {
+                card.appendChild(el('div', 'od-sub mono', 'Нода ' + (x.virt.node || '-') + (x.virt.vcpu ? ' · ' + x.virt.vcpu + ' vCPU' : '') + (x.virt.maxMemBytes ? ' · ' + MON.fmtBytes(x.virt.maxMemBytes) : '')));
+              }
+
+              if (s.problems && s.problems.length) {
+                const prEl = el('div', 'od-sub', s.problems.slice(0, 2).map((p) => p.text).join(' · '));
+                prEl.style.color = s.status === 'warning' ? 'var(--warn)' : 'var(--err)';
+                card.appendChild(prEl);
+              }
+              grid.appendChild(card);
+            }
+            wrap.appendChild(grid);
+          }
+
+          if (list.length > slice.length) {
+            const moreB = el('button', 'btn small', 'Показать ещё (показано ' + slice.length + ' из ' + list.length + ')');
+            moreB.style.alignSelf = 'flex-start';
+            moreB.onclick = () => { expandedLimits.set(secId, lim + 100); drawBody(); };
+            wrap.appendChild(moreB);
+          }
+          return wrap;
+        };
+
+        for (const sec of sections) {
+          const isOpen = openSections.has(sec.id) ? openSections.get(sec.id) : sec.defaultOpen;
+          const badInSec = sec.items.filter((x) => x.snap.status === 'down' || x.snap.status === 'critical').length;
+          const warnInSec = sec.items.filter((x) => x.snap.status === 'warning').length;
+          const secWrap = el('div'); secWrap.style.cssText = 'display:flex;flex-direction:column;gap:6px';
+          if (groupBy !== 'none') {
+            const hd = el('button', 'btn small ghost');
+            hd.style.cssText = 'justify-content:flex-start;width:100%;text-align:left;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:8px;gap:8px';
+            hd.append(el('span', 'mono', isOpen ? '▾' : '▸'), el('b', '', sec.title), el('span', 'tag', String(sec.items.length)));
+            if (groupBy !== 'status' && badInSec) hd.appendChild(el('span', 'dg-pill err', 'down/crit: ' + badInSec));
+            if (groupBy !== 'status' && warnInSec) hd.appendChild(el('span', 'dg-pill warn', 'warn: ' + warnInSec));
+            hd.onclick = () => { openSections.set(sec.id, !isOpen); drawBody(); };
+            secWrap.appendChild(hd);
+          }
+          if (groupBy === 'none' || isOpen) secWrap.appendChild(renderItemsBlock(sec.id, sec.items));
+          body.appendChild(secWrap);
         }
         return;
       }
 
       if (subTab === 'host') {
-        if (!selHost || !state.hosts[selHost]) selHost = allHosts[0] || '';
+        let curItem = catalog.byId.get(selHost) || catalog.items[0] || null;
+        if (curItem) selHost = curItem.id;
+        const curIdx = curItem ? catalog.items.findIndex((x) => x.id === curItem.id) : -1;
+
         const hBar = el('div', 'bar'); hBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
         const backB = el('button', 'btn small', '← Обзор'); backB.onclick = () => { stopHostTimer(); subTab = 'overview'; draw(); };
-        const hSel = el('select');
-        for (const h of allHosts) hSel.appendChild(Object.assign(el('option', '', h), { value: h }));
-        hSel.value = selHost;
-        hSel.onchange = () => { stopHostTimer(); selHost = hSel.value; drawBody(); };
+
+        // Searchable grouped host picker button + prev/next navigation
+        const pickHostB = el('button', 'btn small');
+        pickHostB.style.cssText = 'min-width:220px;justify-content:space-between;gap:8px';
+        if (curItem) {
+          const inner = el('span', 'bar'); inner.style.gap = '6px';
+          inner.append(monStatusPill(curItem.snap.status), el('span', 'mono', curItem.name));
+          pickHostB.append(inner, el('span', 'od-sub', '▾ Поиск…'));
+        } else {
+          pickHostB.textContent = 'Выбрать хост… ▾';
+        }
+        pickHostB.onclick = async () => {
+          const pickedId = await pickMonitoringHostOne(catalog, selHost, sourceFilter);
+          if (pickedId) { stopHostTimer(); selHost = pickedId; drawBody(); }
+        };
+        const prevB = el('button', 'btn small', '‹'); prevB.title = 'Предыдущий хост';
+        prevB.disabled = curIdx <= 0;
+        prevB.onclick = () => { if (curIdx > 0) { stopHostTimer(); selHost = catalog.items[curIdx - 1].id; drawBody(); } };
+        const nextB = el('button', 'btn small', '›'); nextB.title = 'Следующий хост';
+        nextB.disabled = curIdx < 0 || curIdx >= catalog.items.length - 1;
+        nextB.onclick = () => { if (curIdx >= 0 && curIdx < catalog.items.length - 1) { stopHostTimer(); selHost = catalog.items[curIdx + 1].id; drawBody(); } };
+
         const rSel = el('select');
         for (const [m, t] of [[15, '15 мин'], [60, '1 час'], [360, '6 часов'], [1440, '24 часа']]) rSel.appendChild(Object.assign(el('option', '', t), { value: String(m) }));
         rSel.value = String(rangeMin); rSel.onchange = () => { rangeMin = Number(rSel.value) || 60; drawHostCharts(); };
-        const refB = el('button', 'btn small primary', '::refresh Опросить сейчас');
-        const autoL = el('label', 'chk'); const autoC = el('input'); autoC.type = 'checkbox'; autoC.checked = autoRefresh;
+        const canSsh = !!(curItem && curItem.inInventory && curItem.sshAlias);
+        const refB = el('button', 'btn small primary', canSsh ? '::refresh Опросить по SSH' : '::refresh Обновить');
+        const autoL = el('label', 'chk'); const autoC = el('input'); autoC.type = 'checkbox'; autoC.checked = autoRefresh; autoC.disabled = !canSsh;
         autoL.append(autoC, el('span', 't', 'Авто (20 с)'));
-        const bTerm = el('button', 'btn small', 'Терминал'); bTerm.onclick = () => openSsh(selHost);
-        const bDock = el('button', 'btn small', 'Docker'); bDock.onclick = () => dockerDialog(selHost);
-        const bLogs = el('button', 'btn small', 'Логи'); bLogs.onclick = () => openSystemdLogsPage({ host: selHost, tab: 'logs' });
-        const bDiag = el('button', 'btn small', 'Диагностика'); bDiag.onclick = () => diagnoseHost(selHost);
+        const bTerm = el('button', 'btn small', 'Терминал'); bTerm.disabled = !canSsh; bTerm.onclick = () => canSsh && openSsh(curItem.sshAlias);
+        const bDock = el('button', 'btn small', 'Docker'); bDock.disabled = !canSsh; bDock.onclick = () => canSsh && dockerDialog(curItem.sshAlias);
+        const bLogs = el('button', 'btn small', 'Логи'); bLogs.disabled = !canSsh; bLogs.onclick = () => canSsh && openSystemdLogsPage({ host: curItem.sshAlias, tab: 'logs' });
+        const bDiag = el('button', 'btn small', 'Диагностика'); bDiag.disabled = !canSsh; bDiag.onclick = () => canSsh && diagnoseHost(curItem.sshAlias);
         const bRca = el('button', 'btn small', 'RCA');
         const bRpt = el('button', 'btn small', 'Отчёт');
-        hBar.append(backB, hSel, rSel, refB, autoL, bTerm, bDock, bLogs, bDiag, bRca, bRpt);
+        if (!canSsh) {
+          for (const b of [bTerm, bDock, bLogs, bDiag]) b.title = 'Доступно только для хостов из SSH-инвентори';
+        }
+        hBar.append(backB, prevB, pickHostB, nextB, rSel, refB, autoL, bTerm, bDock, bLogs, bDiag, bRca, bRpt);
         body.appendChild(hBar);
+
+        // Origin & metadata banner for selected host/VM
+        if (curItem) {
+          const metaCard = el('div', 'panel');
+          metaCard.style.cssText = 'padding:8px 10px;display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between';
+          const mLeft = el('div', 'bar'); mLeft.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+          mLeft.append(el('b', 'mono', curItem.name), monStatusPill(curItem.snap.status), monOriginTags(curItem.origins));
+          if (curItem.isProd) mLeft.appendChild(el('span', 'tag prod', 'prod'));
+          mLeft.appendChild(el('span', 'od-sub', curItem.group));
+          if (curItem.snap.promInstance) mLeft.appendChild(el('span', 'tag mono', 'instance: ' + curItem.snap.promInstance));
+          if (curItem.virt) {
+            const v = curItem.virt;
+            const vInfo = [v.kind.toUpperCase() + ': ' + v.sourceName, v.node ? 'node ' + v.node : '', v.status, v.vcpu ? v.vcpu + ' vCPU' : '', v.maxMemBytes ? (v.memBytes ? MON.fmtBytes(v.memBytes) + ' / ' : '') + MON.fmtBytes(v.maxMemBytes) : ''].filter(Boolean).join(' · ');
+            mLeft.appendChild(el('span', 'tag mono', vInfo));
+          }
+          metaCard.appendChild(mLeft);
+          if (curItem.snap.checkedAt) metaCard.appendChild(el('span', 'od-sub', 'обновлено ' + monFmtAgo(curItem.snap.checkedAt)));
+          body.appendChild(metaCard);
+        }
 
         const chartsWrap = el('div'); chartsWrap.style.cssText = 'display:grid;grid-template-columns:repeat(auto-fit,minmax(360px,1fr));gap:10px';
         const extraWrap = el('div'); extraWrap.style.cssText = 'display:flex;flex-direction:column;gap:8px';
@@ -7496,9 +8169,9 @@ async function monitoringPage(startOpts = {}) {
 
         const drawHostCharts = async () => {
           chartsWrap.textContent = ''; extraWrap.textContent = '';
-          if (!selHost) { chartsWrap.appendChild(el('div', 'od-sub', 'Нет хостов в инвентори.')); return; }
-          const sn = monRuntime.snapshots[selHost] || {};
-          let hist = MON.sliceHistory(monRuntime.history, selHost, rangeMin, Date.now());
+          if (!curItem) { chartsWrap.appendChild(el('div', 'od-sub', 'Нет хостов и подключённых источников.')); return; }
+          const sn = (curItem.inInventory ? monRuntime.snapshots[curItem.sshAlias] : null) || curItem.snap || {};
+          let hist = MON.sliceHistory(monRuntime.history, curItem.id, rangeMin, Date.now());
           // If matched to Prometheus, pull query_range for true historical charts
           let promSeries = null;
           if (sn.promSourceId && sn.promInstance) {
@@ -7549,19 +8222,21 @@ async function monitoringPage(startOpts = {}) {
             for (const d of sn.disks.slice(0, 8)) dRow.appendChild(el('span', 'tag mono', d.mount + ': ' + d.usedPct + '%'));
             extraWrap.appendChild(dRow);
           }
-          const cands = monRuntime.cadContainers[selHost] || sn.containers || [];
+          const cands = (curItem.sshAlias && monRuntime.cadContainers[curItem.sshAlias]) || sn.containers || [];
           extraWrap.appendChild(el('div', 'dg-sec', 'Контейнеры на хосте (' + cands.length + ')'));
           if (!cands.length) {
-            extraWrap.appendChild(el('div', 'od-sub', 'Данных cAdvisor/Docker нет. Нажмите «Опросить сейчас».'));
+            extraWrap.appendChild(el('div', 'od-sub', canSsh ? 'Данных cAdvisor/Docker нет. Нажмите «Опросить по SSH».' : 'Для внешнего объекта без SSH контейнеры cAdvisor/Docker недоступны.'));
           } else {
             const tb = el('table', 'dg-table');
             const hr = el('tr'); for (const h of ['Контейнер', 'CPU %', 'RAM / Limit', 'Сеть / статус', 'Действия']) hr.appendChild(el('th', '', h)); tb.appendChild(hr);
             for (const c of cands.slice(0, 40)) {
               const tr = el('tr');
               const actTd = el('td');
-              const dB = el('button', 'btn small', 'Диагностика'); dB.onclick = () => diagnoseContainerDialog(selHost, c.name);
-              const lB = el('button', 'btn small', 'Логи'); lB.onclick = () => openSystemdLogsPage({ host: selHost, tab: 'logs', source: { kind: 'docker', container: c.name, label: 'docker: ' + c.name } });
-              actTd.append(dB, ' ', lB);
+              if (canSsh) {
+                const dB = el('button', 'btn small', 'Диагностика'); dB.onclick = () => diagnoseContainerDialog(curItem.sshAlias, c.name);
+                const lB = el('button', 'btn small', 'Логи'); lB.onclick = () => openSystemdLogsPage({ host: curItem.sshAlias, tab: 'logs', source: { kind: 'docker', container: c.name, label: 'docker: ' + c.name } });
+                actTd.append(dB, ' ', lB);
+              }
               tr.append(
                 el('td', 'mono', c.name),
                 el('td', 'mono', c.cpuPct != null ? c.cpuPct + '%' : '-'),
@@ -7580,6 +8255,7 @@ async function monitoringPage(startOpts = {}) {
             extraWrap.appendChild(el('div', 'dg-sec', 'Быстрые PromQL-запросы'));
             const pBar = el('div', 'bar'); pBar.style.flexWrap = 'wrap';
             const pSel = el('select'); for (const p of proms) pSel.appendChild(Object.assign(el('option', '', p.name), { value: p.id }));
+            if (sn.promSourceId && proms.some((p) => p.id === sn.promSourceId)) pSel.value = sn.promSourceId;
             const pIn = el('input'); pIn.style.cssText = 'flex:1;min-width:220px'; pIn.placeholder = 'PromQL, например up == 0';
             const pRun = el('button', 'btn small primary', 'Выполнить');
             pBar.append(pSel, pIn, pRun);
@@ -7604,28 +8280,31 @@ async function monitoringPage(startOpts = {}) {
           }
 
           bRca.onclick = () => openRcaDialog({
-            kind: 'monitoring', title: 'Мониторинг · ' + selHost, host: selHost,
+            kind: 'monitoring', title: 'Мониторинг · ' + curItem.name, host: curItem.sshAlias || curItem.name,
             problems: sn.problems || [],
             summaryLines: ['CPU: ' + (sn.cpuPct ?? 'n/a') + '%, RAM: ' + (sn.ramPct ?? 'n/a') + '%, Disk max: ' + (sn.diskMax ?? 'n/a') + '%, Load: ' + (sn.load1 ?? 'n/a')],
             logs: sn.stage2 && sn.stage2.sections ? sn.stage2.sections.map((s) => '[' + s.key + ']\n' + s.text).join('\n\n') : '',
           });
           bRpt.onclick = () => incidentReportDialog({
-            title: 'Инцидент мониторинга: ' + selHost, host: selHost,
+            title: 'Инцидент мониторинга: ' + curItem.name, host: curItem.sshAlias || curItem.name,
             hostDiag: (sn.problems || []).map((p) => '- ' + p.text).join('\n'),
             logExcerpts: sn.stage2 && sn.stage2.sections ? sn.stage2.sections.map((s) => '[' + s.key + ']\n' + s.text).join('\n\n') : '',
           });
         };
         refB.onclick = async () => {
-          if (!selHost) return;
+          if (!curItem) return;
           refB.disabled = true;
-          try { await scrapeDirectHost(selHost); evaluateMonAlerts(); render(); await drawHostCharts(); }
-          catch (e) { note('Ошибка опроса: ' + e.message, 8000); }
+          try {
+            if (canSsh) { await scrapeDirectHost(curItem.sshAlias); evaluateMonAlerts(); render(); }
+            else { await pollAllMonitoringSources(); }
+            await drawHostCharts();
+          } catch (e) { note('Ошибка опроса: ' + e.message, 8000); }
           finally { refB.disabled = false; }
         };
         autoC.onchange = () => {
           autoRefresh = autoC.checked;
           stopHostTimer();
-          if (autoRefresh && selHost) hostTimer = setInterval(() => { scrapeDirectHost(selHost).then(() => drawHostCharts()).catch(() => {}); }, 20000);
+          if (autoRefresh && canSsh) hostTimer = setInterval(() => { scrapeDirectHost(curItem.sshAlias).then(() => drawHostCharts()).catch(() => {}); }, 20000);
         };
         drawHostCharts();
         return;
@@ -7633,27 +8312,103 @@ async function monitoringPage(startOpts = {}) {
 
       if (subTab === 'alerts') {
         const mc = monCfg();
-        const alerts = monAllAlerts();
-        body.appendChild(el('div', 'dg-sec', 'Активные алерты (' + alerts.length + ')'));
-        if (!alerts.length) body.appendChild(el('div', 'od-sub', 'Активных алертов нет.'));
-        for (const a of alerts) {
-          const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:6px 8px;flex-wrap:wrap;border:1px solid var(--line);border-radius:6px';
-          const p = el('span', 'dg-pill ' + (a.severity === 'critical' ? 'err' : 'warn'), a.severity);
-          const info = el('div'); info.style.flex = '1';
-          info.append(el('div', '', (a.host || a.instance || '-') + ' · ' + a.name + (a.silenced ? ' (заглушён)' : '')), el('div', 'od-sub', a.summary));
-          const silSel = el('select');
-          for (const [min, lb] of [[0, 'Заглушить…'], [15, '15 мин'], [60, '1 час'], [1440, '24 часа']]) silSel.appendChild(Object.assign(el('option', '', lb), { value: String(min) }));
-          silSel.onchange = () => {
-            const m = Number(silSel.value); if (!m) return;
-            mc.silences = mc.silences.filter((s) => s.key !== a.id);
-            mc.silences.push({ key: a.id, until: Date.now() + m * 60000 });
-            save(); draw();
-          };
-          const bT = a.host && state.hosts[a.host] ? el('button', 'btn small', 'Терминал') : null; if (bT) bT.onclick = () => openSsh(a.host);
-          const bD = a.host && state.hosts[a.host] ? el('button', 'btn small', 'Docker') : null; if (bD) bD.onclick = () => dockerDialog(a.host);
-          const bR = el('button', 'btn small primary', 'RCA'); bR.onclick = () => openRcaDialog({ kind: 'alert', title: a.name + ' · ' + (a.host || ''), host: a.host || '', problems: [{ level: 'error', text: a.name + ': ' + a.summary }] });
-          r.append(p, ...(a.isProd ? [el('span', 'tag prod', 'prod')] : []), info, silSel, ...(bT ? [bT] : []), ...(bD ? [bD] : []), bR);
-          body.appendChild(r);
+        const allAlerts = monAllAlerts();
+
+        // Source filter pills for alerts
+        const srcCounts = new Map();
+        for (const a of allAlerts) {
+          const k = a.sourceKey || 'inventory';
+          if (!srcCounts.has(k)) srcCounts.set(k, { key: k, label: a.sourceLabel || k, total: 0, crit: 0 });
+          const sc = srcCounts.get(k);
+          sc.total++;
+          if (a.severity === 'critical') sc.crit++;
+        }
+        const aSrcBar = el('div', 'bar'); aSrcBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+        const mkAPill = (key, label, count) => {
+          const b = el('button', 'btn small' + (alertSourceFilter === key ? ' primary' : ''), label + ' (' + count + ')');
+          b.onclick = () => { alertSourceFilter = key; drawBody(); };
+          aSrcBar.appendChild(b);
+        };
+        mkAPill('', 'Все источники', allAlerts.length);
+        for (const sc of srcCounts.values()) mkAPill(sc.key, sc.label, sc.total);
+        body.appendChild(aSrcBar);
+
+        const aFltBar = el('div', 'bar'); aFltBar.style.cssText = 'flex-wrap:wrap;gap:6px;align-items:center';
+        const aq = el('input'); aq.placeholder = 'Поиск по алерту, хосту, тексту…'; aq.value = alertSearchQ; aq.style.cssText = 'flex:1;min-width:180px';
+        aq.oninput = () => { alertSearchQ = aq.value; drawBody(); };
+        const sevSel = el('select');
+        for (const [v, t] of [['', 'Все уровни'], ['critical', 'Только critical'], ['warning', 'Только warning']]) sevSel.appendChild(Object.assign(el('option', '', t), { value: v }));
+        sevSel.value = alertSeverityFilter; sevSel.onchange = () => { alertSeverityFilter = sevSel.value; drawBody(); };
+        const hsL = el('label', 'chk'); const hsC = el('input'); hsC.type = 'checkbox'; hsC.checked = hideSilenced; hsC.onchange = () => { hideSilenced = hsC.checked; drawBody(); };
+        hsL.append(hsC, el('span', 't', 'Скрыть заглушённые'));
+        aFltBar.append(aq, sevSel, hsL);
+        body.appendChild(aFltBar);
+
+        const alerts = allAlerts.filter((a) => {
+          if (alertSourceFilter && a.sourceKey !== alertSourceFilter) return false;
+          if (alertSeverityFilter && a.severity !== alertSeverityFilter) return false;
+          if (hideSilenced && a.silenced) return false;
+          if (alertSearchQ) {
+            const hay = [a.name, a.host, a.instance, a.summary, a.sourceLabel].join(' ').toLowerCase();
+            if (!hay.includes(alertSearchQ.toLowerCase())) return false;
+          }
+          return true;
+        });
+
+        body.appendChild(el('div', 'dg-sec', 'Активные алерты (' + alerts.length + (alerts.length !== allAlerts.length ? ' из ' + allAlerts.length : '') + ')'));
+        if (!alerts.length) {
+          body.appendChild(el('div', 'od-sub', 'Подходящих активных алертов нет.'));
+        } else {
+          // Group alerts by source
+          const bySrc = new Map();
+          for (const a of alerts) {
+            const k = a.sourceKey || 'inventory';
+            if (!bySrc.has(k)) bySrc.set(k, { key: k, label: a.sourceLabel || k, items: [] });
+            bySrc.get(k).items.push(a);
+          }
+          for (const grp of bySrc.values()) {
+            const secId = 'alert-src:' + grp.key;
+            const isOpen = openSections.has(secId) ? openSections.get(secId) : (bySrc.size <= 3 || grp.items.some((x) => x.severity === 'critical'));
+            const critN = grp.items.filter((x) => x.severity === 'critical').length;
+            const hd = el('button', 'btn small ghost');
+            hd.style.cssText = 'justify-content:flex-start;width:100%;text-align:left;padding:6px 10px;background:var(--panel);border:1px solid var(--line);border-radius:8px;gap:8px';
+            hd.append(el('span', 'mono', isOpen ? '▾' : '▸'), el('b', '', grp.label), el('span', 'tag', String(grp.items.length)));
+            if (critN) hd.appendChild(el('span', 'dg-pill err', 'critical: ' + critN));
+            hd.onclick = () => { openSections.set(secId, !isOpen); drawBody(); };
+            body.appendChild(hd);
+
+            if (!isOpen) continue;
+            const lim = expandedLimits.get(secId) || 40;
+            const slice = grp.items.slice(0, lim);
+            for (const a of slice) {
+              const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:6px 8px;flex-wrap:wrap;border:1px solid var(--line);border-radius:6px';
+              const p = el('span', 'dg-pill ' + (a.severity === 'critical' ? 'err' : 'warn'), a.severity);
+              const info = el('div'); info.style.flex = '1';
+              info.append(el('div', '', (a.host || a.instance || '-') + ' · ' + a.name + (a.silenced ? ' (заглушён)' : '')), el('div', 'od-sub', a.summary));
+              const silSel = el('select');
+              for (const [min, lb] of [[0, 'Заглушить…'], [15, '15 мин'], [60, '1 час'], [1440, '24 часа']]) silSel.appendChild(Object.assign(el('option', '', lb), { value: String(min) }));
+              silSel.onchange = () => {
+                const m = Number(silSel.value); if (!m) return;
+                mc.silences = mc.silences.filter((s) => s.key !== a.id);
+                mc.silences.push({ key: a.id, until: Date.now() + m * 60000 });
+                save(); draw();
+              };
+              const targetItem = catalog.items.find((it) => it.sshAlias === a.host || it.name === a.host || (it.snap && it.snap.promInstance === a.instance));
+              const bDash = targetItem ? el('button', 'btn small', 'Дашборд') : null;
+              if (bDash) bDash.onclick = () => { selHost = targetItem.id; subTab = 'host'; draw(); };
+              const bT = a.host && state.hosts[a.host] ? el('button', 'btn small', 'Терминал') : null; if (bT) bT.onclick = () => openSsh(a.host);
+              const bD = a.host && state.hosts[a.host] ? el('button', 'btn small', 'Docker') : null; if (bD) bD.onclick = () => dockerDialog(a.host);
+              const bR = el('button', 'btn small primary', 'RCA'); bR.onclick = () => openRcaDialog({ kind: 'alert', title: a.name + ' · ' + (a.host || ''), host: a.host || '', problems: [{ level: 'error', text: a.name + ': ' + a.summary }] });
+              r.append(p, ...(a.isProd ? [el('span', 'tag prod', 'prod')] : []), info, silSel, ...(bDash ? [bDash] : []), ...(bT ? [bT] : []), ...(bD ? [bD] : []), bR);
+              body.appendChild(r);
+            }
+            if (grp.items.length > slice.length) {
+              const moreB = el('button', 'btn small', 'Показать ещё (' + slice.length + ' из ' + grp.items.length + ')');
+              moreB.style.alignSelf = 'flex-start';
+              moreB.onclick = () => { expandedLimits.set(secId, lim + 60); drawBody(); };
+              body.appendChild(moreB);
+            }
+          }
         }
 
         body.appendChild(el('div', 'dg-sec', 'Локальные пороговые правила (' + mc.rules.length + ')'));
@@ -7670,11 +8425,36 @@ async function monitoringPage(startOpts = {}) {
         return;
       }
 
-      // Tab: Sources (Prometheus / Alertmanager / Exporters / Virtualization API)
+      // Tab: Sources (Inventory + Prometheus / Alertmanager + Direct Exporters + Virtualization API)
       const mc = monCfg();
+      const topSrcBar = el('div', 'bar'); topSrcBar.style.cssText = 'justify-content:space-between;flex-wrap:wrap;gap:8px';
+      topSrcBar.appendChild(el('div', 'od-sub', 'Здесь видно статус каждого источника и что именно из него подтянулось: какие хосты совпали с вашим инвентори, какие ВМ/таргеты найдены дополнительно и сколько получено метрик и алертов.'));
+      const syncAllSrcB = el('button', 'btn small primary', '::refresh Обновить все источники');
+      syncAllSrcB.onclick = async () => {
+        syncAllSrcB.disabled = true;
+        note('Опрашиваю все источники мониторинга…', 3500);
+        await pollAllMonitoringSources();
+        syncAllSrcB.disabled = false;
+        draw();
+      };
+      topSrcBar.appendChild(syncAllSrcB);
+      body.appendChild(topSrcBar);
+
+      // 1. Inventory (SSH) summary card
+      const invSum = catalog.sources.find((s) => s.key === 'inventory') || { total: allSshHosts.length, checked: 0, problems: 0 };
+      const invCard = el('div', 'panel'); invCard.style.cssText = 'padding:10px 12px;display:flex;flex-direction:column;gap:6px';
+      const invRow = el('div', 'bar'); invRow.style.cssText = 'justify-content:space-between;flex-wrap:wrap;gap:8px';
+      const invL = el('div', 'bar');
+      invL.append(el('span', 'tag', 'inventory'), el('b', '', 'Локальный инвентори (SSH)'), el('span', 'dg-pill ok', invSum.total + ' хост.'));
+      const invOpenB = el('button', 'btn small', 'Открыть в Обзоре');
+      invOpenB.onclick = () => { sourceFilter = 'inventory'; subTab = 'overview'; draw(); };
+      invRow.append(invL, invOpenB);
+      invCard.append(invRow, el('div', 'od-sub', 'Корневых папок: ' + catalog.folderTree.roots.length + ' · Проверено: ' + invSum.checked + ' · С проблемами: ' + invSum.problems + ' · В Watchlist: ' + (mc.watchlist || []).length));
+      body.appendChild(invCard);
+
       const addSrc = async (existing) => {
         const s = existing ? Object.assign({}, existing) : { kind: 'prometheus', name: '', url: '', authType: 'none', user: '', jumpHost: '', enabled: true };
-        const ok = await modal((b2, c2) => {
+        const savedId = await modal((b2, c2) => {
           b2.appendChild(el('div', 'od-title', existing ? 'Изменить источник' : 'Добавить Prometheus / Alertmanager'));
           const kS = el('select'); for (const [v, t] of [['prometheus', 'Prometheus'], ['alertmanager', 'Alertmanager']]) kS.appendChild(Object.assign(el('option', '', t), { value: v })); kS.value = s.kind; labeled(b2, 'Тип', kS);
           const nm = labeled(b2, 'Название', el('input')); nm.value = s.name || '';
@@ -7682,55 +8462,135 @@ async function monitoringPage(startOpts = {}) {
           const at = el('select'); for (const [v, t] of [['none', 'Без авторизации'], ['bearer', 'Bearer token'], ['basic', 'Basic auth']]) at.appendChild(Object.assign(el('option', '', t), { value: v })); at.value = s.authType || 'none'; labeled(b2, 'Авторизация', at);
           const us = labeled(b2, 'Логин (для Basic)', el('input')); us.value = s.user || '';
           const pw = labeled(b2, 'Токен / пароль (хранится зашифрованно)', el('input')); pw.type = 'password';
-          const jS = el('select'); jS.appendChild(Object.assign(el('option', '', 'Прямое подключение'), { value: '' })); for (const h of allHosts) jS.appendChild(Object.assign(el('option', '', 'Через SSH jump-хост: ' + h), { value: h })); jS.value = s.jumpHost || ''; labeled(b2, 'Закрытый контур (SSH-туннель)', jS);
-          const f2 = el('div', 'od-foot'); const n2 = el('button', 'btn', 'Отмена'); n2.onclick = () => c2(false);
-          const o2 = el('button', 'btn primary', 'Сохранить');
+          const jS = el('select'); jS.appendChild(Object.assign(el('option', '', 'Прямое подключение'), { value: '' })); for (const h of allSshHosts) jS.appendChild(Object.assign(el('option', '', 'Через SSH jump-хост: ' + h), { value: h })); jS.value = s.jumpHost || ''; labeled(b2, 'Закрытый контур (SSH-туннель)', jS);
+          const f2 = el('div', 'od-foot'); const n2 = el('button', 'btn', 'Отмена'); n2.onclick = () => c2(null);
+          const o2 = el('button', 'btn primary', 'Сохранить и опросить');
           o2.onclick = async () => {
             if (!ur.value.trim()) return note('Укажите URL.', 4000);
             const id = existing ? existing.id : ('prom-' + Date.now().toString(36));
             const rec = { id, kind: kS.value, name: nm.value.trim() || kS.value, url: MON.normUrl(ur.value), authType: at.value, user: us.value.trim(), jumpHost: jS.value, certPem: s.certPem || '', certFp: s.certFp || '', enabled: true };
             if (existing) Object.assign(existing, rec); else mc.sources.push(rec);
             if (pw.value.trim()) await saveToken('mon-' + id, pw.value.trim()).catch(() => {});
-            save(); c2(true);
+            save(); c2(id);
           };
           f2.append(n2, o2); b2.appendChild(f2);
         }, 560);
-        if (ok) drawBody();
+        if (savedId) {
+          note('Опрашиваю источник…', 3000);
+          await pollPrometheusSources(savedId);
+          draw();
+        }
       };
       const addVirt = async (existing) => {
         const s = existing ? Object.assign({}, existing) : { kind: 'proxmox', name: '', url: '', enabled: true };
-        const ok = await modal((b2, c2) => {
-          b2.appendChild(el('div', 'od-title', existing ? 'Изменить API виртуализации' : 'Подключить API виртуализации (Этап 2)'));
+        const savedId = await modal((b2, c2) => {
+          b2.appendChild(el('div', 'od-title', existing ? 'Изменить API виртуализации' : 'Подключить API виртуализации (Proxmox / vSphere)'));
           const kS = el('select'); for (const v of Object.values(MON.VIRT_KINDS)) kS.appendChild(Object.assign(el('option', '', v.title), { value: v.id })); kS.value = s.kind; labeled(b2, 'Платформа', kS);
           const nm = labeled(b2, 'Название', el('input')); nm.value = s.name || '';
           const ur = labeled(b2, 'URL API', el('input'), 'Например https://pve.example.internal:8006'); ur.value = s.url || '';
           const tok = labeled(b2, 'API-токен / Session ID (хранится зашифрованно)', el('input'), 'Для Proxmox: user@pam!tokenid=secret'); tok.type = 'password';
-          const f2 = el('div', 'od-foot'); const n2 = el('button', 'btn', 'Отмена'); n2.onclick = () => c2(false);
-          const o2 = el('button', 'btn primary', 'Сохранить');
+          const f2 = el('div', 'od-foot'); const n2 = el('button', 'btn', 'Отмена'); n2.onclick = () => c2(null);
+          const o2 = el('button', 'btn primary', 'Сохранить и опросить');
           o2.onclick = async () => {
             if (!ur.value.trim()) return note('Укажите URL.', 4000);
             const id = existing ? existing.id : ('virt-' + Date.now().toString(36));
             const rec = { id, kind: kS.value, name: nm.value.trim() || kS.value, url: MON.normUrl(ur.value), certPem: s.certPem || '', certFp: s.certFp || '', enabled: true };
             if (existing) Object.assign(existing, rec); else mc.virtSources.push(rec);
             if (tok.value.trim()) await saveToken('mon-virt-' + id, tok.value.trim()).catch(() => {});
-            save(); c2(true);
+            save(); c2(id);
           };
           f2.append(n2, o2); b2.appendChild(f2);
         }, 540);
-        if (ok) drawBody();
+        if (savedId) {
+          note('Опрашиваю API виртуализации…', 3000);
+          await pollVirtSources(savedId);
+          draw();
+        }
       };
 
+      const renderSourceDetails = (srcKey, items) => {
+        const boxD = el('div'); boxD.style.cssText = 'border-top:1px solid var(--line);padding-top:8px;display:flex;flex-direction:column;gap:6px;max-height:260px;overflow:auto';
+        const matched = items.filter((x) => x.inInventory);
+        const external = items.filter((x) => !x.inInventory);
+        if (!items.length) {
+          boxD.appendChild(el('div', 'od-sub', 'Данные ещё не получены или источник вернул пустой список. Нажмите «Обновить».'));
+          return boxD;
+        }
+        const mkBlock = (title, list) => {
+          if (!list.length) return;
+          boxD.appendChild(el('div', 'od-sub', title + ' (' + list.length + '):'));
+          const grid = el('div', 'bar'); grid.style.cssText = 'flex-wrap:wrap;gap:4px';
+          for (const it of list.slice(0, 60)) {
+            const b = el('button', 'btn small ghost');
+            b.style.cssText = 'padding:2px 8px;border:1px solid var(--line);gap:5px';
+            const extra = it.virt && it.virt.node ? (' · ' + it.virt.node) : (it.snap.cpuPct != null ? (' · CPU ' + it.snap.cpuPct + '%') : '');
+            b.append(monStatusPill(it.snap.status), el('span', 'mono', it.name + extra));
+            b.onclick = () => { selHost = it.id; subTab = 'host'; draw(); };
+            grid.appendChild(b);
+          }
+          if (list.length > 60) grid.appendChild(el('span', 'tag', '+ ещё ' + (list.length - 60) + ' (см. в Обзоре)'));
+          boxD.appendChild(grid);
+        };
+        mkBlock('Совпали с вашим SSH-инвентори', matched);
+        mkBlock('Найдены только в этом источнике', external);
+        return boxD;
+      };
+
+      // 2. Prometheus & Alertmanager
       const sHd = el('div', 'bar'); sHd.append(el('b', '', 'Серверы Prometheus и Alertmanager'), Object.assign(el('button', 'btn small primary', '::plus Добавить сервер…'), { onclick: () => addSrc(null) }));
       body.appendChild(sHd);
       if (!mc.sources.length) body.appendChild(el('div', 'od-sub', 'Серверы Prometheus/Alertmanager не добавлены.'));
       for (const s of mc.sources) {
-        const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:5px 8px;flex-wrap:wrap';
+        const st = monRuntime.sourceStats[s.id] || null;
+        const srcKey = (s.kind === 'alertmanager' ? 'am:' : 'prom:') + s.id;
+        const srcMeta = catalog.sources.find((x) => x.key === srcKey);
+        const srcItems = s.kind === 'prometheus' ? catalog.items.filter((it) => it.origins.some((o) => o.key === srcKey)) : [];
+
+        const card = el('div', 'panel'); card.style.cssText = 'padding:10px 12px;display:flex;flex-direction:column;gap:6px';
+        const r = el('div', 'bar'); r.style.cssText = 'justify-content:space-between;flex-wrap:wrap;gap:8px';
+        const left = el('div', 'bar'); left.style.flexWrap = 'wrap';
+        left.append(el('span', 'tag', s.kind), el('b', '', s.name), el('span', 'od-sub mono', s.url + (s.jumpHost ? ' (via ' + s.jumpHost + ')' : '')));
+        if (!st) left.appendChild(el('span', 'dg-pill', 'не опрашивался'));
+        else if (st.ok) left.appendChild(el('span', 'dg-pill ok', 'подключено · ' + monFmtAgo(st.checkedAt)));
+        else left.appendChild(el('span', 'dg-pill err', 'ошибка: ' + (st.error || 'нет ответа')));
+
+        const right = el('div', 'bar');
+        const rf = el('button', 'btn small', '::refresh Обновить');
+        rf.onclick = async () => { rf.disabled = true; await pollPrometheusSources(s.id); rf.disabled = false; draw(); };
+        if (s.kind === 'prometheus') {
+          const ov = el('button', 'btn small', 'В Обзоре (' + srcItems.length + ')');
+          ov.onclick = () => { sourceFilter = srcKey; subTab = 'overview'; draw(); };
+          const det = el('button', 'btn small', expandedSources.has(s.id) ? 'Скрыть состав' : 'Состав (' + srcItems.length + ')');
+          det.onclick = () => { if (expandedSources.has(s.id)) expandedSources.delete(s.id); else expandedSources.add(s.id); drawBody(); };
+          right.append(ov, det);
+        }
         const ed = el('button', 'btn small', 'Изменить'); ed.onclick = () => addSrc(s);
-        const dl = el('button', 'btn small', 'Удалить'); dl.onclick = () => { mc.sources = mc.sources.filter((x) => x !== s); deleteToken('mon-' + s.id).catch(() => {}); save(); drawBody(); };
-        r.append(el('span', 'tag', s.kind), el('span', 'name', s.name), el('span', 'n mono', s.url + (s.jumpHost ? ' (via ' + s.jumpHost + ')' : '')), ed, dl);
-        body.appendChild(r);
+        const dl = el('button', 'btn small', 'Удалить');
+        dl.onclick = () => {
+          mc.sources = mc.sources.filter((x) => x !== s);
+          delete monRuntime.promInstances[s.id]; delete monRuntime.promAlertsBySrc[s.id]; delete monRuntime.sourceStats[s.id];
+          monRuntime.promAlerts = Object.values(monRuntime.promAlertsBySrc).flat();
+          deleteToken('mon-' + s.id).catch(() => {}); save(); draw();
+        };
+        right.append(rf, ed, dl);
+        r.append(left, right);
+        card.appendChild(r);
+
+        if (st && st.ok) {
+          const summary = s.kind === 'prometheus'
+            ? ('Таргетов: ' + (st.targetsTotal || 0) + ' (UP: ' + (st.targetsUp || 0) + ', DOWN: ' + (st.targetsDown || 0) + ') · Совпало с инвентори: ' + ((srcMeta && srcMeta.matched) || 0) + ' · Только в Prometheus: ' + ((srcMeta && srcMeta.onlyExternal) || 0) + ' · С метриками CPU/RAM/Disk: ' + (st.metricsHosts || 0) + ' · Алертов: ' + (st.alertsCount || 0))
+            : ('Активных алертов Alertmanager: ' + (st.alertsCount || 0));
+          card.appendChild(el('div', 'od-sub', summary));
+        } else if (st && !st.ok) {
+          const er = el('div', 'od-sub', 'Последняя попытка ' + monFmtAgo(st.checkedAt) + ': ' + (st.error || 'не удалось подключиться'));
+          er.style.color = 'var(--err)';
+          card.appendChild(er);
+        }
+        if (s.kind === 'prometheus' && expandedSources.has(s.id)) card.appendChild(renderSourceDetails(srcKey, srcItems));
+        body.appendChild(card);
       }
 
+      // 3. Direct exporters
       body.appendChild(el('div', 'dg-sec', 'Прямой опрос экспортеров (node_exporter / cAdvisor / SSH)'));
       const dBar = el('div', 'bar'); dBar.style.flexWrap = 'wrap';
       const npIn = el('input'); npIn.type = 'number'; npIn.value = String(mc.nodePort || 9100); npIn.style.width = '90px'; npIn.onchange = () => { mc.nodePort = Number(npIn.value) || 9100; save(); };
@@ -7740,14 +8600,53 @@ async function monitoringPage(startOpts = {}) {
       dBar.append(el('span', 'od-sub', 'node_exporter:'), npIn, el('span', 'od-sub', 'cAdvisor:'), cpIn, sshL, fbL);
       body.appendChild(dBar);
 
-      const vHd = el('div', 'bar'); vHd.style.marginTop = '6px'; vHd.append(el('b', '', 'API виртуализации (Proxmox / vSphere / Generic, для Этапа 2)'), Object.assign(el('button', 'btn small', '::plus Подключить виртуализацию…'), { onclick: () => addVirt(null) }));
+      // 4. Virtualization APIs (Proxmox VE / VMware vSphere / Generic)
+      const vHd = el('div', 'bar'); vHd.style.marginTop = '6px';
+      vHd.append(el('b', '', 'Виртуализация (Proxmox VE / VMware vSphere / Generic API)'), Object.assign(el('button', 'btn small', '::plus Подключить виртуализацию…'), { onclick: () => addVirt(null) }));
       body.appendChild(vHd);
+      if (!mc.virtSources.length) body.appendChild(el('div', 'od-sub', 'Платформы виртуализации не подключены.'));
       for (const v of mc.virtSources) {
-        const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:5px 8px;flex-wrap:wrap';
+        const st = monRuntime.sourceStats[v.id] || null;
+        const srcKey = 'virt:' + v.id;
+        const srcMeta = catalog.sources.find((x) => x.key === srcKey);
+        const srcItems = catalog.items.filter((it) => it.origins.some((o) => o.key === srcKey));
+
+        const card = el('div', 'panel'); card.style.cssText = 'padding:10px 12px;display:flex;flex-direction:column;gap:6px';
+        const r = el('div', 'bar'); r.style.cssText = 'justify-content:space-between;flex-wrap:wrap;gap:8px';
+        const left = el('div', 'bar'); left.style.flexWrap = 'wrap';
+        left.append(el('span', 'tag', v.kind), el('b', '', v.name), el('span', 'od-sub mono', v.url));
+        if (!st) left.appendChild(el('span', 'dg-pill', 'не опрашивался'));
+        else if (st.ok) left.appendChild(el('span', 'dg-pill ok', 'подключено · ' + monFmtAgo(st.checkedAt)));
+        else left.appendChild(el('span', 'dg-pill err', 'ошибка: ' + (st.error || 'нет ответа')));
+
+        const right = el('div', 'bar');
+        const rf = el('button', 'btn small', '::refresh Обновить');
+        rf.onclick = async () => { rf.disabled = true; await pollVirtSources(v.id); rf.disabled = false; draw(); };
+        const ov = el('button', 'btn small', 'В Обзоре (' + srcItems.length + ')');
+        ov.onclick = () => { sourceFilter = srcKey; subTab = 'overview'; draw(); };
+        const det = el('button', 'btn small', expandedSources.has(v.id) ? 'Скрыть состав' : 'Состав (' + srcItems.length + ')');
+        det.onclick = () => { if (expandedSources.has(v.id)) expandedSources.delete(v.id); else expandedSources.add(v.id); drawBody(); };
         const ed = el('button', 'btn small', 'Изменить'); ed.onclick = () => addVirt(v);
-        const dl = el('button', 'btn small', 'Удалить'); dl.onclick = () => { mc.virtSources = mc.virtSources.filter((x) => x !== v); deleteToken('mon-virt-' + v.id).catch(() => {}); save(); drawBody(); };
-        r.append(el('span', 'tag', v.kind), el('span', 'name', v.name), el('span', 'n mono', v.url), ed, dl);
-        body.appendChild(r);
+        const dl = el('button', 'btn small', 'Удалить');
+        dl.onclick = () => {
+          mc.virtSources = mc.virtSources.filter((x) => x !== v);
+          delete monRuntime.virtVms[v.id]; delete monRuntime.sourceStats[v.id];
+          deleteToken('mon-virt-' + v.id).catch(() => {}); save(); draw();
+        };
+        right.append(ov, det, rf, ed, dl);
+        r.append(left, right);
+        card.appendChild(r);
+
+        if (st && st.ok) {
+          const nodesTxt = st.nodes && st.nodes.length ? (' · Нод: ' + st.nodes.length + ' (' + st.nodes.slice(0, 6).join(', ') + (st.nodes.length > 6 ? '…' : '') + ')') : '';
+          card.appendChild(el('div', 'od-sub', 'ВМ: ' + (st.vmsTotal || 0) + ' (running: ' + (st.vmsRunning || 0) + ', stopped: ' + (st.vmsStopped || 0) + ')' + nodesTxt + ' · Совпало с инвентори: ' + ((srcMeta && srcMeta.matched) || 0) + ' · Только в ' + v.kind + ': ' + ((srcMeta && srcMeta.onlyExternal) || 0)));
+        } else if (st && !st.ok) {
+          const er = el('div', 'od-sub', 'Последняя попытка ' + monFmtAgo(st.checkedAt) + ': ' + (st.error || 'не удалось подключиться'));
+          er.style.color = 'var(--err)';
+          card.appendChild(er);
+        }
+        if (expandedSources.has(v.id)) card.appendChild(renderSourceDetails(srcKey, srcItems));
+        body.appendChild(card);
       }
     };
 
@@ -10744,26 +11643,44 @@ async function pollBroker() {
   } finally { brokerPollBusy = false; }
 }
 async function installBroker() {
-  const ok = await dialog({ title: 'Подключить Claude к брокеру?', text: 'Будет записан файл ~/.ops-deck/broker/mcp.js и выполнена команда «claude mcp add ops-deck-broker». Claude получит два инструмента: список выданных вам хостов и запуск команды на хосте. Ключей и ssh-agent у Claude нет: команды выполняет это приложение, и только на хостах, которым вы выдали доступ.', ok: 'Подключить' });
-  if (!ok) return;
+  const ok = await dialog({ title: 'Подключить Claude к брокеру?', text: 'Будет записан файл ~/.ops-deck/broker/mcp.js и выполнена команда «claude mcp add --scope user ops-deck-broker». Claude получит инструменты брокера Ops Deck: интеграции (Jira, GitLab, GitHub), хосты (только по выданным доступам), Docker, Ansible и Trivy. Ключи и токены остаются в Ops Deck.', ok: 'Подключить' });
+  if (!ok) return false;
   await desktop.fs.mkdir(BROKER, { recursive: true });
   await desktop.fs.writeFile(BROKER + '/mcp.js', window.OpsCore.brokerMcpSource, 'utf8');
   const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
   const mcpPath = isWin ? home + '\\.ops-deck\\broker\\mcp.js' : home + '/.ops-deck/broker/mcp.js';
-  const r = await runCmd(isWin ? 'cmd.exe' : 'sh', isWin ? ['/c', 'claude', 'mcp', 'add', '--scope', 'user', 'ops-deck-broker', '--', 'node', mcpPath] : ['-c', 'claude mcp add --scope user ops-deck-broker -- node "' + mcpPath + '"']);
+  let r = await runCmd(isWin ? 'cmd.exe' : 'sh', isWin ? ['/c', 'claude', 'mcp', 'add', '--scope', 'user', 'ops-deck-broker', '--', 'node', mcpPath] : ['-c', 'claude mcp add --scope user ops-deck-broker -- node "' + mcpPath + '"']);
+  const combined = (r.out || '') + '\n' + (r.err || '');
+  if (r.code && /already exists/i.test(combined)) {
+    await runCmd(isWin ? 'cmd.exe' : 'sh', isWin ? ['/c', 'claude', 'mcp', 'remove', '--scope', 'user', 'ops-deck-broker'] : ['-c', 'claude mcp remove --scope user ops-deck-broker']);
+    r = await runCmd(isWin ? 'cmd.exe' : 'sh', isWin ? ['/c', 'claude', 'mcp', 'add', '--scope', 'user', 'ops-deck-broker', '--', 'node', mcpPath] : ['-c', 'claude mcp add --scope user ops-deck-broker -- node "' + mcpPath + '"']);
+  }
+  if (r.code) {
+    await publishGrants();
+    note('Не удалось зарегистрировать ops-deck-broker в Claude CLI: ' + (firstLine(r.err) || firstLine(r.out) || ('код ' + r.code)) + '. Убедитесь, что команда claude доступна в PATH.', 14000);
+    return false;
+  }
   const first = !state.ui.brokerOn; state.ui.brokerOn = true; save(); await publishGrants(); if (first) window.dispatchEvent(new Event('ops-broker-on'));
-  note('Брокер включён. ' + (firstLine(r.out) || firstLine(r.err) || 'Перезапустите claude, чтобы он увидел инструменты.'), 12000);
+  note('Брокер подключён к Claude. ' + (firstLine(r.out) || 'Перезапустите сессию claude, чтобы он увидел инструменты (Jira, GitLab, GitHub, хосты).'), 12000);
+  return true;
 }
 async function installBrokerAgy() {
-  const ok = await dialog({ title: 'Подключить Antigravity CLI к брокеру?', text: 'Будет записан файл ~/.ops-deck/broker/mcp.js и выполнена команда «agy mcp add ops-deck-broker». Antigravity получит те же инструменты брокера (хосты, GitLab, Jira, GitHub, Docker, Ansible) по вашим правилам доступа и с подтверждением на prod.', ok: 'Подключить' });
-  if (!ok) return;
+  const ok = await dialog({ title: 'Подключить Antigravity CLI к брокеру?', text: 'Будет записан файл ~/.ops-deck/broker/mcp.js и выполнена команда «agy mcp add ops-deck-broker». Antigravity получит те же инструменты брокера (хосты, GitLab, Jira, GitHub, Docker, Ansible, Trivy) по вашим правилам доступа и с подтверждением на prod.', ok: 'Подключить' });
+  if (!ok) return false;
   await desktop.fs.mkdir(BROKER, { recursive: true });
   await desktop.fs.writeFile(BROKER + '/mcp.js', window.OpsCore.brokerMcpSource, 'utf8');
   const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
   const mcpPath = isWin ? home + '\\.ops-deck\\broker\\mcp.js' : home + '/.ops-deck/broker/mcp.js';
   const r = await agyRun(['mcp', 'add', 'ops-deck-broker', '--', 'node', mcpPath], 20000);
+  const combined = (r.out || '') + '\n' + (r.err || '');
+  if (r.code && !/already exists/i.test(combined)) {
+    await publishGrants();
+    note('Не удалось подключить брокер к Antigravity: ' + (firstLine(r.err) || firstLine(r.out) || ('код ' + r.code)), 14000);
+    return false;
+  }
   const first = !state.ui.brokerOn; state.ui.brokerOn = true; state.ui.brokerAgyOn = true; save(); await publishGrants(); if (first) window.dispatchEvent(new Event('ops-broker-on'));
   note('Брокер подключён к Antigravity. ' + (firstLine(r.out) || firstLine(r.err) || 'Перезапустите agy, чтобы он увидел инструменты.'), 12000);
+  return true;
 }
 function grantDialog(prefillPattern) {
   return new Promise((resolve) => {
@@ -11185,6 +12102,24 @@ async function integrationsDialog() {
       box.appendChild(el('div', 'od-title', 'Интеграции'));
       const hint = el('div', '', 'Jira, GitLab и GitHub (только github.com). Токен хранится на этом компьютере в зашифрованном виде и не виден Claude: Claude работает через приложение и только в рамках прав. Force-push запрещён всегда.');
       hint.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5;margin:4px 0 8px'; box.appendChild(hint);
+      // MCP Broker status banner so users immediately see whether Claude / Antigravity can access these integrations.
+      const brkCard = el('div', 'panel');
+      brkCard.style.cssText = 'padding:8px 10px;margin-bottom:10px;display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;border:1px solid ' + (state.ui.brokerOn ? 'var(--line2)' : 'var(--warn)');
+      const brkText = el('div'); brkText.style.cssText = 'font-size:12px;line-height:1.45;flex:1;min-width:220px';
+      if (state.ui.brokerOn) {
+        brkText.append(el('b', '', 'MCP-брокер подключён'), el('div', 'od-sub', 'AI-агент видит подключённые интеграции через инструменты integration_list, jira, gitlab и github (Ops Deck должен быть открыт).'));
+      } else {
+        brkText.append(el('b', '', 'AI-агенты пока не видят интеграции Ops Deck'), el('div', 'od-sub', 'Чтобы Claude Code или Antigravity могли работать с Jira/GitLab/GitHub через Ops Deck, подключите MCP-брокер и перезапустите сессию AI.'));
+      }
+      const brkBtns = el('div', 'bar');
+      const bCl = el('button', 'btn small' + (state.ui.brokerOn ? '' : ' primary'), state.ui.brokerOn ? 'Переустановить для Claude' : 'Подключить Claude');
+      bCl.onclick = async () => { await installBroker(); draw(); };
+      const bAg = el('button', 'btn small', state.ui.brokerAgyOn ? 'Переустановить для Antigravity' : 'Подключить Antigravity');
+      bAg.onclick = async () => { await installBrokerAgy(); draw(); };
+      brkBtns.append(bCl, bAg);
+      brkCard.append(brkText, brkBtns);
+      box.appendChild(brkCard);
+
       const items = IG.list(state);
       if (!items.length) box.appendChild(el('div', 'tag', 'Пока нет ни одной интеграции.'));
       for (const i of items) {
@@ -11196,7 +12131,7 @@ async function integrationsDialog() {
         const btn = (t, f) => { const b = el('button', 'btn', t); b.onclick = f; r.appendChild(b); return b; };
         btn('Открыть', () => { if (desktop.shell) close(); openWebTab(i.url, i.name, i.id); });
         btn('Проверить', async () => { await testIntegration(i.id); draw(); });
-        btn(has ? 'Обновить токен' : 'Ввести токен', async () => { if (await setIntegrationToken(i.id)) { IG.updateIntegration(state, i.id, { revoked: null }); save(); } draw(); });
+        btn(has ? 'Обновить токен' : 'Ввести токен', async () => { if (await setIntegrationToken(i.id)) { IG.updateIntegration(state, i.id, { revoked: null }); save(); await publishIntegrations(); } draw(); });
         if (has) btn('Отозвать', async () => {
           if (!(await confirmBox('Отозвать токен «' + i.name + '»?', ['Токен будет удалён с этого компьютера. Интеграция и привязки останутся.'], 'Отозвать'))) return;
           if (i.kind === 'gitlab' && (await confirmBox('Отозвать токен ещё и на сервере GitLab?', ['Токен перестанет работать везде, где вы его использовали.'], 'Отозвать на сервере'))) {
@@ -11205,11 +12140,11 @@ async function integrationsDialog() {
           await deleteToken(intSecret(i.id)); IG.revokeIntegration(state, i.id);
           const mine = IG.liveGrants(state.ui.pushGrants).filter((g) => g.integration === i.id);
           if (mine.length && (await confirmBox('Удалить и запомненные разрешения?', ['Для «' + i.name + '» запомнено разрешений Claude: ' + mine.length + '.', 'Без токена они всё равно не сработают, но после нового токена снова начнут действовать, если их оставить.', '', '«Отмена», оставить их.'], 'Удалить разрешения'))) state.ui.pushGrants = (state.ui.pushGrants || []).filter((g) => g.integration !== i.id);
-          save(); draw();
+          save(); await publishIntegrations(); draw();
         });
         btn('Удалить', async () => {
           if (!(await dialog({ title: 'Удалить интеграцию «' + i.name + '»?', text: 'Токен, привязки проектов и хостов и запомненные разрешения push будут удалены.', ok: 'Удалить', danger: true }))) return;
-          await deleteToken(intSecret(i.id)); IG.removeIntegration(state, i.id); save(); draw();
+          await deleteToken(intSecret(i.id)); IG.removeIntegration(state, i.id); save(); await publishIntegrations(); draw();
         });
         box.appendChild(r);
       }
@@ -11249,6 +12184,11 @@ async function newIntegration(kind) {
   save();
   if (r.integration.insecure) note('Адрес без https: токен пойдёт по сети открытым текстом.', 12000);
   if (K.tokenRequired || kind === 'github') await setIntegrationToken(r.id);
+  await publishIntegrations();
+  if (!state.ui.brokerOn) {
+    const connectNow = await confirmBox('Подключить интеграцию к Claude?', ['Интеграция «' + r.integration.name + '» добавлена, но MCP-брокер Ops Deck ещё не подключён к Claude CLI.', 'Без этого Claude не увидит Jira/GitLab/GitHub из Ops Deck.'], 'Подключить Claude');
+    if (connectNow) await installBroker();
+  }
 }
 // Default integration of a project or a host, per kind.
 async function bindDialog(obj, title) {
@@ -11260,7 +12200,7 @@ async function bindDialog(obj, title) {
       const sel = el('select'); sel.appendChild(new Option('(не выбрано)', ''));
       for (const o of opts) sel.appendChild(new Option(o.name + (o.revoked ? ' (отозван)' : ''), o.id));
       sel.value = (obj.integrations && obj.integrations[k]) || ''; sel.disabled = !opts.length;
-      sel.onchange = () => { IG.bind(obj, k, sel.value); save(); };
+      sel.onchange = () => { IG.bind(obj, k, sel.value); save(); publishIntegrations().catch(() => {}); };
       row.appendChild(sel); if (!opts.length) row.appendChild(el('span', 'tag', 'нет интеграций')); box.appendChild(row);
     }
     const cl = el('button', 'btn', 'Готово'); cl.style.marginTop = '10px'; cl.onclick = () => close(); box.appendChild(cl);
@@ -12431,6 +13371,11 @@ async function onShellAction(a) {
       if (a.act === 'deny') { q.deny(); note('Отклонено: ' + q.title, 8000); return; }
       if (q.focus) q.focus(); return;
     }
+    if (a.type === 'tab') {
+      const t = tabs.find((x) => x.id === a.id);
+      if (t) { activate(t); closeTabNotification(t.id); }
+      return;
+    }
     if (a.type === 'attention') {
       const q = [...asks.values()][0]; if (q) { if (q.focus) q.focus(); return; }
       const t = tabs.find((x) => x.kind === 'claude' && x.alive && WT.sessionState(x).id === 'ask'); if (t) activate(t);
@@ -12700,7 +13645,7 @@ async function main() {
   isWin = (await desktop.os.platform().catch(() => '')) === 'win32';
   desktop.app.dock.setIcon(icon()).catch(() => {});
   desktop.window.setOptions({ width: 1280, height: 800, minWidth: 900, minHeight: 560 }).catch(() => {});
-  await load(); installDebugHooks(); await initDesign(); pruneLogs(); pruneAuditFiles(); loadMonCache(); setInterval(pruneLogs, 3600e3); setInterval(pruneAuditFiles, 3600e3); setInterval(() => { pollPrometheusSources().catch(() => {}); pollWatchlistHosts().catch(() => {}); }, 60000); setTimeout(() => { pollPrometheusSources().catch(() => {}); }, 8000); restoreSnippets().then(loadSources).catch(() => {});
+  await load(); installDebugHooks(); await initDesign(); pruneLogs(); pruneAuditFiles(); loadMonCache(); setInterval(pruneLogs, 3600e3); setInterval(pruneAuditFiles, 3600e3); setInterval(() => { pollAllMonitoringSources().catch(() => {}); pollWatchlistHosts().catch(() => {}); }, 60000); setTimeout(() => { pollAllMonitoringSources().catch(() => {}); }, 8000); restoreSnippets().then(loadSources).catch(() => {});
   providers();
   render(); renderTabs(); setMode(['hosts', 'claude'].includes(state.ui.mode) ? state.ui.mode : (state.ui.baseMode || 'hosts'), true);
   if (!state.ui.wizardDone) setTimeout(wizard, 400);
