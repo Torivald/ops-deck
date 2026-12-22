@@ -97,13 +97,39 @@ const THEME_LIST = [
   { id: 'blueprint', name: 'Blueprint CAD', hint: 'инженерный чертёж с сеткой', dark: true, palette: 'blueprint' },
   { id: 'sakura', name: 'Сакура', hint: 'светлая дневная, мягкий розовый', dark: false, palette: 'sakura' },
 ];
+const { CHARACTERS, LEGACY_THEMES, variants } = require('./anime');
+for (const variant of variants) {
+  const { key, title, sub, id, bg, panel, fg, a, b, dark } = variant;
+  const foundation = dark ? THEMES.dark : THEMES.light;
+  const tint = amount => mixHex(panel, a, amount);
+  const accent = ensureContrast(a, panel);
+  const vars = THEMES[key] = { ...foundation, '--bg': bg, '--panel': panel, '--text': fg,
+    '--accent': accent, '--accent2': b, '--ink': ensureContrast(panel, accent),
+    '--term': panel, '--focus': rgbaHex(accent, 0.38) };
+  for (const [amount, keys] of [
+    [0.03, ['box', 'ctl']], [0.08, ['raise', 'hover', 'ctlh']], [0.16, ['line']],
+    [0.22, ['sel', 'line2', 'thumb']], [0.32, ['line3', 'thumbh']], [0.63, ['selline']],
+  ]) for (const key of keys) vars['--' + key] = tint(amount);
+  vars['--muted'] = ensureContrast(ensureContrast(foundation['--muted'], bg), panel);
+  for (const status of ['err', 'warn']) vars['--' + status] = ensureContrast(vars['--' + status], panel);
+  const base = PALETTES[dark ? 'opsdark' : 'opslight'].theme;
+  const foreground = ensureContrast(fg, panel, 7);
+  const theme = { ...base, background: panel, foreground, cursor: accent,
+    cursorAccent: vars['--ink'], selectionForeground: foreground, selectionBackground: tint(0.35) + '80',
+    magenta: accent, cyan: b };
+  for (const ansi of ANSI_KEYS) theme[ansi] = ensureContrast(theme[ansi], panel, 5);
+  PALETTES[key] = { id: key, name: CHARACTERS[id] + ' · ' + title, dark, theme };
+  THEME_LIST.push({ ...variant, id: key, character: id, name: title, hint: sub, palette: key,
+    art: 'center ' + variant.position + '%' });
+}
 const THEME_META = Object.fromEntries(THEME_LIST.map((t) => [t.id, t]));
 const isThemeDark = (id) => (THEME_META[id] ? THEME_META[id].dark : true);
 const themePaletteId = (id) => (THEME_META[id] ? THEME_META[id].palette : 'opsdark');
 const themeIssues = (id) => { const t = THEMES[id]; const out = []; for (const [fg, bg] of [['--text', '--bg'], ['--text', '--panel'], ['--muted', '--panel'], ['--muted', '--bg'], ['--accent', '--panel'], ['--ink', '--accent'], ['--ok', '--okbg'], ['--prod', '--prodbg'], ['--err', '--panel'], ['--warn', '--panel']]) if (contrast(t[fg], t[bg]) < 4.5) out.push(fg + ' на ' + bg); return out; };
 const resolveTheme = (pref, systemDark) => {
   if (pref === 'auto') return systemDark === false ? 'light' : 'dark';
-  if (pref && THEMES[pref]) return pref;
+  if (Object.hasOwn(LEGACY_THEMES, pref)) return LEGACY_THEMES[pref];
+  if (Object.hasOwn(THEMES, pref)) return pref;
   return systemDark === false && pref !== 'dark' && !pref ? 'dark' : 'dark';
 };
 
@@ -172,4 +198,4 @@ const FILLER = /бесшовн|интуитивн|революцион|инно�
 const EXCLAIM = /[А-Яа-яЁё]!(?=['"`\s<)\]])/;
 const lintText = (text) => { const out = []; String(text).split('\n').forEach((l, i) => { if (LONG_DASH.test(l)) out.push({ line: i + 1, rule: 'long-dash', text: l.trim().slice(0, 100) }); if (FILLER.test(l)) out.push({ line: i + 1, rule: 'filler', text: l.trim().slice(0, 100) }); if (EXCLAIM.test(l)) out.push({ line: i + 1, rule: 'exclaim', text: l.trim().slice(0, 100) }); }); return out; };
 
-module.exports = { SCALES, nearestScale, densityFor, suggestScale, UI_FONT, MONO, monoCss, clampSize, contrast, ensureContrast, ANSI_KEYS, PALETTES, paletteFor, paletteIssues, THEMES, THEME_LIST, THEME_META, isThemeDark, themePaletteId, themeIssues, resolveTheme, ACCENTS, accentVars, SHAPES, BACKGROUNDS, MODES, DEFAULT_MODES, enabledModes, splitModes, lintText };
+module.exports = { SCALES, nearestScale, densityFor, suggestScale, UI_FONT, MONO, monoCss, clampSize, contrast, ensureContrast, ANSI_KEYS, PALETTES, paletteFor, paletteIssues, THEMES, THEME_LIST, THEME_META, CHARACTERS, isThemeDark, themePaletteId, themeIssues, resolveTheme, ACCENTS, accentVars, SHAPES, BACKGROUNDS, MODES, DEFAULT_MODES, enabledModes, splitModes, lintText };

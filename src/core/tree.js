@@ -151,13 +151,13 @@ function removeHostRef(s, alias, folderId) {
   if (f) f.items = f.items.filter((i) => !(i.t === 'h' && i.alias === alias));
 }
 
-function hostMatches(h, q, tags, fav) {
+function hostMatches(h, words, tags, fav) {
   if (fav && !h.fav) return false;
   if (tags && tags.length && !tags.every((t) => h.tags.includes(t))) return false;
-  if (!q) return true;
+  if (!words.length) return true;
   const nt = h.notes ? String(h.notes.text || '') + ' ' + (h.notes.items || []).map((i) => i.t).join(' ') : '';
   const hay = [h.alias, h.hostName || '', ...(h.tags || []), nt].join(' ').toLowerCase();
-  return q.toLowerCase().split(/\s+/).filter(Boolean).every((w) => hay.includes(w));
+  return words.every((word) => hay.includes(word));
 }
 
 /**
@@ -167,36 +167,31 @@ function hostMatches(h, q, tags, fav) {
  */
 function flatten(s, filter = {}) {
   const { q = '', tags = [], fav = false } = filter;
-  const active = !!(q.trim() || tags.length || fav);
+  const words = q.toLowerCase().trim().split(/\s+/).filter(Boolean);
+  const active = !!(words.length || tags.length || fav);
   const rows = [];
   const placed = new Set();
   for (const f of Object.values(s.folders)) for (const i of f.items) if (i.t === 'h') placed.add(i.alias);
 
   function walk(fid, depth) {
     const f = s.folders[fid];
-    const mine = [];
-    const out = [];
-    const seen = new Set();
+    const collapsed = !active && !!f.collapsed;
+    const ordered = [];
+    let count = 0;
     for (const it of f.items) {
       if (it.t === 'h') {
         const h = s.hosts[it.alias];
-        if (h && hostMatches(h, q, tags, fav)) { mine.push({ kind: 'host', alias: it.alias, depth: depth + 1, folderId: fid }); seen.add(it.alias); }
+        if (h && hostMatches(h, words, tags, fav)) {
+          count++;
+          if (!collapsed) ordered.push({ kind: 'host', alias: it.alias, depth: depth + 1, folderId: fid });
+        }
       } else {
         const sub = walk(it.id, depth + 1);
-        if (sub.count > 0 || !active) out.push(sub);
+        count += sub.count;
+        if (!collapsed && (sub.count > 0 || !active)) ordered.push(sub);
       }
     }
-    let count = mine.length;
-    for (const sub of out) count += sub.count;
-    const node = { kind: 'folder', id: fid, name: f.name, depth, count, collapsed: active ? false : !!f.collapsed, rows: [] };
-    if (!node.collapsed) {
-      // keep the user's order of items
-      for (const it of f.items) {
-        if (it.t === 'h') { const m = mine.find((x) => x.alias === it.alias); if (m) node.rows.push(m); }
-        else { const sub = out.find((x) => x.id === it.id); if (sub) node.rows.push(sub); }
-      }
-    }
-    return node;
+    return { kind: 'folder', id: fid, name: f.name, depth, count, collapsed, rows: ordered };
   }
   function emit(node) {
     rows.push({ kind: 'folder', id: node.id, name: node.name, depth: node.depth, count: node.count, collapsed: node.collapsed });
@@ -206,7 +201,7 @@ function flatten(s, filter = {}) {
     const n = walk(id, 0);
     if (n.count > 0 || !active) emit(n);
   }
-  const loose = Object.keys(s.hosts).filter((a) => !placed.has(a) && hostMatches(s.hosts[a], q, tags, fav));
+  const loose = Object.keys(s.hosts).filter((a) => !placed.has(a) && hostMatches(s.hosts[a], words, tags, fav));
   if (loose.length) {
     const collapsed = active ? false : !!s.ui.looseCollapsed;
     rows.push({ kind: 'folder', id: null, name: 'Без списка', depth: 0, count: loose.length, collapsed, virtual: true });

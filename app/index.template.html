@@ -369,6 +369,78 @@ body[data-bgfx=dots] #side,body[data-bgfx=dots] #empty,body[data-bgfx=dots] #pag
 body[data-bgfx=aurora] #bg-wall{opacity:1;background:radial-gradient(circle at 20% 25%,color-mix(in srgb,var(--accent) 32%,transparent),transparent 48%),radial-gradient(circle at 80% 75%,color-mix(in srgb,var(--ok) 26%,transparent),transparent 48%),var(--bg)}
 body[data-bgfx=aurora] #top,body[data-bgfx=aurora] #side,body[data-bgfx=aurora] #rail,body[data-bgfx=aurora] #tabbar,body[data-bgfx=aurora] #status,body[data-bgfx=aurora] #dock{background:color-mix(in srgb,var(--panel) var(--panel-alpha,80%),transparent);backdrop-filter:blur(var(--panel-blur,18px))}
 body[data-bgfx=scanlines]::after{content:'';display:block!important;position:fixed;inset:0;pointer-events:none;z-index:9998;background:repeating-linear-gradient(to bottom,rgba(255,255,255,.025) 0 1px,transparent 1px 3px)}
+.manga-print,.illustrated #empty::before{
+  background:var(--manga) var(--frame) / cover no-repeat;
+  aspect-ratio:1;display:block
+}
+.theme-card .manga-print{width:100%;height:54px;background:none;overflow:hidden;clip-path:polygon(0 0,100% 0,100% 78%,0 100%)}
+.theme-card .manga-print::before{content:"";display:block;height:100%;background:var(--manga) center var(--anime-frame)/cover}
+.anime-settings{margin:8px 0 12px;border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+.anime-settings summary{font-weight:600;cursor:pointer}
+.anime-characters{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
+.anime-characters .on{background:var(--sel);border-color:var(--selline)}
+.illustrated #tabbar{
+ min-height:60px;
+ background-image:linear-gradient(90deg,var(--panel),transparent 27% 89%,var(--panel)),var(--manga);
+ background-position:right center,right var(--anime-frame);
+ background-repeat:no-repeat;
+ background-size:min(44%,var(--anime-strip)) 100%,min(44%,var(--anime-strip)) auto
+}
+.illustrated #tabpin{background:color-mix(in srgb,var(--panel) 88%,transparent)}
+.illustrated .tab:not(.on){background:color-mix(in srgb,var(--panel) 92%,transparent)}
+.illustrated .term::before{
+ content:"";position:absolute;inset:0;pointer-events:none;opacity:var(--portrait-alpha,.09);
+ background:var(--manga) right var(--frame-y,34%) / max(44%,280px) auto no-repeat;
+ mask-image:linear-gradient(90deg,transparent 52%,black 88%)
+}
+.illustrated .term[data-kind=claude]::before,.illustrated #dockbody .term::before{
+ background-size:cover;background-position:center 33%;mask-image:linear-gradient(120deg,transparent 10%,black)
+}
+.illustrated[data-theme=pukey-2] .term::before{background-size:cover;background-position:center 25%}
+.illustrated .term .xterm-viewport{background-color:transparent!important}
+.illustrated .term .xterm-rows{ text-shadow:0 0 2px var(--term) }
+.illustrated #empty::before{content:"";width:min(22vh,32%,196px);max-width:100%;flex:none;margin-bottom:10px}
+.illustrated #empty{overflow:auto;justify-content:safe center}
+.illustrated #empty .big{font-size:clamp(16px,1.5vw,24px);font-weight:700;letter-spacing:-.03em}
+.illustrated #top{box-shadow:inset 0 2px var(--accent)}
+.illustrated .logo{color:var(--accent);font-style:italic}
+.illustrated .logo svg{display:none}
+.illustrated .logo::before{content:"";width:22px;height:22px;flex:none;background:var(--anime-icon) center/contain no-repeat}
+.illustrated:not([data-shape]) :is(#top,#rail,#sidemodes) button{border-radius:var(--anime-radius)}
+body:is([data-theme=reze-1],[data-theme=makima-1],[data-theme=makima-3],[data-theme=pukey-2]) .logo{font-family:Georgia,serif;font-style:normal}
+body:is([data-theme=reze-3],[data-theme=pukey-3]) .logo{font-family:var(--mono-font);font-weight:800;text-transform:uppercase}
+body[data-theme=pukey-3] .logo{text-shadow:1px 1px var(--accent2)}
+.illustrated:not([data-bgfx])[data-theme=reze-1] #side{
+ background-image:radial-gradient(var(--line2) 1px,transparent 1px);background-size:18px 18px
+}
+.illustrated:not([data-bgfx])[data-theme=makima-2] #side{
+ background-image:repeating-radial-gradient(circle at 20% 45%,transparent 0 24px,var(--line) 25px 26px)
+}
+.illustrated:not([data-bgfx])[data-theme=pukey-3] #side{
+ background-image:linear-gradient(90deg,var(--line) 1px,transparent 1px),linear-gradient(var(--line) 1px,transparent 1px);
+ background-size:24px 24px
+}
+.illustrated:not([data-bgfx])[data-theme=pukey-2] #top{
+ background-image:linear-gradient(110deg,var(--panel),color-mix(in srgb,var(--panel) 79%,var(--accent2)),var(--panel))
+}
+.illustrated:not([data-bgfx])[data-theme=pukey-1] #top{
+ background-image:linear-gradient(115deg,#ddf8fb,var(--panel) 55%,#fff5cd)
+}
+body[data-theme=echidna-3] .logo{font-family:Georgia,serif;font-style:normal}
+.illustrated:not([data-bgfx])[data-theme=echidna-3] #side{
+ background-image:repeating-radial-gradient(circle at 22% 42%,transparent 0 27px,#a986ed19 28px 29px)
+}
+.illustrated:not([data-bgfx])[data-theme=ram-2] #top{
+ background-image:linear-gradient(112deg,var(--panel),color-mix(in srgb,var(--panel) 80%,var(--accent)),var(--panel))
+}
+.illustrated:not([data-bgfx])[data-theme=rem-2] #top{
+ background-image:radial-gradient(ellipse at 75% 0%,#264577,var(--panel) 76%)
+}
+body:is([data-theme=makima-1],[data-theme=makima-3]) #top{border-bottom:3px double var(--line2)}
+.illustrated .row.sel{box-shadow:inset 3px 0 var(--accent)}
+.illustrated #status{border-image:linear-gradient(90deg,var(--accent) 0 22%,var(--line) 22% 95%,var(--accent2) 95%) 1}
+.illustrated #empty::before{border-radius:12%;box-shadow:0 0 64px color-mix(in srgb,var(--accent) 18%,transparent)}
+.illustrated #empty{background-image:radial-gradient(ellipse at 50% 40%,var(--sel),transparent 72%)}
 </style>
 </head>
 <body data-nav="top" data-density="compact" data-theme="dark">

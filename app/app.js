@@ -10,6 +10,7 @@ let desktop = null;
 let state = T.emptyState();
 let filter = { q: '', tags: [], fav: false };
 let isWin = false;
+let isLinux = false;
 let saveTimer = null;
 const tabs = []; window.__tabs = tabs;
 let dockTab = null;
@@ -200,13 +201,35 @@ function htmlMenu(items, at) {
 }
 
 /* ---------- tree rendering ---------- */
+let hostSearchTimer;
+let hostRenderFrame;
 function render() {
+  clearTimeout(hostSearchTimer);
+  cancelAnimationFrame(hostRenderFrame);
   const rows = T.flatten(state, filter);
   const tree = $('tree'); tree.textContent = '';
   const total = Object.keys(state.hosts).length;
   const shown = rows.filter((r) => r.kind === 'host').length;
   $('count').textContent = total ? `Показано ${shown} из ${total}` : 'Хостов пока нет';
-  for (const r of rows) tree.appendChild(r.kind === 'folder' ? folderRow(r) : hostRow(r));
+  const alertsByHost = new Map();
+  if (shown) for (const alert of monAllAlerts()) {
+    if (alert.silenced) continue;
+    const bucket = alertsByHost.get(alert.host);
+    if (bucket) bucket.push(alert);
+    else alertsByHost.set(alert.host, [alert]);
+  }
+  let index = 0;
+  const renderBatch = () => {
+    const fragment = document.createDocumentFragment();
+    const started = performance.now();
+    do {
+      const row = rows[index++];
+      fragment.appendChild(row.kind === 'folder' ? folderRow(row) : hostRow(row, alertsByHost.get(row.alias)));
+    } while (index < rows.length && performance.now() - started < 7);
+    tree.appendChild(fragment);
+    if (index < rows.length) hostRenderFrame = requestAnimationFrame(renderBatch);
+  };
+  if (rows.length) renderBatch();
   if (!rows.length) tree.appendChild(el('div', '', total ? 'Ничего не найдено' : 'Нажмите «Импорт ssh», чтобы взять хосты из ~/.ssh/config')).style.cssText = 'color:var(--muted);padding:12px';
   renderChips();
 }
@@ -228,14 +251,14 @@ function folderRow(r) {
   return d;
 }
 
-function hostRow(r) {
+function hostRow(r, alerts) {
   const h = state.hosts[r.alias];
   const d = el('div', 'row host'); d.style.paddingLeft = 6 + r.depth * 14 + 'px'; d.setAttribute('role', 'treeitem'); d.draggable = true;
   const dot = el('span', 'dot'); if (h.tags.includes('prod')) dot.style.background = 'var(--err)';
   const name = el('span', 'name mono', (h.fav ? '★ ' : '') + r.alias); name.title = h.hostName || r.alias;
   d.append(dot, name);
   for (const t of h.tags.slice(0, 2)) d.appendChild(el('span', 'tag' + (t === 'prod' ? ' prod' : ''), t));
-  { const mb = monHostBadge(r.alias); if (mb) { const b = el('span', 'tag', mb.label); b.style.cssText = 'color:' + mb.color + ';border-color:' + mb.color + ';cursor:pointer'; b.title = mb.title; b.onclick = (e) => { e.stopPropagation(); openMonitoringPage({ tab: 'host', host: r.alias }); }; d.appendChild(b); } }
+  { const mb = monHostBadge(r.alias, alerts); if (mb) { const b = el('span', 'tag', mb.label); b.style.cssText = 'color:' + mb.color + ';border-color:' + mb.color + ';cursor:pointer'; b.title = mb.title; b.onclick = (e) => { e.stopPropagation(); openMonitoringPage({ tab: 'host', host: r.alias }); }; d.appendChild(b); } }
   { const ns = ACT.noteSummary(h.notes); if (ns.has) { const nb = el('span', 'tag'); nb.innerHTML = IC.svg('note', 11) + (ns.open ? ' ' + ns.open : ''); nb.title = 'Заметки и чек-лист' + (ns.open ? ': не отмечено ' + ns.open + ' из ' + ns.total : ''); nb.onclick = (e) => { e.stopPropagation(); hostNotesDialog(r.alias); }; d.appendChild(nb); } }
   d.ondblclick = () => openSsh(r.alias);
   d.oncontextmenu = (e) => { e.preventDefault(); hostMenu(r); };
@@ -546,6 +569,7 @@ function fitTab(tab) {
 // lineFor(kind) -> text typed into the shell after it starts (optional)
 function addTab(title, kind, candidates, cwd, lineFor, opts) {
   const host = el('div', 'term'); $('terms').appendChild(host);
+  host.dataset.kind = kind;
   const term = new Terminal({ fontFamily: DZ.monoCss(D().term.family), fontSize: DZ.clampSize(D().term.size), lineHeight: 1.12, minimumContrastRatio: 4.5, cursorBlink: true, scrollback: 5000, theme: termTheme() });
   const fit = new FitAddon.FitAddon(); term.loadAddon(fit); term.open(host);
   TS.patchViewport(term);
@@ -590,6 +614,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     window.addEventListener('blur', endDrag);
   };
   host.addEventListener('mousedown', onSelDown, true);
+  if (isLinux) TS.attachPrimaryPaste(host, term);
   const selDisp = term.onSelectionChange(() => {
     const s = term.getSelection();
     if (!s) return;
@@ -678,6 +703,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     p.onData((d) => {
       const first = !tab.got;
       tab.got = true;
+      if (first && (activeTab === tab || dockTab === tab)) playDesignCue('open');
       if (first || tab.kind !== 'claude' || ACT.isVisibleOutput(d)) tab.lastOut = Date.now();
       tab.tail = ((tab.tail || '') + d.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '')).slice(-600); term.write(d);
       if (tab.sshAlias && cfg().sessionLog) logSession(tab, d);
@@ -702,7 +728,11 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
   }) : null;
   term.onData((d) => {
     if (cmdTracker) cmdTracker.feed(d);
-    if (tab.kind === 'claude' && ACT.isUserInput(d)) { tab.lastInput = Date.now(); closeTabNotification(tab.id); }
+    if (tab.kind === 'claude' && ACT.isUserInput(d)) {
+      tab.lastInput = Date.now();
+      if (/[\r\n]/.test(d)) tab.tail = '';
+      closeTabNotification(tab.id);
+    }
     if (tab.alive && tab.pty) tab.pty.write(d).catch(() => {});
   });
   term.onResize(({ cols, rows }) => { if (tab.alive && tab.pty) tab.pty.resize(cols, rows).catch(() => {}); });
@@ -731,16 +761,19 @@ function pickVisible() {
   showTab(v.includes(activeTab) ? activeTab : v[v.length - 1] || null);
 }
 function activate(tab) {
+  if (tab !== activeTab && tab.got) playDesignCue('select');
   const want = tab.kind === 'claude' ? 'claude' : 'hosts';
   if (state.ui.mode !== want) setMode(want, true);
   if (want === 'claude' && selProj !== null && selProj !== tab.projKey) { selProj = tab.projKey; renderSessions(); }
   showTab(tab);
 }
 function closeTab(tab) {
+  if (tab.got) playDesignCue('done');
   closeTabNotification(tab.id);
   if (tab.logBuf) flushLog(tab);
   if (tab._cleanupSel) { try { tab._cleanupSel(); } catch (e) { /* ignore */ } }
   if (tab.alive && tab.pty) tab.pty.kill().catch(() => {});
+  for (const path of tab.personaFiles || []) desktop.fs.rm(path, { force: true }).catch(() => {});
   tab.term.dispose(); tab.host.remove();
   tabs.splice(tabs.indexOf(tab), 1);
   if (dockTab === tab) { dockTab = null; syncDock(); }
@@ -2074,6 +2107,38 @@ async function workspaceDialog(root) {
       if (r.code) return gitFail('Pull', r);
       note(firstLine(r.out) || 'Обновлено.', 7000); await afterGit(g, true);
     };
+    const submoduleTarget = async (top) => {
+      const parent = await gitRun(top, ['rev-parse', '--show-superproject-working-tree']);
+      const root = parent.code ? '' : parent.out.trim();
+      if (root) {
+        const path = top.replace(/\\/g, '/');
+        const prefix = root.replace(/\\/g, '/').replace(/\/$/, '') + '/';
+        const startsWith = isWin ? path.toLowerCase().startsWith(prefix.toLowerCase()) : path.startsWith(prefix);
+        if (startsWith) return { root, path: path.slice(prefix.length) };
+      }
+      if (await desktop.fs.exists(joinP(top, '.gitmodules')).catch(() => false)) {
+        const modules = await gitRun(top, ['config', '--file', '.gitmodules', '--get-regexp', '^submodule\\..*\\.path$']);
+        if (!modules.code && modules.out.trim()) return { root: top };
+      }
+      return null;
+    };
+    const updateSubmodules = async () => {
+      const g = await repoNow(); if (!g) return;
+      const target = await submoduleTarget(g.top);
+      if (!target) return note('В выбранном репозитории нет сабмодулей.', 5000);
+      const unsaved = openIn(g).some((f) => f.dirty);
+      if (unsaved) return note('Сначала сохраните открытые файлы репозитория.', 8000);
+      const args = ['submodule', 'update', '--remote', '--merge'];
+      if (target.path) args.push('--', './' + target.path);
+      if (!(await confirmBox('Обновить сабмодули с сервера?', [
+        target.root, 'git ' + args.join(' '),
+        'Git получит изменения и выполнит слияние в рабочем дереве сабмодуля.',
+      ], 'Обновить'))) return;
+      const r = await gitRun(target.root, args);
+      await afterGit(g, true);
+      if (r.code) return gitFail('Обновление сабмодулей', r);
+      note(firstLine(r.out) || 'Сабмодули обновлены.', 7000);
+    };
     const push = async () => {
       const g = await repoNow(); if (!g) return;
       if (!g.branch) return note('HEAD не на ветке: сначала создайте ветку.', 7000);
@@ -2500,11 +2565,12 @@ async function workspaceDialog(root) {
       ]).catch(() => {});
     };
     {
-      const row = el('div'); row.classList.add('bar'); row.style.flexWrap = 'nowrap'; let busy = false;
+      const row = el('div'); row.classList.add('bar'); row.style.flexWrap = 'wrap'; let busy = false;
       const fetchOne = async () => { const g = await repoNow(); if (!g) return; note('git fetch: ' + nameOf(g.top) + '…', 4000); const r = await gitRun(g.top, ['fetch', '--all', '--prune']); if (r.code) return gitFail('Fetch', r); note('Данные с сервера получены: ' + nameOf(g.top), 5000); await afterGit(g); };
-      for (const [t, tip, f] of [['Fetch', 'Узнать, что нового на сервере. Файлы не меняются', fetchOne], ['Pull', 'Получить изменения с сервера (только fast-forward)', pull], ['Push', 'Отправить коммиты на сервер (спросит подтверждение)', push], ['Коммит', 'Перейти к сообщению коммита (вкладка «Изменения» слева)', async () => { setTab('changes'); msg.focus(); }], ['Ветки', 'Переключить ветку, создать новую, получить ветки с сервера (fetch)', branches]]) {
+      for (const [t, tip, f] of [['Fetch', 'Узнать, что нового на сервере. Файлы не меняются', fetchOne], ['Pull', 'Получить изменения с сервера (только fast-forward)', pull], ['Сабмодули', 'git submodule update --remote --merge', updateSubmodules], ['Push', 'Отправить коммиты на сервер (спросит подтверждение)', push], ['Коммит', 'Перейти к сообщению коммита (вкладка «Изменения» слева)', async () => { setTab('changes'); msg.focus(); }], ['Ветки', 'Переключить ветку, создать новую, получить ветки с сервера (fetch)', branches]]) {
         const b = el('button', 'btn', t); b.title = tip; gbtn[t] = b; b.onclick = async () => { if (busy) return; busy = true; try { await f(); } catch (e) { note(t + ': ' + e.message, 9000); } finally { busy = false; } }; row.appendChild(b);
       }
+      gbtn['Сабмодули'].style.display = 'none';
       { const hist = el('button', 'btn', 'История'); hist.title = 'Граф коммитов, действия над коммитом'; gbtn['История'] = hist; hist.onclick = async () => { try { const g = await repoNow(); if (g) await historyDialog(g); } catch (e) { note('История: ' + e.message, 9000); } }; const more = el('button', 'btn', '⋯ Git'); more.title = 'Merge, rebase, cherry-pick, revert, stash, теги, опасные операции'; more.onclick = () => gitMenu(); gbtn['⋯ Git'] = more; row.append(hist, more); }
       rhCrumb = el('div', 'n'); rhName = el('div'); rhName.style.cssText = 'font-size:19px;font-weight:700;line-height:1.15'; rhBranch = el('button', 'btn small'); rhBranch.title = 'Переключить или создать ветку'; rhBranch.onclick = () => gbtn['Ветки'].click(); rhStat = el('span', 'n'); gbtn['Ветки'].style.display = 'none';
       const l2 = el('div'); l2.style.cssText = 'display:flex;align-items:center;gap:8px;margin-top:3px;flex-wrap:wrap'; igInfo.style.cssText += ';max-width:380px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; l2.append(rhBranch, rhStat, igInfo);
@@ -2525,7 +2591,20 @@ async function workspaceDialog(root) {
     bF.textContent = 'Дерево'; ftree.style.cssText = 'overflow:auto;flex:1;min-height:0;font-size:13px;padding:2px 2px 6px'; lt.style.cssText += ';padding:4px'; sbar.style.cssText += ';padding:0 4px 4px'; res.style.padding = '4px'; outl.style.cssText += ';border:0';
     lps.files.append(lt, sbar, ftree, res, outl);
     let ftreeFor = '';
-    function onPicked() { if (ftreeFor !== picked) { ftreeFor = picked; ftree.textContent = ''; if (picked) loadRepoTree(picked); } refreshLeft(); }
+    let submoduleProbe = 0;
+    function onPicked() {
+      if (ftreeFor !== picked) { ftreeFor = picked; ftree.textContent = ''; if (picked) loadRepoTree(picked); }
+      refreshLeft();
+      const button = gbtn['Сабмодули'];
+      const probe = ++submoduleProbe;
+      button.style.display = 'none';
+      if (picked) {
+        gitRun(picked, ['rev-parse', '--show-toplevel'])
+          .then(result => result.code ? null : submoduleTarget(result.out.trim()))
+          .then(target => { if (probe === submoduleProbe) button.style.display = target ? '' : 'none'; })
+          .catch(() => {});
+      }
+    }
     // list header: count and the actions that add repositories (the buttons themselves are built below and stay in a hidden bar)
     const meta = el('div'); meta.style.cssText = 'display:flex;align-items:center;gap:6px'; const metaT = el('span', 'n'); metaT.style.flex = '1';
     const clBtn = el('button', 'btn small primary', 'Клонировать'); const addBtn = el('button', 'btn small', 'Репозитории ▾'); meta.append(metaT, clBtn, addBtn); rbar.style.display = 'none';
@@ -3092,7 +3171,8 @@ async function fileBrowserDialog(startAlias, startLeft) {
       const cp = btn((p === A ? '' : arrow + ' ') + 'Копировать' + (p === A ? ' ' + arrow : ''), 'Скопировать выбранное в другую панель (можно перетащить строку)', async () => { const e = p.ents.find((x) => x.name === p.sel); if (!e) return note('Выберите файл или папку.', 4000); await copy(p, o, e); }, 'primary');
       if (o.src === null) cp.disabled = true;
       btn('Новая папка', 'Создать папку здесь', () => mkdir(p));
-      if (p.src !== LOCAL) { btn('Переименовать', '', () => rename(p)); btn('Посмотреть', 'Первые 200 КБ файла', () => view(p)); btn('Править', 'Открыть в редакторе, перед сохранением кладётся копия', () => edit(p)); }
+      btn('Посмотреть', 'Двойной щелчок открывает текст и Markdown', () => view(p));
+      if (p.src !== LOCAL) { btn('Переименовать', '', () => rename(p)); btn('Править', 'Открыть в редакторе, перед сохранением кладётся копия', () => edit(p)); }
       btn('Удалить', '', () => remove(p));
     }
     function drawList(p) {
@@ -3112,8 +3192,30 @@ async function fileBrowserDialog(startAlias, startLeft) {
         r.style.cssText = 'display:flex;gap:8px;padding:2px 6px;border-radius:5px;cursor:pointer;font-size:13px;' + (p.sel === e.name ? 'background:var(--raise)' : '');
         const nm = el('span'); nm.innerHTML = IC.svg(e.type === 'dir' ? 'files' : e.type === 'link' ? 'link' : 'file', 14) + ' ' + esc(e.name); nm.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; r.appendChild(nm);
         r.appendChild(el('span', 'n', e.type === 'dir' ? '' : FB.fmtSize(e.size)));
-        r.onclick = () => { p.sel = e.name; drawList(p); };
-        r.ondblclick = () => { if (p.busy) return; if (e.type === 'dir' || (e.type === 'link' && p.src !== LOCAL)) { const back = p.path; p.path = join(p, e.name); load(p, back); } else if (p.src !== LOCAL) view(p); };
+        if (p.sel === e.name) u.selectedRow = r;
+        const select = () => {
+          if (u.selectedRow) u.selectedRow.style.background = '';
+          u.selectedRow = r;
+          r.style.background = 'var(--raise)';
+          p.sel = e.name;
+        };
+        const folder = e.type === 'dir' || (e.type === 'link' && p.src !== LOCAL);
+        const open = () => {
+          if (p.busy || !r.isConnected) return;
+          select();
+          if (!folder) return view(p);
+          const back = p.path;
+          p.path = join(p, e.name);
+          load(p, back);
+        };
+        r.onclick = select;
+        r.ondblclick = open;
+        r.oncontextmenu = (ev) => {
+          ev.preventDefault();
+          select();
+          desktop.Menu.popup([{ label: folder ? 'Открыть папку' : 'Посмотреть', click: open },
+            { label: 'Копировать путь', click: () => copyText(join(p, e.name)) }]);
+        };
         u.list.appendChild(r);
       }
       if (!p.ents.length) { const e = el('div', 'n', 'Папка пуста.'); e.style.padding = '6px'; u.list.appendChild(e); }
@@ -3195,9 +3297,48 @@ async function fileBrowserDialog(startAlias, startLeft) {
     }
     async function view(p) {
       const e = p.ents.find((x) => x.name === p.sel); if (!e || e.type === 'dir') return note('Выберите файл.', 4000);
-      const full = join(p, e.name); msg.textContent = 'Читаю ' + full + '…'; const r = await rrun(p, FB.remoteCmd('head', { path: full })); msg.textContent = '';
-      if (!r.out && r.err.trim()) return note('Не открыть ' + full + ': ' + firstLine(r.err), 9000); if (/\0/.test(r.out)) return note('Это бинарный файл, показывать его нечем.', 6000);
-      await modal((b2, c2) => { b2.appendChild(el('b', '', p.src + ':' + full)); const pre = el('pre'); pre.style.cssText = 'max-height:60vh;overflow:auto;background:var(--term);padding:8px;border-radius:8px;font-size:12px;white-space:pre-wrap'; pre.textContent = r.out || '(пустой файл)'; b2.appendChild(pre); const x = el('button', 'btn', 'Закрыть'); x.onclick = () => c2(null); const f = el('div', 'od-foot'); f.appendChild(x); b2.appendChild(f); }, 900);
+      const full = join(p, e.name), local = p.src === LOCAL;
+      const title = local ? full : p.src + ':' + full;
+      let text;
+      msg.textContent = 'Читаю ' + title + '…';
+      try {
+        if (local) {
+          const st = await desktop.fs.stat(full);
+          if (st.isFile === false || (typeof st.isFile === 'function' && !st.isFile())) throw new Error('Выберите обычный файл.');
+          if (st.size > 1048576) throw new Error('Для просмотра доступны файлы до 1 МБ.');
+          text = await desktop.fs.readFile(full, 'utf8');
+        } else {
+          const r = await rrun(p, FB.remoteCmd('head', { path: full }));
+          if (!r.out && r.err.trim()) throw new Error(firstLine(r.err));
+          text = r.out;
+        }
+        if (text.includes('\0')) throw new Error('Бинарный файл.');
+      } catch (err) {
+        return note('Не открыть ' + title + '. ' + err.message, 8000);
+      } finally { msg.textContent = ''; }
+      await modal((box, close) => {
+        box.appendChild(el('b', '', title)).style.overflowWrap = 'anywhere';
+        if (!local && e.size > 200000) box.appendChild(el('div', 'od-sub', 'Показаны первые 200 КБ.'));
+        const body = el('div'), foot = el('div', 'od-foot');
+        body.style.cssText = 'max-height:65vh;overflow:auto;padding:12px;line-height:1.55;user-select:text;overflow-wrap:anywhere';
+        const toggle = el('button', 'btn');
+        let preview = /\.(md|markdown|mdown)$/i.test(e.name);
+        const paint = () => {
+          body.style.whiteSpace = preview ? 'normal' : 'pre-wrap';
+          body.style.fontFamily = preview ? '' : 'monospace';
+          if (preview && text) body.innerHTML = RPT.renderMarkdownAsHtmlBody(text);
+          else body.textContent = text || '(пустой файл)';
+          toggle.textContent = preview ? 'Исходный текст' : 'Предпросмотр';
+          body.scrollTop = 0;
+        };
+        if (preview) foot.appendChild(toggle);
+        toggle.onclick = () => { preview = !preview; paint(); };
+        paint();
+        const exit = el('button', 'btn', 'Закрыть');
+        exit.onclick = () => close(null);
+        foot.appendChild(exit);
+        box.append(body, foot);
+      }, 900);
     }
     async function edit(p) {
       const e = p.ents.find((x) => x.name === p.sel); if (!e || e.type === 'dir') return note('Выберите файл.', 4000);
@@ -3605,7 +3746,7 @@ async function broadcastDialog(preset) {
 /* ---------- Claude docked next to a host terminal ---------- */
 function hostOfTab(t) { const m = t && t.kind === 'ssh' ? /^ssh · (.+)$/.exec(t.title) : null; return m ? m[1] : null; }
 function syncDock() {
-  const show = !!dockTab && state.ui.dockOn && state.ui.mode !== 'claude' && !(activeTab && activeTab.docked);
+  const show = !!dockTab && state.ui.dockOn && (state.ui.mode !== 'claude' || !!dockTab.character) && !(activeTab && activeTab.docked);
   $('dock').classList.toggle('on', show);
   const bottom = state.ui.dockPos === 'bottom';
   $('main').classList.toggle('dockbottom', bottom);
@@ -3622,21 +3763,33 @@ function syncDock() {
     }
   }
   if (dockTab) dockTab.host.classList.toggle('on', show);
-  { const bd = $('b-dock'); if (bd) { bd.classList.toggle('on', show); bd.style.display = state.ui.mode === 'claude' ? 'none' : ''; } }
+  { const bd = $('b-dock'); if (bd) { bd.classList.toggle('on', show); bd.style.display = state.ui.mode === 'claude' && !animeCharacter() && !dockTab?.character ? 'none' : ''; } }
   const bar = $('dockbar'); bar.textContent = '';
   if (show) {
-    const host = hostOfTab(activeTab);
+    const host = dockTab.character ? dockTab.assistantHost : hostOfTab(activeTab);
     const dProv = providers()[dockTab.provider || defaultProviderId()];
     const dCli = PV.cliOf(dProv);
-    bar.appendChild(el('b', '', dCli === 'agy' ? 'Antigravity' : dCli === 'opencode' ? 'OpenCode' : 'Claude')).style.fontWeight = '600';
+    bar.appendChild(el('b', '', dCli === 'agy' ? 'Antigravity' : dCli === 'codex' ? 'Codex' : dCli === 'opencode' ? 'OpenCode' : 'Claude')).style.fontWeight = '600';
     if (host) {
       const g = BRK.findGrant(grants(), host, Date.now());
       const tag = el('span', 'tag', g ? 'доступ к ' + host + ': ' + (g.mode === 'rw' ? 'чтение и запись' : 'чтение') : 'нет доступа к ' + host); tag.style.cssText = g ? '' : 'color:var(--warn);background:var(--warnbg)'; bar.appendChild(tag);
       const b = el('button', 'btn', g ? 'Права…' : 'Дать доступ'); b.classList.add('small'); b.onclick = () => grantDialog(host); bar.appendChild(b);
     }
+    if (dockTab.character) {
+      bar.appendChild(el('span', 'tag', DZ.CHARACTERS[dockTab.character]));
+      if (dockTab.assistantSource && !dockTab.historyReceived) {
+        const history = el('button', 'btn small', 'Передать историю…');
+        history.onclick = () => transferAnimeHistory(dockTab).catch(e => note('История: ' + e.message, 9000));
+        bar.appendChild(history);
+      }
+    } else if (animeCharacter()) {
+      const character = el('button', 'btn small', DZ.CHARACTERS[animeCharacter()] + ' рядом');
+      character.onclick = () => animeAssistantDialog({ dock: true });
+      bar.appendChild(character);
+    }
     bar.appendChild(el('span')).style.flex = '1';
     const dm = el('button', 'btn', '::sparkle ' + shortModelLabel(dockTab)); dm.classList.add('small'); dm.title = 'Сменить модель для текущей AI-сессии'; dm.onclick = () => openModelMenu(dockTab); bar.appendChild(dm);
-    const dh = el('button', 'btn', dCli === 'agy' ? 'В Claude' : dCli === 'opencode' ? 'Передать…' : 'В Antigravity'); dh.classList.add('small'); dh.title = 'Продолжить эту сессию в другом AI с историей и контекстом'; dh.onclick = () => handoffActiveTab(dockTab); bar.appendChild(dh);
+    const dh = el('button', 'btn', dCli === 'agy' ? 'В Claude' : dCli === 'opencode' ? 'Передать…' : 'В Antigravity'); dh.classList.add('small'); dh.title = 'Продолжить эту сессию в другом AI с историей и контекстом'; dh.onclick = () => handoffActiveTab(dockTab); if (dCli !== 'codex') bar.appendChild(dh);
     const tc = el('button', 'btn', 'В консоль'); tc.classList.add('small'); tc.title = 'Выделенное в окне AI вставить в терминал хоста (Ctrl+Shift+L)'; tc.onclick = toConsole; bar.appendChild(tc);
     const pos = el('button', 'btn', bottom ? '::layout Справа' : '::layout Снизу'); pos.classList.add('small'); pos.title = 'Где показывать AI: справа от терминала или под ним'; pos.onclick = () => { state.ui.dockPos = bottom ? 'right' : 'bottom'; state.ui.dockSize = 0; save(); syncDock(); }; bar.appendChild(pos);
     const hide = el('button', 'btn', 'Скрыть'); hide.classList.add('small'); hide.onclick = () => { state.ui.dockOn = false; save(); syncDock(); }; bar.appendChild(hide);
@@ -3666,6 +3819,7 @@ function toggleDock() {
   const names = Object.keys(byGroup).filter(Boolean).sort();
   const ps = Object.values(providers());
   desktop.Menu.popup([
+    ...(animeCharacter() ? [{ label: DZ.CHARACTERS[animeCharacter()] + ' рядом…', click: () => animeAssistantDialog({ dock: true }) }] : []),
     ...(curRepo ? [{ label: provShort(defP) + ' рядом · в репозитории ' + base(curRepo), click: () => start(inDir(curRepo)) }] : []),
     ...(allRepos.length ? [{ label: provShort(defP) + ' рядом · в другом репозитории', submenu: names.length ? [...names.map((g) => ({ label: g, submenu: repoItems(byGroup[g]) })), ...repoItems(byGroup[''] || [])] : repoItems(allRepos) }] : []),
     { label: provShort(defP) + ' рядом · в выбранной папке…', click: async () => { const r = await pickDirectory('Папка, в которой запустить AI'); if (r && r.path) start(inDir(r.path)); } },
@@ -3678,6 +3832,7 @@ function toggleDock() {
 
 // Claude tabs are named after their session (the title Claude Code gives the conversation); the launch label is the fallback.
 function tabName(t) {
+  if (t.character) return t.title;
   if (t.kind === 'claude' && t.sessionId) { const x = sessionsAll.find((v) => v.id === t.sessionId); if (x && x.title && !x.title.startsWith('(')) return x.title; }
   return t.title;
 }
@@ -3797,8 +3952,16 @@ async function sshTarget(alias) {
 // Every ssh, scp and rsync the app starts gets `-F <it>`; ~/.ssh/config and ~/.ssh/config.d are never written.
 // A managed file left in ~/.ssh/config.d by older versions (ours, recognised by its header) moves here once.
 let sshCfgPath = null;
+let sshCfgPending;
 async function sshConfigFile() {
   if (sshCfgPath !== null) return sshCfgPath;
+  if (sshCfgPending) return sshCfgPending;
+  sshCfgPending = prepareSshConfig();
+  try { return await sshCfgPending; }
+  finally { sshCfgPending = null; }
+}
+async function prepareSshConfig() {
+  let path = '';
   try {
     await desktop.fs.mkdir('~/.ops-deck/ssh', { recursive: true });
     const old = await desktop.fs.readFile(OLD_MANAGED, 'utf8').catch(() => null);
@@ -3810,8 +3973,26 @@ async function sshConfigFile() {
     const want = SSH.wrapperConfig({ managed: MANAGED, win: isWin });
     if ((await desktop.fs.readFile(SSH_WRAPPER, 'utf8').catch(() => '')) !== want) await desktop.fs.writeFile(SSH_WRAPPER, want, 'utf8');
     const home = String((await resolveHome()) || '').replace(/[\\/]+$/, '');
-    sshCfgPath = home ? (home + '/.ops-deck/ssh/config').replace(/\\/g, '/') : '';
-  } catch (e) { sshCfgPath = ''; }
+    if (!home) return '';
+    path = (home + '/.ops-deck/ssh/config').replace(/\\/g, '/');
+    let result;
+    if (isWin) {
+      const script = SSH.windowsManagedAclScript(home);
+      let bytes = '';
+      for (let i = 0; i < script.length; i++) {
+        const code = script.charCodeAt(i);
+        bytes += String.fromCharCode(code & 255, code >> 8);
+      }
+      result = await runCmd('powershell.exe', ['-NoProfile', '-NonInteractive', '-EncodedCommand', btoa(bytes)], { timeout: 10000 });
+    } else {
+      result = await runCmd('chmod', ['600', path, home + '/.ops-deck/ssh/managed']);
+    }
+    if (result.code) throw new Error(firstLine(result.err) || 'Не удалось ограничить права на конфигурацию.');
+    sshCfgPath = path;
+  } catch (e) {
+    note('SSH: не удалось подготовить конфигурацию Ops Deck. ' + e.message, 9000);
+    return path;
+  }
   return sshCfgPath;
 }
 async function sshF() { const p = await sshConfigFile(); return p ? ['-F', p] : []; }
@@ -4151,7 +4332,7 @@ async function openClaude(providerId, opts, inWorktree) {
   const prov = providers()[pid] || providers().claude;
   const label = provName(pid);
   const cli = PV.cliOf(prov);
-  const cliTitle = cli === 'agy' ? 'Antigravity CLI' : cli === 'opencode' ? 'OpenCode' : 'claude';
+  const cliTitle = cli === 'agy' ? 'Antigravity CLI' : cli === 'codex' ? 'Codex' : cli === 'opencode' ? 'OpenCode' : 'claude';
   const cwd = await dialog({ title: label + ': папка проекта' + (inWorktree ? ' (в отдельном worktree)' : ''), text: 'Рабочая папка для ' + cliTitle + '. Пусто, домашняя.', value: state.ui.lastCwd || '', browse: true, ok: 'Запустить' });
   if (cwd === null) return;
   state.ui.lastCwd = cwd; save();
@@ -4175,15 +4356,174 @@ function newSessionId(providerId) {
   if (!p || p.kind === 'launcher' || PV.cliOf(p) !== 'claude') return null;
   try { return crypto.randomUUID(); } catch (e) { return null; }
 }
+function animeCharacter() {
+  return DZ.THEME_META[themeId()]?.character;
+}
+async function prepareAnimeLaunch(providerId, provider, instructions, sessionId, files) {
+  const cli = PV.cliOf(provider);
+  const nonce = crypto.randomUUID();
+  const directory = '~/.ops-deck/run';
+  await desktop.fs.mkdir(directory, { recursive: true });
+  const write = async (path, text) => {
+    files.push(path);
+    await desktop.fs.writeFile(path, text, 'utf8');
+  };
+  const baseArgs = PV.cliArgs(provider, { sessionId });
+  if (cli === 'codex') {
+    const spec = await providerSpec(providerId);
+    const platform = isWin ? 'win32' : 'linux';
+    const path = await opsPath('run/anime-' + nonce + (isWin ? '.ps1' : '.sh'));
+    await write(path, PV.codexPersonaLauncher(spec.command, [...spec.prefix, ...baseArgs], instructions, platform));
+    return isWin ? { command: 'powershell.exe', args: ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path] } : { command: 'sh', args: [path] };
+  }
+  if (cli === 'agy') {
+    const agent = 'opsdeck-anime-' + nonce;
+    const folder = '~/.gemini/config/agents';
+    await desktop.fs.mkdir(folder, { recursive: true });
+    await write(folder + '/' + agent + '.md', '---\nname: ' + agent + '\ndescription: Ops Deck Anime assistant\nsubagent: false\n---\n' + instructions + '\n');
+    const spec = await providerSpec(providerId);
+    return { command: spec.command, args: [...spec.prefix, ...baseArgs, '--agent', agent] };
+  }
+  const promptFile = await opsPath('run/anime-' + nonce + '.txt');
+  await write(promptFile, instructions);
+  if (cli === 'opencode') {
+    if (provider.kind !== 'opencode') throw new Error('Для инструкций OpenCode выберите провайдер типа OpenCode.');
+    const spec = await providerSpec(providerId, { personaPath: promptFile, personaTag: nonce, personaFiles: files });
+    return { command: spec.command, args: [...spec.prefix, ...baseArgs] };
+  }
+  const spec = await providerSpec(providerId);
+  return { command: spec.command, args: [...spec.prefix, ...baseArgs, '--append-system-prompt-file', promptFile] };
+}
+let animeStarting = false;
+async function animeAssistantDialog({ dock = false } = {}) {
+  const character = animeCharacter();
+  if (!character) return;
+  const source = activeTab?.kind === 'claude' && activeTab.cli === 'claude' && !activeTab.character ? activeTab : null;
+  const host = hostOfTab(activeTab) || activeTab?.assistantHost || '';
+  const initialDir = activeTab?.projDir || window.__pickedRepo?.() || '';
+  const name = DZ.CHARACTERS[character];
+  return modal((box, close) => {
+    box.appendChild(el('div', 'od-title', 'ИИ-ассистент · ' + name));
+    const setup = el('div', 'bar');
+    const provider = el('select');
+    provider.setAttribute('aria-label', 'Провайдер ассистента');
+    for (const p of Object.values(providers())) {
+      const option = el('option', '', p.name + (p.model ? ' · ' + p.model : ''));
+      option.value = p.id;
+      provider.appendChild(option);
+    }
+    provider.value = source?.provider || defaultProviderId();
+    setup.appendChild(provider);
+    const user = el('label');
+    const userName = el('input');
+    userName.value = state.ui.animeUserName || '';
+    userName.placeholder = 'Логин системы';
+    user.append(el('span', '', 'Как к вам обращаться '), userName);
+    const place = el('label');
+    const dir = el('input');
+    dir.value = initialDir;
+    dir.placeholder = 'Домашняя папка';
+    const browse = el('button', 'btn', 'Обзор…');
+    browse.onclick = async () => { const result = await pickDirectory('Рабочая папка ассистента'); if (result?.path) dir.value = result.path; };
+    place.append(el('span', '', 'Рабочая папка '), dir);
+    setup.append(user, place, browse);
+    if (host) box.appendChild(el('div', 'tag', 'Выбранный хост · ' + host));
+    if (source) box.appendChild(el('div', 'od-sub', 'Историю можно передать после запуска отдельной кнопкой в панели ассистента.'));
+    box.appendChild(setup);
+    const foot = el('div', 'od-foot');
+    const cancel = el('button', 'btn', 'Отмена');
+    cancel.onclick = () => close();
+    const start = el('button', 'btn primary', dock ? 'Открыть рядом' : 'Открыть ассистента');
+    start.onclick = async () => {
+      if (animeStarting) return;
+      animeStarting = true;
+      start.disabled = true;
+      const files = [];
+      let launched = false;
+      try {
+        const pid = provider.value;
+        const prov = providers()[pid];
+        if (!prov) return note('Выберите провайдера ассистента.', 6000);
+        const cli = PV.cliOf(prov);
+        const known = cli === 'agy' ? await snapshotAgyIds() : cli === 'opencode' ? await snapshotOpencodeIds() : null;
+        const sid = newSessionId(pid);
+        const hostLabel = host.replace(/[^\p{L}\p{N}_.:@ -]/gu, '').slice(0, 180);
+        state.ui.animeUserName = userName.value.trim().slice(0, 100);
+        const login = state.ui.animeUserName || (await runCmd('whoami', [], { timeout: 3000 })).out.trim().split('\\').at(-1);
+        const instructions = window.OpsCore.anime.assistantPrompt(character, {
+          host: hostLabel, userName: login, lastRun: state.ui.famLastRun || '',
+        });
+        const spec = await prepareAnimeLaunch(pid, prov, instructions, sid, files);
+        if (dock && dockTab) {
+          dockTab.docked = false;
+          dockTab.host.classList.remove('on');
+          $('terms').appendChild(dockTab.host);
+          dockTab = null;
+        }
+        const tab = runClaude(spec.command, spec.args, dir.value.trim() || undefined, name + (host ? ' · ' + host : ''), { dock });
+        tab.personaFiles = files;
+        launched = true;
+        tab.character = character;
+        tab.assistantHost = host;
+        tab.assistantSource = source;
+        markAiTab(tab, pid, sid, prov.model, known);
+        renderTabs();
+        syncDock();
+        save();
+        close();
+      } catch (error) {
+        note('ИИ-ассистент: ' + error.message, 9000);
+      } finally {
+        if (!launched) for (const path of files) await desktop.fs.rm(path, { force: true }).catch(() => {});
+        animeStarting = false;
+        start.disabled = false;
+      }
+    };
+    foot.append(cancel, start);
+    box.appendChild(foot);
+  }, 620);
+}
+async function saveFamRun() {
+  const value = await dialog({ title: 'Итог забега Фам', text: 'Короткая заметка, которую Фам вспомнит в следующем забеге.', value: state.ui.famLastRun || '', ok: 'Запомнить' });
+  if (value === null) return;
+  state.ui.famLastRun = value.trim().slice(0, 600);
+  save();
+}
+async function transferAnimeHistory(target) {
+  const source = target?.assistantSource;
+  if (!source || !target.alive || target.historyReceived) return;
+  if (!source.sessionId) return note('У исходной сессии ещё нет сохранённой истории.', 7000);
+  if (!(await confirmBox('Подготовить передачу истории?', [
+    'Из сессии «' + tabName(source) + '» в «' + tabName(target) + '».',
+    'Ops Deck вставит запрос в поле ввода ассистента. Проверьте его и отправьте вручную.',
+  ], 'Подготовить'))) return;
+  const result = await makeBrief({
+    id: source.sessionId, cli: source.cli, cwd: source.projDir, title: tabName(source),
+  }, 'anime-' + target.character);
+  if (!result || !target.alive) return;
+  target.term.paste('Прочитай файл ' + result.bp + ' как справочный материал из предыдущей сессии. Дождись моей задачи.');
+  target.historyReceived = true;
+  syncDock();
+  target.term.focus();
+}
 function claudeMoreMenu() {
   const ps = Object.values(providers());
+  const character = animeCharacter();
+  const assistant = activeTab?.character && activeTab.assistantSource && !activeTab.historyReceived ? activeTab : null;
   desktop.Menu.popup([
+    ...(character ? [
+      { label: 'ИИ-ассистент · ' + DZ.CHARACTERS[character] + '…', click: () => animeAssistantDialog() },
+      { label: DZ.CHARACTERS[character] + ' рядом…', click: () => animeAssistantDialog({ dock: true }) },
+      ...(character === 'pukey' ? [{ label: 'Запомнить итог забега…', click: saveFamRun }] : []),
+      ...(assistant ? [{ label: 'Передать историю ассистенту…', click: () => transferAnimeHistory(assistant) }] : []),
+      { type: 'separator' },
+    ] : []),
     ...ps.map((p) => ({ label: 'Новый чат · ' + p.name, click: () => openClaude(p.id) })),
     { type: 'separator' },
     ...ps.map((p) => ({ label: 'В отдельном worktree · ' + p.name, click: () => openClaude(p.id, undefined, true) })),
     { type: 'separator' },
     { label: 'Сессии и их статус…', click: () => sessionsOverview() },
-    { label: 'Провайдеры (Claude и Antigravity)…', click: providersDialog },
+    { label: 'AI-провайдеры…', click: providersDialog },
   ]).catch(() => {});
 }
 /* ---------- notifications, action journal, host diagnostics, notes, comparison ---------- */
@@ -4202,6 +4542,15 @@ window.addEventListener('focus', () => {
 });
 function notifyTick() {
   const live = tabs.filter((t) => t.kind !== 'web');
+  for (const t of live) {
+    if (!t.alive || t.kind !== 'claude' || t.cli !== 'claude') continue;
+    const buf = t.term?.buffer?.active;
+    if (!buf) continue;
+    const end = buf.baseY + t.term.rows;
+    const lines = [];
+    for (let i = Math.max(buf.baseY, end - 8); i < end; i++) lines.push(buf.getLine(i)?.translateToString(true) || '');
+    t.statusScreen = lines.join('\n').trim();
+  }
   const r = ACT.transitions(notifyMem.m, live); notifyMem.m = r.next;
   updateAttention();
   try { const bg = ACT.badge(live); document.title = bg + 'Ops Deck'; setSessCount(Number((/\d+/.exec(bg) || [0])[0])); } catch (e) { /* ignore */ }
@@ -4265,7 +4614,7 @@ async function openRcaDialog(opts) {
     const pSel = labeled(box, 'AI-провайдер', el('select'));
     for (const p of Object.values(providers())) {
       const cli = PV.cliOf(p);
-      const tag = cli === 'agy' ? 'Antigravity' : cli === 'opencode' ? 'OpenCode' : 'Claude';
+      const tag = cli === 'agy' ? 'Antigravity' : cli === 'codex' ? 'Codex' : cli === 'opencode' ? 'OpenCode' : 'Claude';
       const opt = el('option', '', p.name + ' (' + tag + ')'); opt.value = p.id; pSel.appendChild(opt);
     }
     pSel.value = defaultProviderId();
@@ -4495,7 +4844,7 @@ async function openHybridReviewDialog(opts) {
     const pSel = labeled(box, 'AI-провайдер', el('select'));
     for (const p of Object.values(providers())) {
       const cli = PV.cliOf(p);
-      const tag = cli === 'agy' ? 'Antigravity' : cli === 'opencode' ? 'OpenCode' : 'Claude';
+      const tag = cli === 'agy' ? 'Antigravity' : cli === 'codex' ? 'Codex' : cli === 'opencode' ? 'OpenCode' : 'Claude';
       const opt = el('option', '', p.name + ' (' + tag + ')'); opt.value = p.id; pSel.appendChild(opt);
     }
     pSel.value = defaultProviderId();
@@ -6645,7 +6994,7 @@ async function incidentReportDialog(preset = {}) {
     const aiProvSel = el('select');
     for (const p of Object.values(providers())) {
       const cli = PV.cliOf(p);
-      const tag = cli === 'agy' ? 'Antigravity' : cli === 'opencode' ? 'OpenCode' : 'Claude';
+      const tag = cli === 'agy' ? 'Antigravity' : cli === 'codex' ? 'Codex' : cli === 'opencode' ? 'OpenCode' : 'Claude';
       aiProvSel.appendChild(Object.assign(el('option', '', p.name + ' (' + tag + ')'), { value: p.id }));
     }
     aiProvSel.value = defaultProviderId();
@@ -6963,8 +7312,13 @@ function monAllAlerts() {
   for (const a of monRuntime.localAlerts) {
     merged.push({ ...a, sourceKey: 'inventory', sourceLabel: 'Инвентори (локальные правила)', silenced: MON.isSilenced(a.id, sils, now) });
   }
+  const aliases = Object.keys(state.hosts || {});
+  const instanceHosts = new Map();
   for (const a of monRuntime.promAlerts) {
-    const hostMatch = Object.keys(state.hosts || {}).find((al) => MON.matchHostInstance(al, state.hosts[al], [a.instance])) || '';
+    if (!instanceHosts.has(a.instance)) {
+      instanceHosts.set(a.instance, aliases.find(alias => MON.matchHostInstance(alias, state.hosts[alias], [a.instance])) || '');
+    }
+    const hostMatch = instanceHosts.get(a.instance);
     const sk = a.sourceKey || (a.source === 'alertmanager' ? 'am:' + (a.sourceId || a.sourceName || 'am') : 'prom:' + (a.sourceId || a.sourceName || 'prom'));
     const sl = a.sourceLabel || ((a.source === 'alertmanager' ? 'Alertmanager: ' : 'Prometheus: ') + (a.sourceName || a.source));
     merged.push({ ...a, sourceKey: sk, sourceLabel: sl, host: hostMatch || a.instance, isProd: !!(hostMatch && state.hosts[hostMatch] && (state.hosts[hostMatch].tags || []).includes('prod')), silenced: MON.isSilenced(a.id, sils, now) });
@@ -6975,8 +7329,7 @@ window.__opsAlertsForHost = (host) => monAllAlerts()
   .filter((a) => !a.silenced && (a.host === host || a.instance === host))
   .map((a) => ({ title: a.name + ': ' + a.summary, severity: a.severity }));
 
-function monHostBadge(alias) {
-  const alerts = monAllAlerts().filter((a) => !a.silenced && a.host === alias);
+function monHostBadge(alias, alerts = []) {
   if (alerts.length) {
     const crit = alerts.some((a) => a.severity === 'critical');
     return { label: '!' + alerts.length, color: crit ? 'var(--err)' : 'var(--warn)', title: 'Активных алертов: ' + alerts.length + ' (' + alerts[0].name + ')' };
@@ -9341,7 +9694,7 @@ async function sessionsOverview() {
     const hint = el('div', '', 'Живые терминалы и claude. «ждёт вашего ответа», вопрос на подтверждение в терминале. Worktree живут в ~/.ops-deck/worktrees и не попадают в репозиторий.'); hint.classList.add('od-sub');
     const row = el('div'); row.classList.add('od-foot'); const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null); row.appendChild(cl);
     box.append(hint, list, el('div', '', 'Worktree на диске'), disk, row);
-    const COL = { ask: 'var(--warn)', busy: 'var(--accent)', idle: 'var(--muted)', start: 'var(--muted)', done: 'var(--faint)' };
+    const COL = { ask: 'var(--warn)', busy: 'var(--accent)', quiet: 'var(--muted)', idle: 'var(--muted)', start: 'var(--muted)', done: 'var(--faint)' };
     const paint = () => {
       if (!box.isConnected) { clearInterval(iv); return; }
       list.textContent = '';
@@ -9805,8 +10158,7 @@ function runClaude(command, args, dir, title, opts) {
   }, opts);
 }
 function providerCmd(p) {
-  const c = PV.cliOf(p);
-  return c === 'agy' ? 'agy' : c === 'opencode' ? 'opencode' : 'claude';
+  return PV.cliOf(p);
 }
 /* ---------- providers ---------- */
 function providers() {
@@ -9821,7 +10173,7 @@ function defaultProviderId() {
   return d && providers()[d] ? d : 'claude';
 }
 const provName = (id) => (providers()[id] || { name: id }).name;
-const provShort = (id) => { const c = PV.cliOf(providers()[id]); return c === 'agy' ? 'agy' : c === 'opencode' ? 'opencode' : 'claude'; };
+const provShort = (id) => PV.cliOf(providers()[id]);
 function markAiTab(tab, providerId, sessionId, model, agyKnown) {
   if (!tab) return;
   const pid = providerId || defaultProviderId();
@@ -9961,15 +10313,23 @@ async function writeScripts(p, opts) {
   const secretPath = await secretFile(p.id);
   if (PV.needsToken(p)) await writeOnceToken(p.id);
   const modelOverride = opts && opts.modelOverride !== undefined ? opts.modelOverride : undefined;
+  const personaPath = opts?.personaPath;
+  const launchName = personaPath ? 'anime-' + opts.personaTag : p.id;
   let settingsPath = '';
   if (p.kind === 'agy-api') {
     settingsPath = await opsPath('run/' + p.id + '.settings.json');
     await desktop.fs.writeFile(settingsPath, PV.agySettings(p, { modelOverride }), 'utf8');
   } else if (p.kind === 'opencode') {
-    settingsPath = await opsPath('run/' + p.id + '.opencode.json');
-    await desktop.fs.writeFile(settingsPath, PV.opencodeConfig(p, { modelOverride }), 'utf8');
+    settingsPath = await opsPath('run/' + launchName + '.opencode.json');
+    const config = JSON.parse(PV.opencodeConfig(p, { modelOverride }));
+    if (personaPath) {
+      opts.personaFiles.push(settingsPath);
+      config.instructions = [personaPath.replace(/\\/g, '/')];
+    }
+    await desktop.fs.writeFile(settingsPath, JSON.stringify(config, null, 2) + '\n', 'utf8');
   }
-  const script = await opsPath('run/' + p.id + (isWin ? '.ps1' : '.sh'));
+  const script = await opsPath('run/' + launchName + (isWin ? '.ps1' : '.sh'));
+  if (personaPath) opts.personaFiles.push(script);
   await desktop.fs.writeFile(script, PV.renderLauncher(p, { platform: isWin ? 'win32' : 'linux', secretPath, settingsPath, modelOverride }), 'utf8');
   return script;
 }
@@ -9979,10 +10339,10 @@ async function providerSpec(id, opts) {
   const modelOverride = opts && opts.modelOverride !== undefined ? opts.modelOverride : undefined;
   if (PV.needsToken(p)) {
     if (!(await hasToken(p.id))) throw new Error('для «' + p.name + '» не сохранён токен, откройте «Провайдеры»');
-    return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p, { modelOverride }) });
+    return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p, { ...opts, modelOverride }) });
   }
-  if (p.kind === 'opencode' && (p.baseUrl || Object.keys(p.extraEnv || {}).length || modelOverride !== undefined)) {
-    return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p, { modelOverride }) });
+  if (p.kind === 'opencode' && (opts?.personaPath || p.baseUrl || Object.keys(p.extraEnv || {}).length || modelOverride !== undefined)) {
+    return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p, { ...opts, modelOverride }) });
   }
   if (p.kind === 'agy' && Object.keys(p.extraEnv || {}).length) {
     return PV.launchSpec(p, { platform: isWin ? 'win32' : 'linux', scriptPath: await writeScripts(p, { modelOverride }) });
@@ -10057,7 +10417,8 @@ function syncTabControls() {
   if (!show) return;
   const p = providers()[t.provider || defaultProviderId()] || providers().claude;
   const cli = PV.cliOf(p);
-  const cliLabel = cli === 'agy' ? 'Antigravity' : cli === 'opencode' ? 'OpenCode' : 'Claude';
+  if (cli === 'codex') bh.style.display = 'none';
+  const cliLabel = cli === 'agy' ? 'Antigravity' : cli === 'codex' ? 'Codex' : cli === 'opencode' ? 'OpenCode' : 'Claude';
   bm.innerHTML = IC.svg('sparkle', 14) + '<span>' + esc(shortModelLabel(t)) + '</span>' + IC.svg('down', 12);
   bm.title = 'Модель (' + cliLabel + ' · ' + p.name + '). Нажмите для смены.';
   bh.innerHTML = IC.svg('branch', 14) + '<span>' + (cli === 'agy' ? 'В Claude' : cli === 'opencode' ? 'Передать…' : 'В Antigravity') + '</span>';
@@ -10095,6 +10456,10 @@ async function switchTabModel(tab, modelId, label) {
   note((cli === 'opencode' ? 'OpenCode' : 'Antigravity') + ' переключён на модель: ' + (label || modelId) + (convId ? ' (сессия продолжена)' : ''), 5000);
 }
 async function openModelMenu(tab) {
+  if (tab && tab.cli === 'codex') {
+    tab.term.focus();
+    return note('Введите /model в Codex для выбора модели.');
+  }
   if (!tab) return;
   const pid = tab.provider || defaultProviderId();
   const p = providers()[pid] || providers().claude;
@@ -10209,17 +10574,18 @@ async function editProvider(existing, kind0) {
   const kind = (existing && existing.kind) || kind0 || 'endpoint';
   const p0 = existing || { kind, authVar: 'ANTHROPIC_AUTH_TOKEN', extraEnv: {} };
   return modal((box, close) => {
-    const titleMap = { endpoint: 'Новый Claude endpoint', 'agy-api': 'Новый Antigravity (API-ключ)', agy: 'Antigravity (аккаунт)', opencode: 'Новый OpenCode провайдер', launcher: 'Свой скрипт запуска' };
+    const titleMap = { codex: 'Новый Codex', endpoint: 'Новый Claude endpoint', 'agy-api': 'Новый Antigravity (API-ключ)', agy: 'Antigravity (аккаунт)', opencode: 'Новый OpenCode провайдер', launcher: 'Свой скрипт запуска' };
     box.appendChild(el('div', 'od-title', existing ? 'Провайдер: ' + existing.name : (titleMap[kind] || 'Новый провайдер')));
     const descMap = {
       endpoint: 'Любой Anthropic-совместимый endpoint (GLM, Kimi, свой прокси, LiteLLM, Ollama и т. п.). Настройки действуют только во вкладках этого провайдера.',
       'agy-api': 'Antigravity CLI (agy) с вашим GEMINI_API_KEY. Передаётся через --settings на одну вкладку, глобальный ~/.gemini/antigravity-cli/settings.json не меняется.',
       agy: 'Antigravity CLI (agy) через вход в аккаунт Google (OAuth / keyring). Можно задать модель и уровень рассуждений по умолчанию.',
+      codex: 'Используется установленный Codex CLI. Перед запуском выполните codex login в терминале.',
       opencode: 'OpenCode CLI (opencode): работает с любыми провайдерами, включая локальные Ollama / llama.cpp / LM Studio / vLLM / LiteLLM через per-tab OPENCODE_CONFIG (глобальный конфиг не меняется).',
       launcher: 'Свой скрипт запуска (.cmd, .ps1, .sh), который сам настраивает окружение и запускает CLI.',
     };
     box.appendChild(el('div', '', descMap[kind] || '')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
-    const name = labeled(box, 'Название', el('input')); name.value = p0.name || (kind === 'agy-api' ? 'Antigravity (Gemini API)' : kind === 'opencode' ? 'OpenCode' : '');
+    const name = labeled(box, 'Название', el('input')); name.value = p0.name || (kind === 'agy-api' ? 'Antigravity (Gemini API)' : kind === 'codex' ? 'Codex' : kind === 'opencode' ? 'OpenCode' : '');
     let url = null, tok = null, auth = null, model = null, small = null, opus = null, sonnet = null, haiku = null, effort = null, extraModels = null, cmd = null, cliSel = null, extra = null, provKey = null, useKeyChk = null;
     if (kind === 'endpoint') {
       url = labeled(box, 'Базовый URL', el('input'), 'Например https://open.bigmodel.cn/api/anthropic, без /v1/messages'); url.value = p0.baseUrl || '';
@@ -10244,6 +10610,9 @@ async function editProvider(existing, kind0) {
       if (kind === 'agy-api') {
         extraModels = labeled(box, 'Доп. модели (необязательно)', el('input'), 'Через запятую: добавляются в customModelsConfig для /model'); extraModels.value = (p0.extraModels || []).join(', ');
       }
+    } else if (kind === 'codex') {
+      model = labeled(box, 'Модель (необязательно)', el('input'), 'Оставьте пустым для выбора модели из настроек Codex.');
+      model.value = p0.model || '';
     } else if (kind === 'opencode') {
       url = labeled(box, 'Базовый URL (OpenAI-совместимый, необязательно)', el('input'), 'Например http://localhost:11434/v1 или http://lan:8080/v1. Пусто: встроенные провайдеры opencode.'); url.value = p0.baseUrl || '';
       const g = el('div'); g.style.cssText = 'display:grid;grid-template-columns:1fr 1fr;gap:8px';
@@ -10262,7 +10631,7 @@ async function editProvider(existing, kind0) {
       for (const [v, l] of [['claude', 'Claude Code (claude)'], ['agy', 'Antigravity CLI (agy)'], ['opencode', 'OpenCode (opencode)']]) { const o = el('option', '', l); o.value = v; cliSel.appendChild(o); }
       cliSel.value = p0.cli || 'claude';
     }
-    if (kind !== 'launcher') {
+    if (kind !== 'launcher' && kind !== 'codex') {
       extra = labeled(box, 'Доп. переменные окружения', el('textarea'), 'По одной в строке: ИМЯ=значение'); extra.rows = 2; extra.value = Object.entries(p0.extraEnv || {}).map(([k, v]) => k + '=' + v).join('\n');
     }
     const msg = el('div'); msg.style.cssText = 'min-height:18px;font-size:12px;line-height:1.4;white-space:pre-wrap'; box.appendChild(msg);
@@ -10281,6 +10650,7 @@ async function editProvider(existing, kind0) {
       if (kind === 'endpoint') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, baseUrl: url.value, authVar: auth.value, model: model.value, small: small.value, opus: opus.value, sonnet: sonnet.value, haiku: haiku.value, extraEnv });
       if (kind === 'agy-api') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, baseUrl: url.value, model: model.value, effort: effort.value, extraModels: extraModels.value.split(',').map((x) => x.trim()).filter(Boolean), extraEnv });
       if (kind === 'agy') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, model: model.value, effort: effort.value, extraEnv });
+      if (kind === 'codex') return PV.normalize({ id: existing?.id, name: name.value, kind, model: model.value });
       if (kind === 'opencode') return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind, baseUrl: url.value, providerKey: provKey.value, model: model.value, extraModels: extraModels.value.split(',').map((x) => x.trim()).filter(Boolean), useApiKey: !!(useKeyChk && (useKeyChk.checked || (tok && tok.value.trim()))), extraEnv });
       return PV.normalize({ id: existing ? existing.id : undefined, name: name.value, kind: 'launcher', cmd: cmd.value, cli: cliSel.value });
     };
@@ -10303,7 +10673,7 @@ async function providersDialog() {
     box.appendChild(el('div', 'od-title', 'Провайдеры (Claude, Antigravity, OpenCode)'));
     box.appendChild(el('div', '', 'Куда Claude Code, Antigravity CLI и OpenCode отправляют запросы. Ключи хранятся зашифрованно и задаются только для своей вкладки, не меняя глобальные конфиги.')).style.cssText = 'color:var(--muted);line-height:1.5;font-size:12px';
     const defId = defaultProviderId();
-    const kindTag = { official: 'Claude', endpoint: 'Claude endpoint', agy: 'Antigravity', 'agy-api': 'Antigravity API', opencode: 'OpenCode', launcher: 'свой скрипт' };
+    const kindTag = { codex: 'Codex', official: 'Claude', endpoint: 'Claude endpoint', agy: 'Antigravity', 'agy-api': 'Antigravity API', opencode: 'OpenCode', launcher: 'свой скрипт' };
     for (const p of Object.values(providers())) {
       const r = el('div', 'row host'); r.style.flexWrap = 'wrap';
       r.append(el('span', 'name', p.name), el('span', 'tag' + (PV.cliOf(p) === 'agy' ? ' agy' : ''), kindTag[p.kind] || p.kind));
@@ -10311,7 +10681,7 @@ async function providersDialog() {
       if (p.kind === 'endpoint') { r.appendChild(el('span', 'n mono', p.baseUrl.replace(/^https?:\/\//, ''))); r.appendChild(el('span', 'tag', (await hasToken(p.id)) ? 'токен есть' : 'нет токена')); }
       if (p.kind === 'agy-api') { r.appendChild(el('span', 'n mono', p.baseUrl ? p.baseUrl.replace(/^https?:\/\//, '') : 'Gemini API')); r.appendChild(el('span', 'tag', (await hasToken(p.id)) ? 'ключ есть' : 'нет ключа')); }
       if (p.kind === 'opencode') { if (p.baseUrl) r.appendChild(el('span', 'n mono', p.baseUrl.replace(/^https?:\/\//, ''))); if (p.model) r.appendChild(el('span', 'n mono', p.model)); if (p.useApiKey) r.appendChild(el('span', 'tag', (await hasToken(p.id)) ? 'ключ есть' : 'нет ключа')); }
-      if (p.kind === 'agy' && p.model) r.appendChild(el('span', 'n mono', p.model));
+      if ((p.kind === 'agy' || p.kind === 'codex') && p.model) r.appendChild(el('span', 'n mono', p.model));
       if (p.kind === 'launcher') r.appendChild(el('span', 'n mono', p.cmd));
       if (p.id !== defId) {
         const df = el('button', 'btn small', 'По умолчанию'); df.onclick = () => { cfg().defaultProvider = p.id; save(); chrome(); render1(box, close); };
@@ -10330,10 +10700,11 @@ async function providersDialog() {
     const row = el('div'); row.style.cssText = 'display:flex;gap:8px;justify-content:space-between;flex-wrap:wrap;margin-top:6px';
     const left = el('div'); left.classList.add('bar');
     const addAgy = el('button', 'btn primary', '+ Antigravity (API-ключ)'); addAgy.onclick = async () => { await editProvider(null, 'agy-api'); render1(box, close); };
+    const addCodex = el('button', 'btn', '+ Codex'); addCodex.onclick = async () => { await editProvider(null, 'codex'); render1(box, close); };
     const addOc = el('button', 'btn', '+ OpenCode'); addOc.onclick = async () => { await editProvider(null, 'opencode'); render1(box, close); };
     const addEp = el('button', 'btn', '+ Claude endpoint'); addEp.onclick = async () => { await editProvider(null, 'endpoint'); render1(box, close); };
     const addScr = el('button', 'btn', '+ Свой скрипт'); addScr.onclick = async () => { await editProvider(null, 'launcher'); render1(box, close); };
-    left.append(addAgy, addOc, addEp, addScr);
+    left.append(addAgy, addCodex, addOc, addEp, addScr);
     if (!providers().agy) {
       const addAgyAcc = el('button', 'btn', '+ Antigravity (аккаунт)'); addAgyAcc.onclick = () => { state.ui.agyProviderRemoved = false; providers().agy = { ...PV.defaultProviders().agy }; save(); render1(box, close); };
       left.appendChild(addAgyAcc);
@@ -12896,28 +13267,29 @@ async function settingsDialog(startSection) {
       pane.textContent = ''; pane.__reopen = null;
       if (key === 'look') {
         head('Тема, скины и оформление', 'Тёмная тема Ops Deck стоит по умолчанию. Выберите готовый скин или настройте акцентный цвет, форму кнопок, текстуру и обои как в Telegram и Discord. Масштаб запоминается отдельно для каждого монитора.');
-        const renderThemes = (parent) => {
-          parent.appendChild(el('div', '', 'Тема оформления')).style.cssText = 'font-weight:600;margin-top:6px';
-          const g = el('div', 'theme-grid');
-          const curT = D().theme;
-          const addCard = (id, name, hint, colors) => {
-            const b = el('button', 'theme-card' + (curT === id ? ' on' : ''));
-            b.appendChild(el('span', 'tn', name));
-            if (hint) b.appendChild(el('span', 'th', hint));
-            const bar = el('span', 'theme-bar');
-            for (const c of colors) { const i = el('i'); i.style.background = c; bar.appendChild(i); }
-            b.appendChild(bar);
-            b.onclick = () => { setD({ theme: id }); show(cur); };
-            g.appendChild(b);
+        pane.appendChild(el('div', '', 'Тема оформления')).style.cssText = 'font-weight:600;margin-top:6px';
+        appendThemePicker(pane, () => show(cur));
+        if (DZ.THEME_META[themeId()]?.art) {
+          const row = el('div');
+          row.style.cssText = 'display:flex;align-items:center;gap:12px;flex-wrap:wrap;margin:10px 0';
+          const audio = el('button', 'btn', D().characterSound ? 'Звуки включены' : 'Звуки выключены');
+          audio.onclick = () => {
+            setD({ characterSound: !D().characterSound });
+            audio.textContent = D().characterSound ? 'Звуки включены' : 'Звуки выключены';
+            playDesignCue('preview');
           };
-          addCard('auto', 'Как в системе', 'следует за Windows или Linux', [DZ.THEMES.dark['--bg'], DZ.THEMES.dark['--accent'], DZ.THEMES.light['--bg'], DZ.THEMES.light['--accent']]);
-          for (const tm of DZ.THEME_LIST) {
-            const v = DZ.THEMES[tm.id];
-            addCard(tm.id, tm.name, tm.hint, [v['--bg'], v['--panel'], v['--accent'], v['--ok']]);
-          }
-          parent.appendChild(g);
-        };
-        renderThemes(pane);
+          const intensity = el('input');
+          intensity.type = 'range'; intensity.min = '0'; intensity.max = '16';
+          intensity.value = String(D().characterBackground ?? 9);
+          const label = el('label', '', 'Фон терминала и Claude ');
+          label.appendChild(intensity);
+          intensity.oninput = () => document.body.style.setProperty('--portrait-alpha', Number(intensity.value) / 100);
+          intensity.onchange = () => setD({ characterBackground: Number(intensity.value) });
+          const assistant = el('button', 'btn', '::sparkle ИИ-ассистент · ' + DZ.CHARACTERS[animeCharacter()]);
+          assistant.onclick = () => animeAssistantDialog();
+          row.append(assistant, audio, label);
+          pane.appendChild(row);
+        }
         pane.appendChild(el('div', '', 'Акцентный цвет')).style.cssText = 'font-weight:600;margin-top:8px';
         pane.appendChild(el('div', 'sub', 'Перекрывает основной цвет кнопок, вкладок и выделения с автоматической проверкой контраста.'));
         {
@@ -12977,7 +13349,7 @@ async function settingsDialog(startSection) {
         pane.appendChild(el('div', '', 'Предпросмотр')).style.cssText = 'font-weight:600;margin-top:6px'; pane.appendChild(monoSample());
       } else if (key === 'claudeopt') {
         head('Запуск и сессии');
-        choice('Провайдер по умолчанию', Object.values(providers()).map((p) => [p.id, p.name, PV.cliOf(p) === 'agy' ? 'Antigravity CLI' : PV.cliOf(p) === 'opencode' ? 'OpenCode' : 'Claude Code']), defaultProviderId(), (v) => { cfg().defaultProvider = v; save(); chrome(); }, 'Используется кнопкой быстрого запуска, док-панелью, редактором, разбором конфликтов и диагностикой хостов.');
+        choice('Провайдер по умолчанию', Object.values(providers()).map((p) => [p.id, p.name, PV.cliOf(p) === 'agy' ? 'Antigravity CLI' : PV.cliOf(p) === 'codex' ? 'Codex' : PV.cliOf(p) === 'opencode' ? 'OpenCode' : 'Claude Code']), defaultProviderId(), (v) => { cfg().defaultProvider = v; save(); chrome(); }, 'Используется кнопкой быстрого запуска, док-панелью, редактором, разбором конфликтов и диагностикой хостов.');
         toggleRow(pane, 'Каждая новая сессия в своём git worktree', 'Перед запуском создаётся новая локальная ветка claude/… и копия репозитория в ~/.ops-deck/worktrees. Основная папка и существующие ветки не затрагиваются, ничего не отправляется. Папки не из git запускаются как обычно.', () => !!cfg().worktreeAlways, (v) => { cfg().worktreeAlways = v; });
         toggleRow(pane, 'AI может читать Docker на этом компьютере', 'Список контейнеров, логи, статистика, inspect. Изменения всегда спрашивают. На хостах работают выданные вам доступы.', () => cfg().claudeLocalDocker !== false, (v) => { cfg().claudeLocalDocker = v; });
       } else if (key === 'security') {
@@ -13446,21 +13818,10 @@ async function wizard() {
       if (step === 0) {
         body.appendChild(el('div', 'od-sub', 'Всё меняется сразу, так что видно, как будет выглядеть. Позже это же и тонкая настройка цветов, кнопок и обоев лежат в «Настройки», раздел «Внешний вид».'));
         body.appendChild(el('div', 'od-title', 'Тема оформления'));
-        const tg = el('div', 'theme-grid'); tg.style.maxHeight = '210px'; tg.style.overflow = 'auto';
-        const curT = D().theme;
-        const addWCard = (id, name, hint, colors) => {
-          const b = el('button', 'theme-card' + (curT === id ? ' on' : ''));
-          b.appendChild(el('span', 'tn', name));
-          if (hint) b.appendChild(el('span', 'th', hint));
-          const bar = el('span', 'theme-bar');
-          for (const c of colors) { const i = el('i'); i.style.background = c; bar.appendChild(i); }
-          b.appendChild(bar);
-          b.onclick = () => { setD({ theme: id }); draw(); };
-          tg.appendChild(b);
-        };
-        addWCard('auto', 'Как в системе', 'следует за системой', [DZ.THEMES.dark['--bg'], DZ.THEMES.dark['--accent'], DZ.THEMES.light['--bg'], DZ.THEMES.light['--accent']]);
-        for (const tm of DZ.THEME_LIST) { const v = DZ.THEMES[tm.id]; addWCard(tm.id, tm.name, tm.hint, [v['--bg'], v['--panel'], v['--accent'], v['--ok']]); }
-        body.appendChild(tg);
+        const themes = el('div');
+        themes.style.cssText = 'max-height:210px;overflow:auto';
+        appendThemePicker(themes, draw);
+        body.appendChild(themes);
         opts('Масштаб интерфейса', DZ.SCALES.map((v) => [v, v + '%', v === DZ.suggestScale(display.width) ? 'предложено' : '']), curScale(), (v) => setScale(v));
         body.appendChild(el('div', 'od-sub', 'Экран: ' + display.width + ' на ' + display.height + ' логических пикселей. Если мелко, возьмите на ступень больше; масштаб запоминается отдельно для каждого монитора.'));
       } else if (step === 1) {
@@ -13562,7 +13923,7 @@ function setSessCount(n) { if (n === sessCount) return; sessCount = n; chrome();
 function chrome() {
   const set = (id, icon, label, extra) => { const b = $(id); if (!b) return; b.innerHTML = IC.svg(icon, 15) + (label ? '<span>' + esc(label) + '</span>' : '') + (extra || ''); };
   const defCli = state && state.providers ? PV.cliOf(providers()[defaultProviderId()]) : 'claude';
-  set('b-claude', 'plus', defCli === 'agy' ? 'Новый Antigravity' : defCli === 'opencode' ? 'Новый OpenCode' : 'Новый Claude'); $('b-claude').title = 'Запустить новую AI-сессию. Стрелка рядом: другой провайдер, проект или отдельный worktree'; $('b-dock').title = 'Показать или скрыть AI рядом с текущим разделом. Сессия остаётся запущенной (Ctrl+Shift+D)'; set('b-claude-more', 'down', ''); set('b-shell', 'terminal', 'Терминал'); $('b-shell').title = 'Новый терминал на этом компьютере';
+  set('b-claude', 'plus', defCli === 'agy' ? 'Новый Antigravity' : defCli === 'codex' ? 'Новый Codex' : defCli === 'opencode' ? 'Новый OpenCode' : 'Новый Claude'); $('b-claude').title = 'Запустить новую AI-сессию. Стрелка рядом: другой провайдер, проект или отдельный worktree'; $('b-dock').title = 'Показать или скрыть AI рядом с текущим разделом. Сессия остаётся запущенной (Ctrl+Shift+D)'; set('b-claude-more', 'down', ''); set('b-shell', 'terminal', 'Терминал'); $('b-shell').title = 'Новый терминал на этом компьютере';
   set('b-sessions', 'list', 'Сессии', sessCount ? '<span class="count">' + sessCount + '</span>' : '');
   const gSum = activeGrantsSummary();
   set('b-grants', 'shield', 'Доступы', gSum.total ? '<span class="count">' + gSum.total + '</span>' : '');
@@ -13575,9 +13936,80 @@ function chrome() {
   set('b-settings', 'gear', ''); set('b-shot', 'camera', ''); set('b-file', 'clip', '');
   $('st2').textContent = 'Ops Deck ' + APP_VERSION;
 }
+function playDesignCue(event) {
+  const id = themeId();
+  if (DZ.THEME_META[id]?.character && D().characterSound) characterCue(id, event);
+}
+function appendThemePicker(parent, onChange) {
+  const g = el('div', 'theme-grid');
+  const curT = D().theme === 'auto' ? 'auto' : themeId();
+  const activeAnime = DZ.THEME_META[curT]?.character;
+  const addCard = (id, name, hint, colors, target = g) => {
+    const b = el('button', 'theme-card' + (curT === id ? ' on' : ''));
+    b.setAttribute('aria-pressed', String(curT === id));
+    b.appendChild(el('span', 'tn', name));
+    if (hint) b.appendChild(el('span', 'th', hint));
+    const bar = el('span', 'theme-bar');
+    for (const c of colors) { const i = el('i'); i.style.background = c; bar.appendChild(i); }
+    b.appendChild(bar);
+    addThemePortrait(b, id);
+    b.onclick = () => { setD({ theme: id }); playDesignCue('preview'); onChange(); };
+    target.appendChild(b);
+  };
+  addCard('auto', 'Как в системе', 'следует за Windows или Linux', [DZ.THEMES.dark['--bg'], DZ.THEMES.dark['--accent'], DZ.THEMES.light['--bg'], DZ.THEMES.light['--accent']]);
+  for (const tm of DZ.THEME_LIST) {
+    if (tm.character) continue;
+    const v = DZ.THEMES[tm.id];
+    addCard(tm.id, tm.name, tm.hint, [v['--bg'], v['--panel'], v['--accent'], v['--ok']]);
+  }
+  parent.appendChild(g);
+  const anime = el('details', 'anime-settings');
+  anime.open = !!activeAnime;
+  const activeName = activeAnime ? DZ.CHARACTERS[activeAnime] + ' · ' + DZ.THEME_META[curT].name : '';
+  anime.appendChild(el('summary', '', activeName ? 'Anime · ' + activeName : 'Anime'));
+  const characters = el('div', 'anime-characters');
+  const choices = el('div', 'theme-grid');
+  const selectCharacter = (id) => {
+    for (const button of characters.children) {
+      const selected = button.dataset.character === id;
+      button.classList.toggle('on', selected);
+      button.setAttribute('aria-pressed', String(selected));
+    }
+    choices.replaceChildren();
+    for (const tm of DZ.THEME_LIST.filter(theme => theme.character === id)) {
+      const v = DZ.THEMES[tm.id];
+      addCard(tm.id, tm.name, tm.hint, [v['--bg'], v['--panel'], v['--accent'], v['--accent2']], choices);
+    }
+  };
+  for (const [id, name] of Object.entries(DZ.CHARACTERS)) {
+    const button = el('button', 'btn', name);
+    button.dataset.character = id;
+    button.setAttribute('aria-pressed', 'false');
+    button.onclick = () => selectCharacter(id);
+    characters.appendChild(button);
+  }
+  anime.append(characters, choices);
+  if (activeAnime) selectCharacter(activeAnime);
+  parent.appendChild(anime);
+}
+function addThemePortrait(button, id) {
+  const art = DZ.THEME_META[id]?.art;
+  if (!art) return;
+  const portrait = el('span', 'manga-print');
+  portrait.dataset.print = id;
+  portrait.style.setProperty('--frame', art);
+  button.prepend(portrait);
+}
 function applyDesign() {
   const d = D(); const th = themeId(); const root = document.documentElement;
   root.dataset.theme = th; document.body.dataset.theme = th; document.body.dataset.nav = d.nav;
+  const print = DZ.THEME_META[th];
+  document.body.classList.toggle('illustrated', !!print?.art);
+  document.body.style.setProperty('--frame', print?.art || '');
+  document.body.style.setProperty('--frame-y', print?.art ? print.position + '%' : '');
+  if (print?.character) document.body.dataset.character = print.character;
+  else delete document.body.dataset.character;
+  document.body.style.setProperty('--portrait-alpha', Math.max(0, Math.min(16, Number(d.characterBackground ?? 9))) / 100);
   document.body.dataset.density = d.density === 'auto' ? DZ.densityFor(display.width) : d.density;
   if (d.shape && d.shape !== 'theme') document.body.dataset.shape = d.shape; else delete document.body.dataset.shape;
   if (d.bgfx && d.bgfx !== 'theme') document.body.dataset.bgfx = d.bgfx; else delete document.body.dataset.bgfx;
@@ -13607,7 +14039,7 @@ function applyDesign() {
   if (desktop && desktop.window && desktop.window.setZoom) desktop.window.setZoom(sc).then(() => setTimeout(() => { fitTab(activeTab); fitTab(dockTab); }, 60)).catch(() => {}); else root.style.zoom = String(sc);
   for (const t of tabs) { try { t.term.options.fontFamily = DZ.monoCss(d.term.family); t.term.options.fontSize = DZ.clampSize(d.term.size); t.term.options.theme = tt; fitTab(t); } catch (e) { /* hidden */ } }
   try { if (window.monaco) { monaco.editor.setTheme(monacoTheme()); for (const ed of monaco.editor.getEditors()) ed.updateOptions({ fontFamily: DZ.monoCss(d.edit.family), fontSize: DZ.clampSize(d.edit.size), fontLigatures: false }); } } catch (e) { /* editor not open */ }
-  drawModes(); chrome();
+  drawModes(); chrome(); syncDock();
 }
 function drawModes() {
   const d = D(); const modes = DZ.enabledModes(d.modes); const cur = state.ui.mode || 'hosts';
@@ -13642,7 +14074,9 @@ async function main() {
   if (!desktop?.fs || !desktop?.pty) return gate();
   // Every menu of the app is drawn in the app's own style (the system menu looked foreign next to it).
   desktop = { ...desktop, Menu: { ...(desktop.Menu || {}), popup: (items, at) => htmlMenu(items, at) } };
-  isWin = (await desktop.os.platform().catch(() => '')) === 'win32';
+  const platform = await desktop.os.platform().catch(() => '');
+  isWin = platform === 'win32';
+  isLinux = platform === 'linux';
   desktop.app.dock.setIcon(icon()).catch(() => {});
   desktop.window.setOptions({ width: 1280, height: 800, minWidth: 900, minHeight: 560 }).catch(() => {});
   await load(); installDebugHooks(); await initDesign(); pruneLogs(); pruneAuditFiles(); loadMonCache(); setInterval(pruneLogs, 3600e3); setInterval(pruneAuditFiles, 3600e3); setInterval(() => { pollAllMonitoringSources().catch(() => {}); pollWatchlistHosts().catch(() => {}); }, 60000); setTimeout(() => { pollAllMonitoringSources().catch(() => {}); }, 8000); restoreSnippets().then(loadSources).catch(() => {});
@@ -13656,7 +14090,12 @@ async function main() {
   if (desktop.update && desktop.update.onEvent) desktop.update.onEvent(onUpdateEvent);
   initShell().catch((e) => note('Интеграция с системой: ' + e.message, 9000));
   if (cfg().updateCheck && UPD.shouldCheck(state.ui.lastUpdateCheck, Date.now())) setTimeout(() => checkUpdates(false), 3000);
-  $('q').oninput = (e) => { filter.q = e.target.value; render(); };
+  $('q').oninput = (e) => {
+    filter.q = e.target.value;
+    cancelAnimationFrame(hostRenderFrame);
+    clearTimeout(hostSearchTimer);
+    hostSearchTimer = setTimeout(render, 100);
+  };
   if ($('s-prov')) $('s-prov').onchange = () => renderSessions();
   if ($('s-age')) $('s-age').onchange = () => renderSessions();
   if ($('s-sort')) {

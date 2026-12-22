@@ -288,6 +288,29 @@ function wrapperConfig({ managed = '~/.ops-deck/ssh/managed', win = false } = {}
     '',
   ].join('\n');
 }
+// Win32 OpenSSH validates the wrapper and every included configuration file.
+// Only these two generated files are eligible for repair.
+function windowsManagedAclScript(home) {
+  const folder = String(home).replace(/[\\/]+$/, '').replace(/'/g, "''");
+  return [
+    "$ErrorActionPreference = 'Stop'",
+    "$folder = Join-Path '" + folder + "' '.ops-deck\\ssh'",
+    '$userSid = [System.Security.Principal.WindowsIdentity]::GetCurrent().User',
+    "foreach ($file in @('managed', 'config')) {",
+    '  $path = Join-Path $folder $file',
+    '  $item = Get-Item -LiteralPath $path -Force',
+    '  if ($item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {',
+    "    throw 'Expected a regular Ops Deck configuration file'",
+    '  }',
+    '  $acl = [IO.File]::GetAccessControl($path)',
+    '  $acl.SetAccessRuleProtection($true, $false)',
+    '  foreach ($rule in $acl.Access) { $acl.RemoveAccessRuleSpecific($rule) }',
+    '  if ($acl.GetOwner([System.Security.Principal.SecurityIdentifier]) -ne $userSid) { $acl.SetOwner($userSid) }',
+    "  $acl.AddAccessRule([System.Security.AccessControl.FileSystemAccessRule]::new($userSid, 'FullControl', 'Allow'))",
+    '  [IO.File]::SetAccessControl($path, $acl)',
+    '}',
+  ].join('\n');
+}
 /** `ssh -G` output: does ssh itself know no address for the alias although a file Ops Deck read names one?
  *  (a config.d file nothing includes, an Include that sits inside another Host block) */
 function sshMissesHostName(alias, hostName, dump) {
@@ -298,4 +321,4 @@ function sshMissesHostName(alias, hostName, dump) {
 /** Is this file one Ops Deck generated (safe to move or delete)? */
 function isManagedText(text) { return /^# Managed by Ops Deck\./.test(String(text || '')); }
 
-module.exports = { sshMissesHostName, wrapperConfig, isManagedText, userCovers, matchHostPatterns, targetOpts, sshCommand, suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };
+module.exports = { sshMissesHostName, wrapperConfig, windowsManagedAclScript, isManagedText, userCovers, matchHostPatterns, targetOpts, sshCommand, suggestHostMasks, globToRegExp, matchesHostLine, parseConfig, planHosts, render, knockPresent, suggestMasks, parseRulesText, rulesToText, renderManaged };

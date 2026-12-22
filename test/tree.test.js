@@ -30,6 +30,19 @@ test('filter by text/tag expands only matching lists', () => {
   assert.deepStrictEqual(names(T.flatten(s, { q: 'a2' })), ['[grp]', '[sub]', 'a2']);
   assert.deepStrictEqual(names(T.flatten(s, { tags: ['dev'] })), ['[grp]', 'b1', '[Без списка]', 'c1']);
 });
+test('host search preserves folder and host order for a large matching group', () => {
+  const state = T.emptyState();
+  const group = T.createFolder(state, null, 'Inventory');
+  for (let i = 0; i < 1800; i++) {
+    const alias = 'node-' + i;
+    T.addHost(state, { alias, hostName: 'edge.example.test', tags: [] });
+    state.folders[group].items.push({ t: 'h', alias });
+  }
+  const rows = T.flatten(state, { q: 'EDGE node-' });
+  assert.strictEqual(rows[0].count, 1800);
+  assert.strictEqual(rows[1].alias, 'node-0');
+  assert.strictEqual(rows.at(-1).alias, 'node-1799');
+});
 test('drag: move between lists, host stays unique per list', () => {
   const { s, grp, sub } = sample();
   assert.ok(T.placeHost(s, 'a1', sub, grp));

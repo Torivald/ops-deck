@@ -50,6 +50,33 @@ test('accent overrides keep contrast readable on both dark and light themes', ()
     }
   }
 });
+test('Anime exposes only the approved themes and preserves legacy preferences', () => {
+  const { LEGACY_THEMES } = require('../src/core/anime');
+  const approved = { echidna: 'echidna-3', ram: 'ram-2', rem: 'rem-2' };
+  for (const character of Object.keys(D.CHARACTERS)) {
+    const themes = D.THEME_LIST.filter(theme => theme.character === character);
+    if (approved[character]) {
+      assert.deepStrictEqual(themes.map(theme => theme.id), [approved[character]]);
+    } else {
+      assert.strictEqual(themes.length, 3);
+      assert.strictEqual(D.resolveTheme(character, true), LEGACY_THEMES[character]);
+    }
+    for (const theme of themes) {
+      assert.strictEqual(D.resolveTheme(theme.id, false), theme.id);
+      assert.strictEqual(D.themePaletteId(theme.id), theme.id);
+      assert.ok(fs.existsSync(path.join(__dirname, '../app', theme.artFile)));
+    }
+  }
+});
+test('Anime assistant uses separate character prompts and optional host context', () => {
+  const { assistantPrompt, CHARACTERS } = require('../src/core/anime');
+  const prompts = Object.keys(CHARACTERS).map(character => assistantPrompt(character));
+  assert.ok(prompts.every(Boolean));
+  assert.strictEqual(new Set(prompts).size, prompts.length);
+  assert.strictEqual(assistantPrompt('dark'), '');
+  assert.ok(assistantPrompt('makima', { host: 'server-42' }).includes('server-42'));
+  assert.ok(prompts.every(prompt => !prompt.includes('server-42')));
+});
 test('palette for auto follows the theme', () => {
   assert.strictEqual(D.paletteFor('opslight').id, 'opslight'); assert.strictEqual(D.paletteFor('zzz', false).id, 'opslight'); assert.strictEqual(D.paletteFor('zzz', true).id, 'opsdark');
 });

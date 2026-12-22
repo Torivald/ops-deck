@@ -303,5 +303,6 @@ module.exports = {
   buildAiPolishPrompt,
   markdownToJiraWiki,
   jiraRequests,
+  renderMarkdownAsHtmlBody,
   renderHtmlReport,
 };

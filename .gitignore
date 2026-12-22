@@ -15,3 +15,11 @@ desktop/app/
 desktop/release/
 desktop/dist/
 desktop/release-debug/
+
+# Local design previews and drafts
+/design/
+/app/collage*.jpg
+/app/manga.jpg
+/app/pukey.webp
+/scripts/manga-gallery.template.html
+/scripts/preview-manga.js

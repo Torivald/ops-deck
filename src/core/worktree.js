@@ -75,12 +75,22 @@ function removalRisk(statusPorcelain, ahead) {
 
 // Session status from what the app knows about a terminal tab.
 const ATTENTION = /(\(y\/n\)|\[y\/n\]|Do you want to (?:proceed|make this edit|create)|Allow (?:this|once|always)|Esc to cancel|❯\s*1\.\s*Yes|Press Enter to continue|password[^\n]*:\s*$)/i;
+// A quiet terminal can still be waiting for a model or a tool. Require Claude's
+// elapsed-time footer followed by its input prompt to infer a finished turn.
+function claudeFinished(tab) {
+  const text = String(tab.tail || '');
+  return /[✻✶✳✽✢·*]\s*[a-z]+\s+for\s+\d+[hms]\b[^❯]{0,240}❯/i.test(text);
+}
 function sessionState(tab, now) {
   const t = now || Date.now();
   if (!tab.alive) return { id: 'done', label: 'завершена', rank: 3 };
   if (!tab.got) return { id: 'start', label: 'запускается', rank: 2 };
-  if (ATTENTION.test(String(tab.tail || '').slice(-400)) && t - (tab.lastOut || 0) > 1500) return { id: 'ask', label: 'ждёт вашего ответа', rank: 0 };
+  const claude = tab.kind === 'claude' && (!tab.cli || tab.cli === 'claude');
+  const screen = tab.statusScreen || String(tab.tail || '').slice(-400);
+  if (claude && /esc\s+to\s+interrupt|ctrl\+c\s+to\s+interrupt/i.test(screen)) return { id: 'busy', label: 'работает', rank: 1 };
+  if (ATTENTION.test(screen) && t - (tab.lastOut || 0) > 1500) return { id: 'ask', label: 'ждёт вашего ответа', rank: 0 };
   if (t - (tab.lastOut || 0) < 4000) return { id: 'busy', label: 'работает', rank: 1 };
+  if (claude && !claudeFinished(tab)) return { id: 'quiet', label: 'нет нового вывода', rank: 2 };
   return { id: 'idle', label: 'ждёт ввода', rank: 2 };
 }
 

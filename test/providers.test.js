@@ -3,6 +3,19 @@ const test = require('node:test');
 const assert = require('node:assert');
 const P = require('../src/core/providers.js');
 
+test('Codex uses local CLI credentials and accepts a per-session model', () => {
+  const p = P.normalize({ kind: 'codex', name: 'Codex', model: ' custom ', token: 'ignored' });
+  assert.deepStrictEqual(p, { kind: 'codex', id: 'codex', name: 'Codex', model: 'custom' });
+  assert.equal(P.cliOf(p), 'codex');
+  assert.equal(P.needsToken(p), false);
+  assert.deepStrictEqual(P.launchSpec(p), { command: 'codex', prefix: [] });
+  assert.deepStrictEqual(P.cliArgs(p, { model: 'other', sessionId: 'ignored', extraDirs: ['a b'], prompt: '-test' }),
+    ['--model', 'other', '--add-dir', 'a b', '--', '-test']);
+  assert.deepStrictEqual(P.cliArgs(p, { print: true, prompt: 'review' }),
+    ['exec', '--skip-git-repo-check', '--model', 'custom', '--', 'review']);
+  assert.deepStrictEqual(P.cliArgs({ kind: 'codex' }), []);
+});
+
 const ep = P.normalize({ name: 'GLM', kind: 'endpoint', baseUrl: 'https://api.example.com/anthropic/', model: 'glm-4.6', haiku: 'glm-air', extraEnv: { API_TIMEOUT_MS: '3000000', ANTHROPIC_AUTH_TOKEN: 'x', bad: '1' } });
 
 test('normalize trims url, keeps safe extra env only', () => {

@@ -4,12 +4,26 @@ const assert = require('node:assert');
 const A = require('../src/core/activity.js');
 const H = require('../src/core/hostdiag.js');
 
+test('Claude silence and an active review do not signal completion', () => {
+  const prev = { t: { state: 'busy', busySince: 1000 } };
+  const tab = { id: 't', kind: 'claude', cli: 'claude', alive: true, got: true, lastOut: 12000 };
+  for (const [tail, statusScreen, state] of [
+    ['Reviewing…', '', 'quiet'],
+    ['❯', '', 'quiet'],
+    ['✻ Worked for 1m\n❯', 'Reviewing… (esc to interrupt)', 'busy'],
+  ]) {
+    const r = A.transitions(prev, [{ ...tab, tail, statusScreen }], 40000);
+    assert.deepStrictEqual(r.events, []);
+    assert.equal(r.next.t.state, state);
+  }
+});
+
 test('notifications: ask once, done after a long busy spell, exit', () => {
   const tab = { id: 't', kind: 'claude', title: 'claude · x', alive: true, got: true };
   let mem = {};
   let r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 1000 })], 1500); mem = r.next; assert.deepStrictEqual(r.events, []);
   r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 9000 })], 9500); mem = r.next; assert.deepStrictEqual(r.events, []);
-  r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 9000 })], 15000); mem = r.next; assert.strictEqual(r.events[0].kind, 'done');
+  r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 9000, tail: '✻ Worked for 10s\n❯' })], 15000); mem = r.next; assert.strictEqual(r.events[0].kind, 'done');
   r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 20000, tail: 'Do you want to proceed?' })], 23000); assert.strictEqual(r.events[0].kind, 'ask'); mem = r.next;
   r = A.transitions(mem, [Object.assign({}, tab, { lastOut: 20000, tail: 'Do you want to proceed?' })], 24000); assert.deepStrictEqual(r.events, []);
   r = A.transitions(mem, [Object.assign({}, tab, { alive: false })], 30000); assert.strictEqual(r.events[0].kind, 'exit');
@@ -167,7 +181,7 @@ test('notifications: do not spam done/ask on TUI redraws while waiting for user 
   // Busy for 10s, then idle -> single "done" notification
   let r = A.transitions(mem, [{ ...base, lastOut: 1000 }], 1500); mem = r.next; assert.deepStrictEqual(r.events, []);
   r = A.transitions(mem, [{ ...base, lastOut: 10000 }], 10500); mem = r.next; assert.deepStrictEqual(r.events, []);
-  r = A.transitions(mem, [{ ...base, lastOut: 10000 }], 15000); mem = r.next; assert.strictEqual(r.events.length, 1); assert.strictEqual(r.events[0].kind, 'done');
+  r = A.transitions(mem, [{ ...base, lastOut: 10000, tail: '✻ Cooked for 10s\n❯' }], 15000); mem = r.next; assert.strictEqual(r.events.length, 1); assert.strictEqual(r.events[0].kind, 'done');
 
   // TUI emits periodic redraws making busy->idle repeat without user input -> NO spam
   r = A.transitions(mem, [{ ...base, lastOut: 20000 }], 21000); mem = r.next; assert.deepStrictEqual(r.events, []);
@@ -184,7 +198,7 @@ test('notifications: do not spam done/ask on TUI redraws while waiting for user 
   const turn2 = { ...base, lastInput: 50000 };
   r = A.transitions(mem, [{ ...turn2, lastOut: 50500, tail: 'Working...' }], 51000); mem = r.next; assert.deepStrictEqual(r.events, []);
   r = A.transitions(mem, [{ ...turn2, lastOut: 59500, tail: 'Done.' }], 60000); mem = r.next; assert.deepStrictEqual(r.events, []);
-  r = A.transitions(mem, [{ ...turn2, lastOut: 59500, tail: 'Done.' }], 65000); mem = r.next;
+  r = A.transitions(mem, [{ ...turn2, lastOut: 59500, tail: '✻ Worked for 1m 20s\n❯' }], 65000); mem = r.next;
   assert.strictEqual(r.events.length, 1); assert.strictEqual(r.events[0].kind, 'done');
 });
 

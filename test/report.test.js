@@ -5,6 +5,14 @@ const RPT = require('../src/core/report');
 const HD = require('../src/core/hostdiag');
 const JR = require('../src/core/jira');
 
+test('file preview formats Markdown and escapes embedded HTML', () => {
+  const html = RPT.renderMarkdownAsHtmlBody('# Notes\n- **item**\n<img src=x>\n```\n<script>\n```');
+  assert.match(html, /<h1>Notes<\/h1>/);
+  assert.match(html, /<strong>item<\/strong>/);
+  assert.doesNotMatch(html, /<(img|script)/i);
+  assert.match(html, /&lt;script&gt;/);
+});
+
 test('report: parseDurationMinutes handles minutes, hours, and Russian units', () => {
   assert.strictEqual(RPT.parseDurationMinutes('45'), 45);
   assert.strictEqual(RPT.parseDurationMinutes('30m'), 30);

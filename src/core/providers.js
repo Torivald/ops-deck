@@ -25,6 +25,7 @@ const AGY_API_DEFAULT_MODELS = [
 function slug(s) { return String(s || '').toLowerCase().replace(/[^a-z0-9а-яё]+/gi, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'prov'; }
 function cliOf(p) {
   if (!p) return 'claude';
+  if (p.kind === 'codex') return 'codex';
   if (p.kind === 'agy' || p.kind === 'agy-api') return 'agy';
   if (p.kind === 'opencode') return 'opencode';
   if (p.kind === 'launcher' && p.cli === 'agy') return 'agy';
@@ -49,8 +50,9 @@ function cleanExtraEnv(extraEnv, blocked = []) {
 }
 
 function normalize(p) {
-  const kinds = ['official', 'endpoint', 'launcher', 'agy', 'agy-api', 'opencode'];
+  const kinds = ['official', 'endpoint', 'launcher', 'agy', 'agy-api', 'opencode', 'codex'];
   const o = { id: p.id || slug(p.name), name: String(p.name || '').trim(), kind: kinds.includes(p.kind) ? p.kind : 'endpoint' };
+  if (o.kind === 'codex' && String(p.model || '').trim()) o.model = String(p.model).trim();
   if (o.kind === 'endpoint') {
     o.baseUrl = String(p.baseUrl || '').trim().replace(/\/+$/, '');
     o.authVar = AUTH_VARS.includes(p.authVar) ? p.authVar : 'ANTHROPIC_AUTH_TOKEN';
@@ -274,6 +276,7 @@ function renderLauncher(p, { platform, secretPath, settingsPath, modelOverride, 
 
 // Command (program + args) that starts a tab's claude or agy through the provider.
 function launchSpec(p, { platform, scriptPath } = {}) {
+  if (p && p.kind === 'codex') return { command: 'codex', prefix: [] };
   if (!p || p.kind === 'official') return { command: 'claude', prefix: [] };
   if (p.kind === 'agy') {
     if (scriptPath) {
@@ -304,6 +307,14 @@ function launchSpec(p, { platform, scriptPath } = {}) {
 function cliArgs(p, { resumeId, extraDirs = [], sessionId, prompt, print = false, model } = {}) {
   const cli = cliOf(p);
   const a = [];
+  if (cli === 'codex') {
+    if (print) a.push('exec', '--skip-git-repo-check');
+    if (model || p.model) a.push('--model', model || p.model);
+    for (const dir of extraDirs || []) if (dir) a.push('--add-dir', dir);
+    if (resumeId) a.push('resume', resumeId);
+    if (prompt) a.push('--', prompt);
+    return a;
+  }
   if (cli === 'opencode') {
     if (print) a.push('run');
     if (model) a.push('--model', opencodeModelRef(p, model));
@@ -324,6 +335,17 @@ function cliArgs(p, { resumeId, extraDirs = [], sessionId, prompt, print = false
     else a.push(prompt);
   }
   return a;
+}
+
+// Only the script path is typed into the terminal. The native CLI receives
+// the developer instructions as configuration, outside the conversation.
+function codexPersonaLauncher(command, args, instructions, platform) {
+  const text = String(instructions).replace(/'/g, '’').replace(/"/g, '”').replace(/\s+/gu, ' ').trim();
+  const argv = ['-c', "developer_instructions='" + text + "'", ...args];
+  if (platform === 'win32') {
+    return '\uFEFF& ' + [command, ...argv].map(psq).join(' ') + '\r\nexit $LASTEXITCODE\r\n';
+  }
+  return '#!/bin/sh\nexec ' + [command, ...argv].map(shq).join(' ') + '\n';
 }
 
 function testBody(p) {
@@ -517,6 +539,10 @@ function modelsForProvider(p, fetched = []) {
     out.push({ id, label: label || id, group: group || '' });
   };
   const cli = cliOf(p);
+  if (cli === 'codex') {
+    if (p.model) add(p.model, p.model, 'Codex');
+    return out;
+  }
   if (cli === 'opencode') {
     if (p && p.model) add(p.model, p.model + ' (по умолчанию)', 'Провайдер');
     for (const m of (p && p.extraModels) || []) add(m, m, 'Провайдер');
@@ -708,7 +734,7 @@ function handoffBrief(jsonl, { turns = 10, perTurn = 700, maxChars = 12000, titl
 module.exports = {
   AUTH_VARS, AGY_DEFAULT_BASE_URL, AGY_EFFORTS, CLAUDE_DEFAULT_MODELS, AGY_API_DEFAULT_MODELS,
   slug, cliOf, needsToken, defaultProviders, normalize, validate, envFor, agySettings, opencodeModelRef, opencodeConfig,
-  renderLauncher, launchSpec, cliArgs, renderTest, renderModelsFetch, interpretTest,
+  renderLauncher, launchSpec, cliArgs, codexPersonaLauncher, renderTest, renderModelsFetch, interpretTest,
   parseAgyModels, parseOpencodeModels, parseGeminiModelsJson, parseEndpointModelsJson, modelsForProvider,
   cleanAgyUserText, parseClaudeMessages, parseAgyMessages, parseOpencodeMessages, handoffBrief, handoffBundle,
 };

@@ -112,4 +112,26 @@ function shouldSendNewlineOnShiftEnter(tabKind, term) {
   return !!(term && term.modes && term.modes.bracketedPasteMode);
 }
 
-module.exports = { patchViewport, syncViewport, attachWheelBottomGuard, isShiftEnter, shouldSendNewlineOnShiftEnter };
+// Chromium supplies PRIMARY in the native paste event. Keep the system clipboard
+// separate and let only one insertion through per physical middle click.
+function attachPrimaryPaste(host, term) {
+  let until = 0, handled = false;
+  host.addEventListener('mousedown', (e) => {
+    until = e.button === 1 ? e.timeStamp + 1000 : 0;
+    handled = false;
+  }, true);
+  host.addEventListener('keydown', () => { until = 0; }, true);
+  host.addEventListener('paste', (e) => {
+    if (!until || e.timeStamp > until || e.clipboardData?.files?.length) return;
+    const text = e.clipboardData?.getData('text/plain');
+    if (!text) return;
+    e.preventDefault();
+    e.stopImmediatePropagation();
+    if (!handled) {
+      handled = true;
+      term.paste(text);
+    }
+  }, true);
+}
+
+module.exports = { patchViewport, syncViewport, attachWheelBottomGuard, attachPrimaryPaste, isShiftEnter, shouldSendNewlineOnShiftEnter };

@@ -3,6 +3,20 @@ const test = require('node:test');
 const assert = require('node:assert');
 const TS = require('../src/core/termscroll.js');
 
+test('Linux PRIMARY pastes once per middle click and leaves keyboard paste alone', () => {
+  const events = {}, out = [];
+  TS.attachPrimaryPaste({ addEventListener: (k, fn) => { events[k] = fn; } }, { paste: s => out.push(s) });
+  const paste = { timeStamp: 20, clipboardData: { getData: () => 'selected' }, preventDefault() {}, stopImmediatePropagation() {} };
+  for (const timeStamp of [10, 15]) {
+    events.mousedown({ button: 1, timeStamp });
+    events.paste(paste);
+    events.paste(paste);
+  }
+  events.keydown();
+  events.paste({ ...paste, preventDefault: () => assert.fail() });
+  assert.deepStrictEqual(out, ['selected', 'selected']);
+});
+
 function makeFakeTerm({ offsetParent = {}, offsetHeight = 700, scrollTop = 0, scrollHeight = 4000, clientHeight = 700, baseY = 200, viewportY = 200, rowHeight = 16, float32Clamp = false, mouseActive = false, bufType = 'normal' } = {}) {
   let _scrollTop = scrollTop;
   const el = {
