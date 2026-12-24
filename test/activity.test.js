@@ -240,7 +240,28 @@ test('isVisibleOutput and isUserInput filter ANSI noise and terminal query repli
   assert.strictEqual(A.isUserInput('\x1b[12;40R'), false);
   assert.strictEqual(A.isUserInput('\x1b[I'), false);
   assert.strictEqual(A.isUserInput('\x1b[?1;2c'), false);
+  assert.strictEqual(A.isUserInput('\x1b[<64;10;20M'), false);
+  assert.strictEqual(A.isUserInput('\x1bP>|kitty\x1b\\'), false);
   assert.strictEqual(A.isUserInput('y\r'), true);
+});
+
+test('Claude completion ignores stale output from before the submitted turn', () => {
+  const tab = {
+    id: 'stale', kind: 'claude', cli: 'claude', alive: true, got: true,
+    claudeSubmitAt: 5000, lastOut: 4000,
+    statusScreen: '✻ Worked for 9s\n─────────────────\n❯\n─────────────────',
+  };
+  const busy = { stale: { state: 'busy', busySince: 1000 } };
+  assert.deepStrictEqual(A.transitions(busy, [tab], 15000).events, []);
+  const fresh = { ...tab, lastOut: 9000 };
+  assert.strictEqual(A.transitions(busy, [fresh], 15000).events[0].kind, 'done');
+});
+
+test('Claude overview does not silently skip non-ASCII state labels', () => {
+  const W = require('../src/core/worktree');
+  const banner = ['     Claude Code v2.1.348', '     1 ожидание', '',
+    'enter to open · esc to return · ctrl+c twice to exit'];
+  assert.strictEqual(W.claudeOverview(banner), 'active');
 });
 
 test('Claude session list with only completed conversations does not warn or notify', () => {

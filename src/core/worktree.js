@@ -84,7 +84,7 @@ function claudeOverview(lines) {
   if (hint < 0) return null;
   const counts = banner.slice(0, hint).find(line => /^(?:\d+\s+[\p{L} ]+\s*[·|,]?\s*)+$/u.test(line));
   if (!counts) return 'unknown';
-  const states = [...counts.matchAll(/(\d+)\s+([a-z][a-z ]*)/gi)].filter((match) => Number(match[1]) > 0);
+  const states = [...counts.matchAll(/(\d+)\s+([\p{L}][\p{L} ]*)/giu)].filter((match) => Number(match[1]) > 0);
   let awaiting = 0;
   for (const [, count, label] of states) {
     const state = label.trim().toLowerCase();

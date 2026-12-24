@@ -44,6 +44,34 @@ test('Windows right-click consumes duplicate context and native paste events wit
   assert.strictEqual(blocked, 2);
 });
 
+test('right-click guard does not interfere with Linux middle-click paste', () => {
+  const events = {};
+  const add = (type, fn, capture) => {
+    assert.strictEqual(capture, true);
+    (events[type] ||= []).push(fn);
+  };
+  const emit = (type, ev) => { for (const fn of events[type] || []) fn(ev); };
+  const host = { addEventListener: add };
+  const pasted = [];
+  let ctxCount = 0;
+  let blocked = 0;
+  TS.attachPrimaryPaste(host, { paste: (t) => pasted.push(t) });
+  TS.attachWindowsRightClick(host, () => { ctxCount++; }, () => 1000);
+  // Middle click: primary paste fires once, right-click guard stays out of the way.
+  emit('mousedown', { button: 1, timeStamp: 10 });
+  emit('paste', { timeStamp: 20, clipboardData: { getData: () => 'hello' }, preventDefault() {}, stopImmediatePropagation() {} });
+  emit('paste', { timeStamp: 25, clipboardData: { getData: () => 'hello' }, preventDefault() {}, stopImmediatePropagation() {} });
+  assert.deepStrictEqual(pasted, ['hello']);
+  assert.strictEqual(ctxCount, 0);
+  // Right click: native paste blocked, context handler runs once.
+  emit('mousedown', { button: 2, timeStamp: 50 });
+  emit('paste', { timeStamp: 60, clipboardData: { getData: () => 'hello' }, preventDefault() { blocked++; }, stopImmediatePropagation() {} });
+  emit('contextmenu', { preventDefault() {}, stopPropagation() {} });
+  emit('contextmenu', { preventDefault() {}, stopPropagation() {} });
+  assert.strictEqual(blocked, 1);
+  assert.strictEqual(ctxCount, 1);
+});
+
 function makeFakeTerm({ offsetParent = {}, offsetHeight = 700, scrollTop = 0, scrollHeight = 4000, clientHeight = 700, baseY = 200, viewportY = 200, rowHeight = 16, float32Clamp = false, mouseActive = false, bufType = 'normal' } = {}) {
   let _scrollTop = scrollTop;
   const el = {

@@ -685,8 +685,8 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
       { label: 'Очистить экран', click: () => { term.clear(); focusTabTerm(tab); } },
     ], at).catch(() => {});
   };
-  if (isWin) TS.attachWindowsRightClick(host, terminalContextMenu);
-  else host.addEventListener('contextmenu', terminalContextMenu);
+  // Guard right-click on all platforms: Chromium/xterm can fire a native paste or duplicate contextmenu on the same gesture.
+  TS.attachWindowsRightClick(host, terminalContextMenu);
   host.addEventListener('paste', (e) => { const fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); e.stopPropagation(); attachFiles([...fs], tab); } }, true);
   // Absolute cwd goes to the pty; a relative one is applied by `cd` in the shell (shells start in the home folder).
   const realCwd = cwd && isAbs(cwd) ? cwd : undefined;
@@ -1839,12 +1839,32 @@ async function editTextDialog(o) {
   const { title, text, name, blame, save, extraCheck, hint } = o;
   return modal((b2, c2) => {
     b2.style.cssText += ';height:84vh;max-height:84vh;overflow:hidden';
-    const hd = el('div'); hd.style.cssText = 'display:flex;justify-content:space-between;gap:8px'; hd.appendChild(el('b', '', title)); const row0 = el('div'); row0.classList.add('bar'); const bl = el('button', 'btn', 'Автор строки: вкл'); if (!blame) bl.style.display = 'none'; row0.append(bl, el('span', 'n', hint || '')); b2.append(hd, row0);
-    const host = el('div'); host.style.cssText = 'flex:1;min-height:0;border:1px solid var(--line2);border-radius:8px'; const prob = el('div'); prob.style.cssText = 'font-size:12px;max-height:16vh;overflow:auto'; b2.append(host, prob);
+    const hd = el('div'); hd.style.cssText = 'display:flex;justify-content:space-between;gap:8px'; hd.appendChild(el('b', '', title)); const row0 = el('div'); row0.classList.add('bar'); const bl = el('button', 'btn', 'Автор строки: вкл'); if (!blame) bl.style.display = 'none';
+    const isMd = /\.(md|markdown|mdown)$/i.test(String(name || ''));
+    const mdBtn = el('button', 'btn', 'Предпросмотр'); if (!isMd) mdBtn.style.display = 'none';
+    const mdPane = el('div'); mdPane.style.cssText = 'display:none;flex:1;min-height:0;overflow:auto;padding:12px;line-height:1.55;user-select:text;overflow-wrap:anywhere;border:1px solid var(--line2);border-radius:8px;background:var(--panel)';
+    row0.append(bl, mdBtn, el('span', 'n', hint || '')); b2.append(hd, row0);
+    const host = el('div'); host.style.cssText = 'flex:1;min-height:0;border:1px solid var(--line2);border-radius:8px'; const prob = el('div'); prob.style.cssText = 'font-size:12px;max-height:16vh;overflow:auto'; b2.append(host, mdPane, prob);
     const model = monaco.editor.createModel(text, ED.languageFor(name), monaco.Uri.parse('inmemory://edit/' + Date.now() + '/' + String(name).replace(/^\/+/, ''))); const ed = monaco.editor.create(host, { model, theme: monacoTheme(), automaticLayout: true, fontSize: DZ.clampSize(D().edit.size), fontFamily: DZ.monoCss(D().edit.family), fontLigatures: false, tabSize: 2, insertSpaces: true, detectIndentation: false, minimap: { enabled: false }, renderWhitespace: 'boundary', scrollBeyondLastLine: false, quickSuggestions: { other: true, strings: true, comments: false } });
     let rows = []; let deco = []; let on = true; if (blame) blame().then((r) => { rows = r || []; showB(); }).catch(() => {});
     const showB = () => { const p = ed.getPosition(); const r = on && p ? rows.find((x) => x.line === p.lineNumber) : null; const mc = model.getLineMaxColumn(p ? p.lineNumber : 1); deco = ed.deltaDecorations(deco, r && r.hash && !/^0+$/.test(r.hash) ? [{ range: new monaco.Range(p.lineNumber, mc, p.lineNumber, mc), options: { afterContentClassName: afterCls('blame', r.author + ', ' + relAge(r.time) + ' · ' + (r.summary || '').slice(0, 80)) } }] : []); };
     ed.onDidChangeCursorPosition(showB); bl.onclick = () => { on = !on; bl.textContent = 'Автор строки: ' + (on ? 'вкл' : 'выкл'); showB(); };
+    let mdOpen = false;
+    mdBtn.onclick = () => {
+      mdOpen = !mdOpen;
+      if (mdOpen) {
+        const val = model.getValue();
+        mdPane.innerHTML = val ? RPT.renderMarkdownAsHtmlBody(val) : '<span class="n">(пустой файл)</span>';
+        mdPane.style.display = 'block';
+        host.style.display = 'none';
+        mdBtn.textContent = 'Редактор';
+      } else {
+        mdPane.style.display = 'none';
+        host.style.display = '';
+        mdBtn.textContent = 'Предпросмотр';
+        ed.focus();
+      }
+    };
     let t = null; const draw = () => { const ms = monaco.editor.getModelMarkers({ resource: model.uri }).sort((a, z) => a.startLineNumber - z.startLineNumber); prob.textContent = ''; const er = ms.filter((m) => m.severity === monaco.MarkerSeverity.Error).length; const h = el('div', 'n', ms.length ? 'Проблемы: ' + er + ' ошибок, ' + (ms.length - er) + ' предупреждений' : '✓ Замечаний нет'); h.style.color = ms.length ? (er ? '#ff8a80' : '#e6c07b') : '#4cc9b0'; prob.appendChild(h); for (const m of ms.slice(0, 30)) { const d = el('div', '', (m.severity === monaco.MarkerSeverity.Error ? '✖ ' : '⚠ ') + m.startLineNumber + ': ' + m.message); d.style.cssText = 'cursor:pointer;color:' + (m.severity === monaco.MarkerSeverity.Error ? '#ff8a80' : '#e6c07b'); d.onclick = () => { ed.revealLineInCenter(m.startLineNumber); ed.setPosition({ lineNumber: m.startLineNumber, column: 1 }); ed.focus(); }; prob.appendChild(d); } };
     const diagnose = async () => { const v = model.getValue(); let is = VAL.check(name, v).filter((i) => !(yamlOn && /\.ya?ml$/.test(name) && /повторяется/.test(i.msg))).map((i) => ({ line: i.line, level: i.level, msg: i.msg, source: 'ops-deck' })); if (/\.ya?ml$/.test(name) && !yamlOn) is = is.concat(ED.yamlDiagnostics(v, (x, op) => window.jsyaml.load(x, op))); if (extraCheck) { try { is = is.concat(await extraCheck(v)); } catch (e) { /* optional */ } } if (!ED.isSecretFile(name, v)) is = is.concat(ED.findSecrets(v)); monaco.editor.setModelMarkers(model, 'opsdeck', is.map((i) => ({ startLineNumber: i.line, endLineNumber: i.line, startColumn: 1, endColumn: 200, message: i.msg, source: i.source, severity: i.level === 'error' ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning }))); draw(); };
     model.onDidChangeContent(() => { clearTimeout(t); t = setTimeout(diagnose, 400); }); monaco.editor.onDidChangeMarkers((us) => { if (us.some((u) => u.toString() === model.uri.toString())) draw(); }); diagnose();
@@ -3134,7 +3154,7 @@ const shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
 async function fileBrowserDialog(startAlias, startLeft) {
   const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
   const LOCAL = '';
-  const mkPane = (src) => ({ src: src === undefined ? null : src, path: src === LOCAL ? (home || '/') : '/', ents: [], sel: null, opts: [], seq: 0, good: '/', busy: false });
+  const mkPane = (src) => ({ src: src === undefined ? null : src, path: src === LOCAL ? (home || '/') : '/', ents: [], sel: null, opts: [], seq: 0, good: '/', busy: false, q: '' });
   const A = mkPane(startLeft !== undefined ? startLeft : LOCAL); const B = mkPane(startAlias || null);
   const isProd = (a) => !!(a && state.hosts[a] && (state.hosts[a].tags || []).includes('prod'));
   const label = (p) => (p.src === LOCAL ? 'Этот компьютер' : p.src) + (isProd(p.src) ? '  · PROD' : '');
@@ -3142,25 +3162,114 @@ async function fileBrowserDialog(startAlias, startLeft) {
   const rrun = (p, cmd) => runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', ...p.opts, p.src, cmd]);
   const scp = (opts, from, to, recursive) => runCmd('scp', ['-o', 'BatchMode=yes', ...opts, '-p', ...(recursive ? ['-r'] : []), from, to]);
   const join = (p, name) => (p.src === LOCAL ? joinP(p.path, name) : FB.joinRemote(p.path, name));
+  const dirKey = (p) => (p.src === LOCAL ? '__local__' : p.src);
+  const rememberDir = (p, dir) => {
+    if (!dir || p.src === null) return;
+    if (!state.ui.recentDirs || typeof state.ui.recentDirs !== 'object') state.ui.recentDirs = {};
+    const k = dirKey(p);
+    const list = [dir, ...(state.ui.recentDirs[k] || []).filter((x) => x !== dir)].slice(0, 10);
+    state.ui.recentDirs[k] = list;
+    save();
+  };
+  const goTo = (p, targetPath) => {
+    if (!targetPath || p.src === null) return;
+    const back = p.good;
+    p.path = targetPath;
+    p.q = '';
+    const u = ui.get(p);
+    if (u && u.find) u.find.value = '';
+    return load(p, back);
+  };
+  const quickDirMenu = (p) => {
+    if (p.src === null) return;
+    const k = dirKey(p);
+    const recent = ((state.ui.recentDirs && state.ui.recentDirs[k]) || []).filter((x) => x !== p.path).slice(0, 8);
+    const items = [];
+    if (p.src === LOCAL) {
+      if (desktop.pickDirectory) items.push({ label: 'Выбрать папку в проводнике…', click: () => pickLocalDir(p) }, { type: 'separator' });
+      const locals = [];
+      if (home) {
+        locals.push(['Домашняя папка', home]);
+        locals.push(['Документы', joinP(home, 'Documents')]);
+        locals.push(['Загрузки', joinP(home, 'Downloads')]);
+        locals.push(['Рабочий стол', joinP(home, 'Desktop')]);
+      }
+      locals.push(['Корень диска', isWin && /^[A-Za-z]:/.test(p.path) ? p.path.slice(0, 2) + '\\' : '/']);
+      for (const [nm, dp] of locals) items.push({ label: nm + '  (' + dp + ')', click: () => goTo(p, dp) });
+      const repos = ((state.repoCfg && state.repoCfg.workspaces) || []).slice(0, 6);
+      if (repos.length) {
+        items.push({ type: 'separator' });
+        for (const rp of repos) items.push({ label: 'Репо: ' + nameOf(rp), click: () => goTo(p, rp) });
+      }
+    } else {
+      for (const [nm, dp] of [['Корень', '/'], ['Логи', '/var/log'], ['Конфиги', '/etc'], ['Opt', '/opt'], ['Srv', '/srv'], ['Home', '/home'], ['Root', '/root'], ['Tmp', '/tmp']]) {
+        items.push({ label: nm + '  (' + dp + ')', click: () => goTo(p, dp) });
+      }
+      items.push({ label: 'Домашняя папка (~)', click: async () => { const r = await rrun(p, 'pwd'); if (r.out.trim()) goTo(p, r.out.trim().split(/\r?\n/)[0]); } });
+    }
+    if (recent.length) {
+      items.push({ type: 'separator' });
+      for (const dp of recent) items.push({ label: 'Недавняя: ' + dp, click: () => goTo(p, dp) });
+    }
+    desktop.Menu.popup(items).catch(() => {});
+  };
+  const pickLocalDir = async (p) => {
+    if (p.src !== LOCAL || !desktop.pickDirectory) return quickDirMenu(p);
+    const chosen = await desktop.pickDirectory({ title: 'Выберите папку', defaultPath: p.path }).catch(() => null);
+    if (chosen) goTo(p, chosen);
+  };
+  const filteredEnts = (p) => {
+    const words = String(p.q || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
+    if (!words.length) return p.ents;
+    return p.ents.filter((e) => {
+      const nm = e.name.toLowerCase();
+      return words.every((w) => nm.includes(w));
+    });
+  };
+  let ui;
   return modal((box, close) => {
-    box.style.cssText += ';min-height:70vh;flex:1';
+    box.style.cssText += ';min-height:72vh;flex:1';
     const hdr = el('div'); hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center'; hdr.appendChild(el('div', 'od-title', 'Файлы')); const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null); hdr.appendChild(cl); box.appendChild(hdr);
     const msg = el('div', 'n'); msg.style.cssText = 'font-size:12px;color:var(--muted);min-height:18px'; box.appendChild(msg);
     const panes = el('div'); panes.style.cssText = 'display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;flex:1;min-height:0'; box.appendChild(panes);
-    const ui = new Map();
+    ui = new Map();
     const other = (p) => (p === A ? B : A);
     for (const p of [A, B]) {
       const w = el('div'); w.style.cssText = 'display:flex;flex-direction:column;gap:6px;min-height:0;min-width:0';
       const head = el('div', 'bar'); const srcBtn = el('button', 'btn'); srcBtn.title = 'Этот компьютер или другой хост'; head.appendChild(srcBtn); const quick = el('div', 'bar'); quick.style.cssText = 'flex:1;min-width:0;gap:4px'; head.appendChild(quick);
-      const bar = el('div'); bar.style.cssText = 'display:flex;gap:6px'; const up = el('button', 'btn', '::up'); up.title = 'Вверх'; const path = el('input'); path.style.flex = '1'; path.setAttribute('aria-label', 'Путь'); const rf = el('button', 'btn', '::refresh'); rf.title = 'Обновить'; bar.append(up, path, rf);
-      const list = el('div'); list.style.cssText = 'flex:1;overflow:auto;min-height:200px;max-height:calc(100vh - 330px);border:1px solid var(--line2);border-radius:8px;padding:4px';
+      const bar = el('div'); bar.style.cssText = 'display:flex;gap:6px;align-items:center';
+      const up = el('button', 'btn', '::up'); up.title = 'Вверх';
+      const path = el('input'); path.style.flex = '1'; path.setAttribute('aria-label', 'Путь');
+      const pickBtn = el('button', 'btn', '::files'); pickBtn.title = 'Выбрать папку…';
+      const bmBtn = el('button', 'btn', '::down'); bmBtn.title = 'Быстрый переход к папке';
+      const rf = el('button', 'btn', '::refresh'); rf.title = 'Обновить';
+      bar.append(up, path, pickBtn, bmBtn, rf);
+      const findBar = el('div'); findBar.style.cssText = 'display:flex;gap:6px;align-items:center';
+      const find = el('input'); find.type = 'search'; find.placeholder = 'Поиск в папке…'; find.style.cssText = 'flex:1;min-width:0'; find.setAttribute('aria-label', 'Поиск файлов в папке');
+      const findCount = el('span', 'n'); findCount.style.cssText = 'font-size:11px;color:var(--muted);white-space:nowrap';
+      findBar.append(find, findCount);
+      const list = el('div'); list.style.cssText = 'flex:1;overflow:auto;min-height:200px;max-height:calc(100vh - 370px);border:1px solid var(--line2);border-radius:8px;padding:4px';
       const act = el('div', 'bar');
-      w.append(head, bar, list, act); panes.appendChild(w);
-      ui.set(p, { srcBtn, quick, path, up, rf, list, act, bar });
+      w.append(head, bar, findBar, list, act); panes.appendChild(w);
+      ui.set(p, { srcBtn, quick, path, up, pickBtn, bmBtn, rf, find, findCount, list, act, bar, findBar, selectedRow: null });
       srcBtn.onclick = async () => { const a = await pickHost(p === A ? 'Левая панель: что открыть' : 'Правая панель: что открыть', { extra: ['Этот компьютер'] }); if (a === null || a === undefined) return; setSrc(p, a === 'Этот компьютер' ? LOCAL : a); };
-      up.onclick = () => { if (p.src === null) return; p.path = p.src === LOCAL ? (p.path.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '') || '/') : FB.parentRemote(p.path); load(p); };
+      up.onclick = () => { if (p.src === null) return; const next = p.src === LOCAL ? (p.path.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '') || '/') : FB.parentRemote(p.path); goTo(p, next); };
+      pickBtn.onclick = () => { if (p.src === LOCAL) pickLocalDir(p); else quickDirMenu(p); };
+      bmBtn.onclick = () => quickDirMenu(p);
       rf.onclick = () => load(p);
-      path.onkeydown = (e) => { if (e.key === 'Enter' && p.src !== null) { const back = p.good; p.path = path.value.trim() || '/'; load(p, back); } };
+      path.onkeydown = (e) => { if (e.key === 'Enter' && p.src !== null) goTo(p, path.value.trim() || '/'); };
+      find.oninput = () => { p.q = find.value; drawList(p); };
+      find.onkeydown = (e) => {
+        if (e.key === 'Escape') { find.value = ''; p.q = ''; drawList(p); }
+        else if (e.key === 'Enter') {
+          const shown = filteredEnts(p);
+          if (!shown.length) return;
+          const target = shown.find((x) => x.name === p.sel) || shown[0];
+          p.sel = target.name;
+          if (target.type === 'dir' || (target.type === 'link' && p.src !== LOCAL)) goTo(p, join(p, target.name));
+          else edit(p);
+        }
+      };
       // Drag and drop: a row onto the other pane copies it there; files from the OS onto a pane copy them in.
       list.addEventListener('dragover', (ev) => { ev.preventDefault(); list.style.outline = '1px dashed var(--accent)'; });
       list.addEventListener('dragleave', () => { list.style.outline = ''; });
@@ -3174,6 +3283,9 @@ async function fileBrowserDialog(startAlias, startLeft) {
       const open = [...new Set((window.__tabs || []).map((t) => t.sshAlias).filter((a) => a && state.hosts[a]))].filter((a) => a !== p.src).slice(0, 4);
       for (const a of open) { const b = el('button', 'btn small ghost', a); b.title = 'Открыта вкладка: показать здесь'; b.onclick = () => setSrc(p, a); u.quick.appendChild(b); }
       u.bar.style.display = p.src === null ? 'none' : 'flex';
+      u.findBar.style.display = p.src === null ? 'none' : 'flex';
+      u.pickBtn.style.display = p.src === LOCAL && !desktop.pickDirectory ? 'none' : '';
+      u.pickBtn.title = p.src === LOCAL ? 'Выбрать папку в проводнике…' : 'Быстрый переход к папке…';
     }
     function drawActions(p) {
       const u = ui.get(p); u.act.textContent = ''; if (p.src === null) return;
@@ -3182,13 +3294,15 @@ async function fileBrowserDialog(startAlias, startLeft) {
       const cp = btn((p === A ? '' : arrow + ' ') + 'Копировать' + (p === A ? ' ' + arrow : ''), 'Скопировать выбранное в другую панель (можно перетащить строку)', async () => { const e = p.ents.find((x) => x.name === p.sel); if (!e) return note('Выберите файл или папку.', 4000); await copy(p, o, e); }, 'primary');
       if (o.src === null) cp.disabled = true;
       btn('Новая папка', 'Создать папку здесь', () => mkdir(p));
-      btn('Посмотреть', 'Двойной щелчок открывает текст и Markdown', () => view(p));
-      if (p.src !== LOCAL) { btn('Переименовать', '', () => rename(p)); btn('Править', 'Открыть в редакторе, перед сохранением кладётся копия', () => edit(p)); }
+      btn('Править', p.src === LOCAL ? 'Открыть файл в редакторе Monaco (как в Репо)' : 'Открыть в редакторе, перед сохранением кладётся копия', () => edit(p));
+      btn('Посмотреть', 'Быстрый просмотр и предпросмотр Markdown', () => view(p));
+      btn('Переименовать', '', () => rename(p));
       btn('Удалить', '', () => remove(p));
     }
     function drawList(p) {
-      const u = ui.get(p); u.list.textContent = '';
+      const u = ui.get(p); u.list.textContent = ''; u.selectedRow = null;
       if (p.src === null) {
+        u.findCount.textContent = '';
         const w = el('div'); w.style.cssText = 'display:flex;flex-direction:column;gap:10px;padding:14px';
         w.appendChild(el('div', 'od-sub', 'Выберите, что открыть в этой панели.'));
         const open = [...new Set((window.__tabs || []).map((t) => t.sshAlias).filter((a) => a && state.hosts[a]))];
@@ -3198,7 +3312,9 @@ async function fileBrowserDialog(startAlias, startLeft) {
         const all = el('button', 'btn primary', '::list Все хосты по группам…'); all.onclick = () => u.srcBtn.click(); const loc = el('button', 'btn', '::monitor Этот компьютер'); loc.onclick = () => setSrc(p, LOCAL);
         const r2 = el('div', 'bar'); r2.append(all, loc); w.appendChild(r2); u.list.appendChild(w); return;
       }
-      for (const e of p.ents) {
+      const shown = filteredEnts(p);
+      u.findCount.textContent = p.q && p.q.trim() ? `${shown.length} из ${p.ents.length}` : (p.ents.length ? `${p.ents.length}` : '');
+      for (const e of shown) {
         const r = el('div'); r.draggable = true; r.addEventListener('dragstart', (ev) => { ev.dataTransfer.setData('text/plain', 'opsdeck-pane:' + (p === A ? 'A' : 'B') + ':' + e.name); ev.dataTransfer.effectAllowed = 'copy'; });
         r.style.cssText = 'display:flex;gap:8px;padding:2px 6px;border-radius:5px;cursor:pointer;font-size:13px;' + (p.sel === e.name ? 'background:var(--raise)' : '');
         const nm = el('span'); nm.innerHTML = IC.svg(e.type === 'dir' ? 'files' : e.type === 'link' ? 'link' : 'file', 14) + ' ' + esc(e.name); nm.style.cssText = 'flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap'; r.appendChild(nm);
@@ -3214,25 +3330,34 @@ async function fileBrowserDialog(startAlias, startLeft) {
         const open = () => {
           if (p.busy || !r.isConnected) return;
           select();
-          if (!folder) return view(p);
-          const back = p.path;
-          p.path = join(p, e.name);
-          load(p, back);
+          if (!folder) return edit(p);
+          goTo(p, join(p, e.name));
         };
         r.onclick = select;
         r.ondblclick = open;
         r.oncontextmenu = (ev) => {
           ev.preventDefault();
           select();
-          desktop.Menu.popup([{ label: folder ? 'Открыть папку' : 'Посмотреть', click: open },
-            { label: 'Копировать путь', click: () => copyText(join(p, e.name)) }]);
+          desktop.Menu.popup([
+            { label: folder ? 'Открыть папку' : 'Править в редакторе', click: open },
+            ...(!folder ? [{ label: 'Посмотреть', click: () => view(p) }] : []),
+            { label: 'Переименовать', click: () => rename(p) },
+            { label: 'Копировать путь', click: () => copyText(join(p, e.name)) },
+            { type: 'separator' },
+            { label: 'Удалить', click: () => remove(p) },
+          ]).catch(() => {});
         };
         u.list.appendChild(r);
       }
-      if (!p.ents.length) { const e = el('div', 'n', 'Папка пуста.'); e.style.padding = '6px'; u.list.appendChild(e); }
+      if (!shown.length) {
+        const e = el('div', 'n', p.ents.length ? 'По запросу ничего не найдено.' : 'Папка пуста.');
+        e.style.padding = '6px';
+        u.list.appendChild(e);
+      }
     }
     async function setSrc(p, src) {
-      p.src = src; p.sel = null; p.ents = []; p.opts = src && src !== LOCAL ? await sshTarget(src) : [];
+      p.src = src; p.sel = null; p.ents = []; p.q = ''; const u = ui.get(p); if (u && u.find) u.find.value = '';
+      p.opts = src && src !== LOCAL ? await sshTarget(src) : [];
       if (src && src !== LOCAL) state.ui.recentHosts = [src, ...(state.ui.recentHosts || []).filter((x) => x !== src)].slice(0, 10), save();
       p.path = src === LOCAL ? (home || '/') : '/';
       drawHead(p); drawActions(p); drawActions(other(p)); drawList(p);
@@ -3247,7 +3372,7 @@ async function fileBrowserDialog(startAlias, startLeft) {
         const ents = [];
         try { for (const n of await desktop.fs.readdir(p.path)) { const nm = typeof n === 'string' ? n : n.name; const st = await desktop.fs.stat(joinP(p.path, nm)).catch(() => null); if (!st) continue; ents.push({ name: nm, type: (typeof st.isDirectory === 'function' ? st.isDirectory() : st.isDirectory === true) ? 'dir' : 'file', size: st.size || 0 }); } }
         catch (e) { msg.textContent = 'Этот компьютер: ' + e.message; if (back && back !== p.path) { p.path = back; return load(p); } }
-        p.ents = ents.sort((a, b) => (a.type === 'dir' ? 0 : 1) - (b.type === 'dir' ? 0 : 1) || a.name.localeCompare(b.name)); p.good = p.path; drawList(p); return;
+        p.ents = ents.sort((a, b) => (a.type === 'dir' ? 0 : 1) - (b.type === 'dir' ? 0 : 1) || a.name.localeCompare(b.name)); p.good = p.path; rememberDir(p, p.path); drawList(p); return;
       }
       // Remote: the list is cleared while loading, a failed folder returns to the last good one, an old answer never overwrites a newer one.
       const my = ++p.seq; p.busy = true; u.list.textContent = ''; const wait = el('div', 'n', 'Читаю ' + p.src + ':' + p.path + '…'); wait.style.padding = '6px'; u.list.appendChild(wait); msg.textContent = '';
@@ -3260,7 +3385,7 @@ async function fileBrowserDialog(startAlias, startLeft) {
         if (!auth && back && back !== p.path) { p.path = back; return load(p); }
         p.ents = []; drawList(p); return;
       }
-      p.good = p.path; p.ents = FB.parseLs(r.out); const nl = r.out.split(/\r?\n/).filter(Boolean).length; if (nl >= FB.LS_LIMIT + 2) msg.textContent = 'В папке очень много записей: показаны первые ' + FB.LS_LIMIT + '.'; drawList(p);
+      p.good = p.path; p.ents = FB.parseLs(r.out); rememberDir(p, p.path); const nl = r.out.split(/\r?\n/).filter(Boolean).length; if (nl >= FB.LS_LIMIT + 2) msg.textContent = 'В папке очень много записей: показаны первые ' + FB.LS_LIMIT + '.'; drawList(p);
     }
     // Copy one entry from pane `from` to the current folder of pane `to`.
     async function copy(from, to, e) {
@@ -3295,8 +3420,19 @@ async function fileBrowserDialog(startAlias, startLeft) {
     }
     async function rename(p) {
       if (!p.sel) return note('Выберите файл или папку.', 4000);
-      const n = await dialog({ title: 'Новое имя', text: p.sel, value: p.sel, ok: 'Переименовать' }); if (!n || /[\/\r\n]/.test(n) || n === p.sel) return;
-      if (!(await guard(p, 'mv', 'mv ' + p.sel + ' → ' + n))) return; const r = await rrun(p, FB.remoteCmd('mv', { path: join(p, p.sel), to: join(p, n.trim()) })); if (r.err.trim()) note(firstLine(r.err), 8000); load(p);
+      const n = await dialog({ title: 'Новое имя', text: p.sel, value: p.sel, ok: 'Переименовать' }); if (!n || /[\\/\r\n]/.test(n.trim()) || !n.trim() || n.trim() === p.sel) return;
+      const nextName = n.trim();
+      if (p.src === LOCAL) {
+        const to = join(p, nextName);
+        if (await desktop.fs.exists(to).catch(() => false)) return note('Такое имя уже есть.', 6000);
+        try { await desktop.fs.rename(join(p, p.sel), to); } catch (e) { return note('Не переименовалось: ' + e.message, 8000); }
+        load(p);
+        return;
+      }
+      if (!(await guard(p, 'mv', 'mv ' + p.sel + ' → ' + nextName))) return;
+      const r = await rrun(p, FB.remoteCmd('mv', { path: join(p, p.sel), to: join(p, nextName) }));
+      if (r.err.trim()) note(firstLine(r.err), 8000);
+      load(p);
     }
     async function remove(p) {
       const e = p.ents.find((x) => x.name === p.sel); if (!e) return note('Выберите файл или папку.', 4000);
@@ -3343,17 +3479,45 @@ async function fileBrowserDialog(startAlias, startLeft) {
           body.scrollTop = 0;
         };
         if (preview) foot.appendChild(toggle);
+        const editBtn = el('button', 'btn primary', 'Править');
+        editBtn.onclick = () => close('edit');
+        foot.appendChild(editBtn);
         toggle.onclick = () => { preview = !preview; paint(); };
         paint();
         const exit = el('button', 'btn', 'Закрыть');
         exit.onclick = () => close(null);
         foot.appendChild(exit);
         box.append(body, foot);
-      }, 900);
+      }, 900).then((res) => { if (res === 'edit') return edit(p); });
     }
     async function edit(p) {
       const e = p.ents.find((x) => x.name === p.sel); if (!e || e.type === 'dir') return note('Выберите файл.', 4000);
-      const path = join(p, e.name); const r = await rrun(p, FB.remoteCmd('cat', { path }));
+      const path = join(p, e.name);
+      if (p.src === LOCAL) {
+        const st = await desktop.fs.stat(path).catch(() => null);
+        if (!st) return note('Файл недоступен: ' + path, 7000);
+        if (st.isFile === false || (typeof st.isFile === 'function' && !st.isFile())) return note('Выберите обычный файл.', 4000);
+        if ((st.size || 0) > 1.5e6) return note('Файл больше 1,5 МБ: править его здесь не буду.', 8000);
+        let text;
+        try { text = await desktop.fs.readFile(path, 'utf8'); } catch (err) { return note('Не читается: ' + err.message, 8000); }
+        if (text.includes('\0')) return note('Это бинарный файл.', 6000);
+        await editTextDialog({
+          title: 'Правка: ' + path,
+          text,
+          name: e.name,
+          hint: 'Ctrl+S: сохранить',
+          blame: () => localGitBlame(path).catch(() => []),
+          save: async (val) => {
+            try { await desktop.fs.writeFile(path, val, 'utf8'); } catch (x) { note('Не сохранилось: ' + x.message, 9000); return false; }
+            journal('EDIT ' + path);
+            note('Сохранено: ' + e.name, 4000);
+            return true;
+          },
+        });
+        load(p);
+        return;
+      }
+      const r = await rrun(p, FB.remoteCmd('cat', { path }));
       if (r.out.trim() === '__TOO_BIG__') return note('Файл больше 1 МБ: править его здесь не буду.', 8000); if (r.err.trim() && !r.out) return note(firstLine(r.err), 8000); if (/\0/.test(r.out)) return note('Это бинарный файл.', 6000);
       await editTextDialog({ title: 'Правка: ' + p.src + ':' + path + (isProd(p.src) ? '  · PROD' : ''), text: r.out, name: e.name, hint: 'Перед сохранением рядом кладётся копия «' + e.name + '.opsdeck-bak-…»',
         save: async (val) => {
@@ -4580,9 +4744,10 @@ function notifyTick() {
     const here = document.hasFocus() && activeTab === t;
     if (here && ev.kind !== 'exit') continue;
     if (document.hasFocus()) { note(ev.title + ': ' + ev.text, 7000); continue; }
+    const agentLabel = t.cli === 'agy' ? 'Antigravity' : t.cli === 'codex' ? 'Codex' : t.cli === 'opencode' ? 'OpenCode' : 'Claude';
     const nOpts = {
       title: 'Ops Deck · ' + ev.title,
-      body: 'Claude ' + ev.text,
+      body: agentLabel + ' ' + ev.text,
       tag: 'tab-' + ev.id,
       group: TAB_NOTIFY_GROUP,
       persist: ev.kind === 'ask',

@@ -380,7 +380,7 @@ body[data-bgfx=scanlines]::after{content:'';display:block!important;position:fix
 .anime-characters{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
 .anime-characters .on{background:var(--sel);border-color:var(--selline)}
 .illustrated #tabbar{
- min-height:60px;
+ min-height:44px;
  background-image:linear-gradient(90deg,var(--panel),transparent 27% 89%,var(--panel)),var(--manga);
  background-position:right center,right var(--anime-frame);
  background-repeat:no-repeat;
@@ -398,7 +398,7 @@ body[data-bgfx=scanlines]::after{content:'';display:block!important;position:fix
 }
 .illustrated[data-theme=pukey-2] .term::before{background-size:cover;background-position:center 25%}
 .illustrated .term .xterm-viewport{background-color:transparent!important}
-.illustrated .term .xterm-rows{ text-shadow:0 0 2px var(--term) }
+.illustrated .term .xterm-rows{text-shadow:none}
 .illustrated #empty::before{content:"";width:min(22vh,32%,196px);max-width:100%;flex:none;margin-bottom:10px}
 .illustrated #empty{overflow:auto;justify-content:safe center}
 .illustrated #empty .big{font-size:clamp(16px,1.5vw,24px);font-weight:700;letter-spacing:-.03em}

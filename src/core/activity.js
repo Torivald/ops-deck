@@ -13,13 +13,16 @@ function isVisibleOutput(chunk) {
     .trim();
   return s.length > 0;
 }
-// Ignore automatic terminal query/focus replies (CPR, DA, focus in/out, OSC color reports) when tracking user input.
+// Ignore automatic terminal query/focus replies (CPR, DA, focus in/out, OSC/DCS/APC reports, mouse events) when tracking user input.
 function isUserInput(chunk) {
   const s = String(chunk || '')
     .replace(/\x1b\[\d+;\d+R/g, '')
     .replace(/\x1b\[[?>=]?[\d;]*c/g, '')
     .replace(/\x1b\[[IO]/g, '')
-    .replace(/\x1b\]1[01];[^\x07\x1b]*(?:\x07|\x1b\\)/g, '');
+    .replace(/\x1b\[<\d+;\d+;\d+[Mm]/g, '')
+    .replace(/\x1b\[M[\s\S]{3}/g, '')
+    .replace(/\x1b\]1[01];[^\x07\x1b]*(?:\x07|\x1b\\)/g, '')
+    .replace(/\x1b[P_][\s\S]*?(?:\x07|\x1b\\)/g, '');
   return s.length > 0;
 }
 
@@ -52,7 +55,7 @@ function transitions(prev, tabs, now) {
         notifiedDone = true;
         notifiedInputAt = inputAt;
       } else if (st === 'idle' && old.state === 'busy' && old.busySince && t - old.busySince >= 8000 && !notifiedDone
-        && (!native || inputAt > (old.doneSubmitAt || 0))) {
+        && (!native || (inputAt > (old.doneSubmitAt || 0) && (tab.lastOut || 0) > inputAt))) {
         events.push({ id: tab.id, title: tab.title, kind: 'done', text: 'закончил и ждёт ввода' });
         notifiedDone = true;
         notifiedInputAt = inputAt;
