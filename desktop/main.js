@@ -357,7 +357,10 @@ function createWindow() {
   });
 
   // The shell only shows our own local page: no navigation elsewhere, no child windows.
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (/^https?:\/\//i.test(url)) require('electron').shell.openExternal(url).catch(() => {});
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', (e, url) => { if (!url.startsWith('file://')) e.preventDefault(); });
 
   win.loadFile(path.join(__dirname, 'app', 'index.html'));

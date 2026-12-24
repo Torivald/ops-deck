@@ -19,6 +19,10 @@ test('mcp: tools/list, and host_run round trip through request/response files', 
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const tools = (await waitFor(2)).result.tools;
   assert.deepEqual(tools.map((t) => t.name), ['host_list', 'host_run', 'integration_list', 'gitlab', 'jira', 'github', 'docker', 'ansible', 'trivy_scan', 'active_context', 'ui_control']);
+  const uiTool = tools.find((t) => t.name === 'ui_control');
+  for (const act of ['get_app_state', 'terminal_send', 'open_assistant', 'edit_repo_file', 'set_theme', 'set_setting', 'read_journal', 'list_hosts', 'grant_host', 'manage_integration', 'write_file', 'read_file']) {
+    assert.ok(uiTool.inputSchema.properties.action.enum.includes(act), 'missing ui_control action: ' + act);
+  }
   const hostRunTool = tools.find((t) => t.name === 'host_run');
   assert.equal(hostRunTool.inputSchema.properties.description.type, 'string');
   assert.deepEqual(hostRunTool.inputSchema.required, ['host', 'command', 'description']);

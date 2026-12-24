@@ -1,5 +1,5 @@
 'use strict';
-const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, whatsnew: WN, changelog: CHANGELOG_MD, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK, ansible: AN, sftp: FB, validate: VAL, editor: ED, worktree: WT, conflicts: CF, gitops: GO, gitgraph: GG, activity: ACT, hostdiag: HD, design: DZ, icons: IC, termscroll: TS, cmdhistory: CMDH, review: RV, audit: AUD, trivy: TRV, secrets: SEC, keepass: KP, vault: VLT, passwork: PWK, dvls: DVLS, systemd: SYSD, logview: LV, report: RPT, monitoring: MON } = window.OpsCore;
+const { sshconfig: SSH, tree: T, sessions: S, inventory: INV, securecrt: CRT, broker: BRK, providers: PV, claudecfg: CC, update: UPD, version: APP_VERSION, whatsnew: WN, changelog: CHANGELOG_MD, localmodels: LM, identity: ID, importer: M, otherclients: OC, usage: US, integrations: IG, gitlab: GL, workday: WD, jira: JR, github: GHB, snippets: SN, sessionlog: SL, components: CMP, docker: DK, ansible: AN, sftp: FB, validate: VAL, editor: ED, worktree: WT, conflicts: CF, gitops: GO, gitgraph: GG, activity: ACT, hostdiag: HD, design: DZ, icons: IC, termscroll: TS, cmdhistory: CMDH, review: RV, audit: AUD, trivy: TRV, secrets: SEC, keepass: KP, vault: VLT, passwork: PWK, dvls: DVLS, systemd: SYSD, logview: LV, report: RPT, monitoring: MON, voice: VO, uicontrol: UC } = window.OpsCore;
 const $ = (id) => document.getElementById(id);
 const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 // el(tag, cls, text): text may start with '::name ' to put a line icon before the label ('::play Запуск').
@@ -1844,7 +1844,31 @@ async function ansibleDialog(pre) {
       };
       q.oninput = draw; ef.onchange = draw; by.onchange = draw; draw();
     }
-    rescan().then(() => { if (!(pre && pre.playbook)) return; const p = scan.playbooks.find((x) => x.rel === pre.playbook); if (!p) { right.textContent = ''; right.appendChild(el('div', 'n', 'Файл «' + pre.playbook + '» не похож на плейбук верхнего уровня (ищу playbook*.yml и playbooks/). Выберите плейбук слева.')); return; } pb = p; P.tags = []; P.extraVars = {}; for (const v of p.need) P.extraVars[v] = ''; if (p.need.length && P.limit) P.extraVars[p.need[0]] = P.limit; drawLeft(); drawRight(); if (pre.autoCheck && !p.need.length) { P.mode = 'checkdiff'; drawRight(); go(); } else if (pre.autoCheck) note('Плейбуку нужны переменные (' + p.need.join(', ') + '): заполните и нажмите «Проверить».', 9000); });
+    rescan().then(() => {
+      if (!(pre && pre.playbook)) return;
+      const p = scan.playbooks.find((x) => x.rel === pre.playbook || x.rel.endsWith('/' + pre.playbook));
+      if (!p) { right.textContent = ''; right.appendChild(el('div', 'n', 'Файл «' + pre.playbook + '» не похож на плейбук верхнего уровня (ищу playbook*.yml и playbooks/). Выберите плейбук слева.')); return; }
+      pb = p;
+      P.tags = Array.isArray(pre.tags) ? [...pre.tags] : [];
+      P.skipTags = Array.isArray(pre.skipTags) ? [...pre.skipTags] : [];
+      P.extraVars = {};
+      for (const v of p.need) P.extraVars[v] = '';
+      if (pre.extraVars && typeof pre.extraVars === 'object') {
+        for (const [k, v] of Object.entries(pre.extraVars)) P.extraVars[k] = String(v);
+      }
+      if (p.need.length && P.limit && !P.extraVars[p.need[0]]) P.extraVars[p.need[0]] = P.limit;
+      drawLeft(); drawRight();
+      const missingVars = p.need.filter((v) => !P.extraVars[v]);
+      if (pre.autoStart && !missingVars.length) {
+        if (['check', 'checkdiff', 'run'].includes(pre.autoStart)) P.mode = pre.autoStart;
+        drawRight();
+        go();
+      } else if (pre.autoCheck && !missingVars.length) {
+        P.mode = 'checkdiff'; drawRight(); go();
+      } else if ((pre.autoCheck || pre.autoStart) && missingVars.length) {
+        note('Плейбуку нужны переменные (' + missingVars.join(', ') + '): заполните и нажмите «Запустить».', 9000);
+      }
+    });
   }, 1180);
 }
 
@@ -2904,6 +2928,51 @@ async function workspaceDialog(root) {
       await openFile(targetRoot, rel, line || 0);
       return { ok: true, repo: nameOf(targetRoot) };
     };
+    liveContext.editRepoFile = async (repoQuery, rel, opts = {}) => {
+      const list = (c && c.workspaces) || [];
+      const q = String(repoQuery || '').toLowerCase();
+      const targetRoot = q ? list.find((r) => r.toLowerCase() === q || nameOf(r).toLowerCase() === q || r.toLowerCase().includes(q)) : (cur && cur.root) || list[0];
+      if (!targetRoot) return { ok: false, reason: 'Репозиторий не найден' + (repoQuery ? ': ' + repoQuery : '') };
+      const full = joinP(targetRoot, ...rel.split('/'));
+      await openFile(targetRoot, rel, opts.line || 0);
+      const f = files.get(full);
+      if (!f || !f.model) return { ok: false, reason: 'Не удалось открыть файл в редакторе: ' + rel };
+      const before = f.model.getValue();
+      let next = before;
+      let changedLine = Number(opts.line) || 1;
+      if (typeof opts.content === 'string') {
+        next = opts.content;
+      } else if (Array.isArray(opts.edits) && opts.edits.length) {
+        for (const ed of opts.edits) {
+          const find = String((ed && ed.find) || '');
+          const rep = String((ed && ed.replace) ?? '');
+          if (!find) return { ok: false, reason: 'Укажите непустое поле find в edits' };
+          const idx = next.indexOf(find);
+          if (idx < 0) return { ok: false, reason: 'Фрагмент не найден в файле: ' + find.slice(0, 80) };
+          changedLine = next.slice(0, idx).split('\n').length;
+          next = next.slice(0, idx) + rep + next.slice(idx + find.length);
+        }
+      } else {
+        return { ok: false, reason: 'Передайте content или массив edits: [{ find, replace }]' };
+      }
+      if (next === before) return { ok: true, repo: nameOf(targetRoot), changed: false, saved: false, line: changedLine };
+      f.model.setValue(next);
+      show(f);
+      diagnose(f);
+      editor.revealLineInCenter(changedLine);
+      editor.setPosition({ lineNumber: changedLine, column: 1 });
+      let saved = false;
+      if (opts.save) {
+        const diff = CC.lineDiff(before, next);
+        const ok = await confirmBox('AI просит сохранить правки в редакторе', [
+          'Файл: ' + nameOf(targetRoot) + '/' + rel,
+          'Строк добавлено: +' + diff.added + ', удалено: -' + diff.removed,
+          'Изменения уже видны в редакторе Monaco.',
+        ], 'Сохранить');
+        if (ok) { await save(); saved = !f.dirty; }
+      }
+      return { ok: true, repo: nameOf(targetRoot), changed: true, saved, line: changedLine };
+    };
     async function openFile(rt, rel, line) {
       const full = joinP(rt, ...rel.split('/'));
       if (files.has(full)) { files.get(full).reveal = line || 0; return show(files.get(full)); }
@@ -3944,6 +4013,11 @@ async function broadcastDialog(preset) {
 
 /* ---------- Claude docked next to a host terminal ---------- */
 function hostOfTab(t) { const m = t && t.kind === 'ssh' ? /^ssh · (.+)$/.exec(t.title) : null; return m ? m[1] : null; }
+function assistantBtnLabel() {
+  const ch = (dockTab && dockTab.character) || animeCharacter();
+  if (!ch) return 'ИИ Ассистент';
+  return 'Ассистент ' + (ch === 'pukey' ? 'Фам' : (DZ.CHARACTERS[ch] || ch));
+}
 function syncDock() {
   const show = !!dockTab && state.ui.dockOn && (state.ui.mode !== 'claude' || !!dockTab.character) && !(activeTab && activeTab.docked);
   $('dock').classList.toggle('on', show);
@@ -3962,7 +4036,7 @@ function syncDock() {
     }
   }
   if (dockTab) dockTab.host.classList.toggle('on', show);
-  { const bd = $('b-dock'); if (bd) { bd.classList.toggle('on', show); bd.style.display = state.ui.mode === 'claude' && !animeCharacter() && !dockTab?.character ? 'none' : ''; } }
+  { const bd = $('b-dock'); if (bd) { bd.classList.toggle('on', show); bd.style.display = state.ui.mode === 'claude' && !animeCharacter() && !dockTab?.character ? 'none' : ''; bd.innerHTML = IC.svg('sparkle', 15) + '<span>' + esc(assistantBtnLabel()) + '</span>'; } }
   const bar = $('dockbar'); bar.textContent = '';
   if (show) {
     const host = dockTab.character ? dockTab.assistantHost : hostOfTab(activeTab);
@@ -4755,16 +4829,386 @@ function refreshClaudeStatus(tab) {
     closeTabNotification(tab.id);
   }
 }
+/* ---------- local voice runtime: push-to-talk WAV -> STT & TTS reply playback ---------- */
+let voiceRec = null;
+let voiceAudio = null;
+let voiceAudioEndedAt = 0;
+let wakeState = null;
+function paintMicState(mode) {
+  const b = $('b-mic'); if (!b) return;
+  if (mode === 'rec') { b.textContent = '⏹'; b.style.color = 'var(--err)'; b.title = 'Остановить запись и распознать (Ctrl+Shift+M)'; }
+  else if (mode === 'armed') { b.textContent = '●'; b.style.color = 'var(--err)'; b.title = 'Персонаж активирован: говорите команду…'; }
+  else if (mode === 'hear') { b.textContent = '🎙'; b.style.color = 'var(--warn)'; b.title = 'Слышу речь…'; }
+  else if (mode === 'wake') { b.textContent = '👂'; b.style.color = 'var(--ok)'; b.title = 'Постоянное прослушивание включено (по имени персонажа)'; }
+  else { b.textContent = '🎤'; b.style.color = ''; b.title = 'Голосовой ввод (Ctrl+Shift+M)'; }
+}
+function sendVoiceText(target, text, vc) {
+  if (target && target.alive && target.term) {
+    target._lastSpokenReply = readTabReply(target);
+    target._awaitReplyAfterOut = target.lastOut || 0;
+    target.term.paste(text);
+    focusTabTerm(target);
+    if (vc && vc.autoSubmit !== false && target.pty) {
+      setTimeout(() => { if (target.alive && target.pty) target.pty.write('\r').catch(() => {}); }, 160);
+    }
+    return true;
+  }
+  // No active AI/terminal tab: open a new AI session directly in the home directory (with active Anime character persona if set).
+  (async () => {
+    const files = [];
+    let launched = false;
+    try {
+      const pid = defaultProviderId();
+      const prov = providers()[pid] || providers().claude;
+      const cli = PV.cliOf(prov);
+      const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '') || undefined;
+      const sid = newSessionId(pid);
+      const agyKnown = cli === 'agy' ? await snapshotAgyIds() : cli === 'opencode' ? await snapshotOpencodeIds() : null;
+      const character = animeCharacter();
+      let opened = null;
+      const openOpts = { dock: true };
+      if (dockTab) {
+        dockTab.docked = false;
+        dockTab.host.classList.remove('on');
+        $('terms').appendChild(dockTab.host);
+        dockTab = null;
+      }
+      if (character && window.OpsCore.anime) {
+        const login = state.ui.animeUserName || (await runCmd('whoami', [], { timeout: 3000 })).out.trim().split('\\').at(-1);
+        const instructions = window.OpsCore.anime.assistantPrompt(character, {
+          host: '', userName: login, lastRun: state.ui.famLastRun || '',
+        });
+        const spec = await prepareAnimeLaunch(pid, prov, instructions, sid, files);
+        opened = runClaude(spec.command, spec.args, home, DZ.CHARACTERS[character] || provName(pid), openOpts);
+        if (opened) { opened.personaFiles = files; opened.character = character; launched = true; }
+      } else {
+        const spec = await providerSpec(pid);
+        const args = [...(spec.prefix || []), ...PV.cliArgs(prov, { sessionId: sid })];
+        opened = runClaude(spec.command, args, home, provName(pid) + ' · ~', openOpts);
+      }
+      if (!opened) return;
+      markAiTab(opened, pid, sid || '', prov.model || '', agyKnown);
+      renderTabs();
+      syncDock();
+      let tries = 0;
+      const timer = setInterval(() => {
+        tries++;
+        if (!opened.alive) { clearInterval(timer); return; }
+        if (opened.got || tries >= 30) {
+          clearInterval(timer);
+          setTimeout(() => {
+            if (!opened.alive || !opened.term) return;
+            opened.term.paste(text);
+            focusTabTerm(opened);
+            if (vc && vc.autoSubmit !== false && opened.pty) {
+              setTimeout(() => { if (opened.alive && opened.pty) opened.pty.write('\r').catch(() => {}); }, 250);
+            }
+          }, 1200);
+        }
+      }, 400);
+    } catch (e) {
+      note('Не удалось открыть окно AI: ' + e.message, 6000);
+    } finally {
+      if (!launched) for (const path of files) await desktop.fs.rm(path, { force: true }).catch(() => {});
+    }
+  })();
+  note('Открываю новое окно AI в домашней папке…', 4000);
+  return true;
+}
+function stopWakeListener() {
+  if (!wakeState) return;
+  const w = wakeState; wakeState = null;
+  try { w.node.disconnect(); w.src.disconnect(); w.stream.getTracks().forEach((t) => t.stop()); w.ctx.close(); } catch { /* ignore */ }
+  if (!voiceRec) paintMicState('idle');
+}
+async function syncWakeListener() {
+  const vc = VO.normalizeVoiceConfig(cfg().voice);
+  if (!vc.enabled || !vc.wakeWordEnabled) { stopWakeListener(); return; }
+  if (wakeState) return;
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+  try {
+    const audioOpt = vc.micDeviceId ? { deviceId: { exact: vc.micDeviceId } } : true;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: audioOpt });
+    const ctx = new AudioContext();
+    const src = ctx.createMediaStreamSource(stream);
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    const st = { stream, ctx, src, node, sampleRate: ctx.sampleRate, speaking: false, lastSpeechAt: 0, armed: false, busy: false, chunks: [], preRoll: [], hotFrames: 0 };
+    const THRESH = 0.012;
+    const PRE_ROLL_CHUNKS = 6; // ~0.5s before speech starts so the first syllable is never clipped
+    paintMicState('wake');
+    node.onaudioprocess = (ev) => {
+      if (voiceRec || st.busy) return;
+      const curVc = VO.normalizeVoiceConfig(cfg().voice);
+      const data = ev.inputBuffer.getChannelData(0);
+      const copy = new Float32Array(data);
+      let sum = 0; for (let i = 0; i < copy.length; i++) sum += copy[i] * copy[i];
+      const rms = Math.sqrt(sum / copy.length);
+      const now = Date.now();
+      const effThresh = voiceAudio ? 0.018 : THRESH;
+      if (rms >= effThresh) {
+        st.hotFrames++;
+        if (!st.speaking && st.hotFrames >= 2) {
+          st.speaking = true;
+          st.chunks = [...st.preRoll];
+          paintMicState(st.armed ? 'armed' : 'hear');
+        }
+        if (st.speaking) {
+          st.lastSpeechAt = now;
+          st.chunks.push(copy);
+        } else {
+          st.preRoll.push(copy);
+          if (st.preRoll.length > PRE_ROLL_CHUNKS) st.preRoll.shift();
+        }
+      } else if (st.speaking) {
+        st.hotFrames = 0;
+        st.chunks.push(copy);
+        if (now - st.lastSpeechAt >= (curVc.silenceMs || 1500)) {
+          const chunks = st.chunks; st.chunks = []; st.speaking = false;
+          st.preRoll = [];
+          paintMicState(st.armed ? 'armed' : 'wake');
+          const total = chunks.reduce((a, c) => a + c.length, 0);
+          if (total < st.sampleRate * 0.35) return;
+          const merged = new Float32Array(total); let pos = 0;
+          for (const c of chunks) { merged.set(c, pos); pos += c.length; }
+          const wav = encodeWav16k(merged, st.sampleRate);
+          const url = curVc.sttUrl || (VO.DEFAULT_VOICE_URL + '/v1/audio/transcriptions');
+          st.busy = true;
+          fetch(url, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((j) => {
+              const txt = String((j && j.text) || '').trim();
+              if (desktop.debug && desktop.debug.log) desktop.debug.log('voice', 'wake heard', { txt, armed: st.armed });
+              if (!txt) return;
+              const target = (dockTab && state.ui.dockOn) ? dockTab : (activeTab && activeTab.kind === 'claude' ? activeTab : null);
+              const charId = (target && target.character) || animeCharacter() || 'default';
+              if (st.armed) {
+                st.armed = false;
+                paintMicState('wake');
+                stopSpeaking();
+                if (sendVoiceText(target, txt, curVc)) note('Отправлено: ' + txt.slice(0, 60), 3000);
+                return;
+              }
+              const hit = VO.matchWakeWord(txt, charId, curVc.wakeWord);
+              if (!hit.matched) return;
+              if (hit.command) {
+                stopSpeaking();
+                playDesignCue('select');
+                if (sendVoiceText(target, hit.command, curVc)) note('Команда: ' + hit.command.slice(0, 60), 3000);
+              } else {
+                stopSpeaking();
+                st.armed = true;
+                paintMicState('armed');
+                playDesignCue('select');
+                note('Активирована · говорите команду…', 4000);
+              }
+            })
+            .catch(() => {})
+            .finally(() => { st.busy = false; });
+        }
+      } else {
+        st.hotFrames = 0;
+        st.preRoll.push(copy);
+        if (st.preRoll.length > PRE_ROLL_CHUNKS) st.preRoll.shift();
+      }
+    };
+    src.connect(node); node.connect(ctx.destination);
+    wakeState = st;
+    note('Постоянное прослушивание включено (👂 на панели).', 4000);
+  } catch (e) {
+    note('Не удалось включить прослушивание: ' + e.message, 6000);
+  }
+}
+function encodeWav16k(samples, sampleRate) {
+  const ratio = sampleRate / 16000;
+  const outLen = Math.max(1, Math.floor(samples.length / ratio));
+  const buf = new ArrayBuffer(44 + outLen * 2);
+  const view = new DataView(buf);
+  const str = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  str(0, 'RIFF'); view.setUint32(4, 36 + outLen * 2, true); str(8, 'WAVE');
+  str(12, 'fmt '); view.setUint32(16, 16, true); view.setUint16(20, 1, true); view.setUint16(22, 1, true);
+  view.setUint32(24, 16000, true); view.setUint32(28, 32000, true); view.setUint16(32, 2, true); view.setUint16(34, 16, true);
+  str(36, 'data'); view.setUint32(40, outLen * 2, true);
+  let off = 44;
+  for (let i = 0; i < outLen; i++) {
+    const idx = Math.min(samples.length - 1, Math.floor(i * ratio));
+    const s = Math.max(-1, Math.min(1, samples[idx]));
+    view.setInt16(off, s < 0 ? s * 0x8000 : s * 0x7fff, true);
+    off += 2;
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+function paintMicBtn(recording) {
+  paintMicState(recording ? 'rec' : (wakeState ? (wakeState.armed ? 'armed' : 'wake') : 'idle'));
+}
+async function toggleVoiceInput() {
+  const vc = VO.normalizeVoiceConfig(cfg().voice);
+  if (voiceRec) {
+    const rec = voiceRec; voiceRec = null; paintMicBtn(false);
+    try { rec.node.disconnect(); rec.src.disconnect(); rec.stream.getTracks().forEach((t) => t.stop()); rec.ctx.close(); } catch { /* ignore */ }
+    const total = rec.chunks.reduce((a, c) => a + c.length, 0);
+    if (total < 1600) return note('Запись слишком короткая.', 3000);
+    const merged = new Float32Array(total); let pos = 0;
+    for (const c of rec.chunks) { merged.set(c, pos); pos += c.length; }
+    const wav = encodeWav16k(merged, rec.sampleRate);
+    const url = vc.sttUrl || (VO.DEFAULT_VOICE_URL + '/v1/audio/transcriptions');
+    note('Распознаю речь…', 4000);
+    try {
+      const res = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav });
+      if (!res.ok) { const errTxt = await res.text().catch(() => ''); throw new Error('HTTP ' + res.status + (errTxt ? ' · ' + errTxt.slice(0, 120) : '')); }
+      const j = await res.json();
+      const txt = String((j && j.text) || '').trim();
+      if (!txt) return note('Речь не распознана.', 4000);
+      stopSpeaking();
+      const target = (dockTab && state.ui.dockOn) ? dockTab : (activeTab && activeTab.kind === 'claude' ? activeTab : null);
+      if (!sendVoiceText(target, txt, vc)) { await copyText(txt); note('Скопировано: ' + txt.slice(0, 60), 4000); }
+      else if (target && target.alive) note((vc.autoSubmit !== false ? 'Отправлено: ' : 'Вставлено: ') + txt.slice(0, 60), 3000);
+    } catch (e) {
+      note('Ошибка STT (' + url + '): ' + e.message, 8000);
+    }
+    return;
+  }
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return note('Микрофон недоступен в этом окружении.', 6000);
+  try {
+    const audioOpt = vc.micDeviceId ? { deviceId: { exact: vc.micDeviceId } } : true;
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: audioOpt });
+    const ctx = new AudioContext();
+    const src = ctx.createMediaStreamSource(stream);
+    const node = ctx.createScriptProcessor(4096, 1, 1);
+    const chunks = [];
+    node.onaudioprocess = (ev) => { chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0))); };
+    src.connect(node); node.connect(ctx.destination);
+    voiceRec = { stream, ctx, src, node, chunks, sampleRate: ctx.sampleRate };
+    paintMicBtn(true);
+    note('Запись с микрофона… нажмите 🎤 или Ctrl+Shift+M для остановки.', 4000);
+  } catch (e) {
+    note('Не удалось открыть микрофон: ' + e.message, 7000);
+  }
+}
+let voiceSpeakSeq = 0;
+function stopSpeaking() {
+  ++voiceSpeakSeq;
+  if (voiceAudio) { try { voiceAudio.pause(); } catch { /* ignore */ } voiceAudio = null; voiceAudioEndedAt = Date.now(); }
+  try { if (window.speechSynthesis) window.speechSynthesis.cancel(); } catch { /* ignore */ }
+}
+async function speakForTab(tab, rawText) {
+  const vc = VO.normalizeVoiceConfig(cfg().voice);
+  if (!vc.enabled) return;
+  const charId = (tab && tab.character) || animeCharacter() || 'default';
+  const picked = VO.voiceForCharacter(vc, charId);
+  const cli = (tab && tab.cli) || (dockTab && dockTab.cli) || '';
+  const backend = VO.resolveTtsBackend(vc, cli);
+  const summarized = VO.selectSpeechSummary(rawText, charId);
+  const sample = VO.cleanForSpeech(summarized, vc.ttsMaxChars, { phonetic: vc.ttsEngine === 'http' && backend === 'local' });
+  if (!sample) return;
+  const mySeq = ++voiceSpeakSeq;
+  if (voiceAudio) { try { voiceAudio.pause(); } catch { /* ignore */ } voiceAudio = null; }
+  const speakSys = () => {
+    if (!window.speechSynthesis) return;
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(sample);
+    u.lang = vc.sttLang === 'en' ? 'en-US' : 'ru-RU';
+    u.rate = vc.ttsRate; u.volume = vc.ttsVolume;
+    const vs = window.speechSynthesis.getVoices();
+    const m = vs.find((x) => picked && (x.name.toLowerCase().includes(picked.toLowerCase()) || x.voiceURI.toLowerCase().includes(picked.toLowerCase())));
+    if (m) u.voice = m; else { const ru = vs.find((x) => /^ru/i.test(x.lang)); if (ru) u.voice = ru; }
+    window.speechSynthesis.speak(u);
+  };
+  if (vc.ttsEngine === 'system') return speakSys();
+  if (vc.ttsEngine === 'http' && vc.ttsUrl) {
+    const apiKey = backend === 'gemini' ? vc.geminiApiKey : backend === 'openai' ? vc.openaiApiKey : '';
+    const sendKey = apiKey && /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(vc.ttsUrl);
+    const fetchChunk = async (chunk) => {
+      const payload = { input: chunk, voice: picked, speed: vc.ttsRate, backend };
+      if (sendKey) payload.apiKey = apiKey;
+      const res = await fetch(vc.ttsUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      return res.blob();
+    };
+    try {
+      const chunks = VO.splitSentencesForSpeech(sample, 130, 210);
+      if (!chunks.length) return;
+      let nextBlobP = fetchChunk(chunks[0]);
+      for (let i = 0; i < chunks.length; i++) {
+        const blob = await nextBlobP;
+        if (mySeq !== voiceSpeakSeq) return;
+        if (i + 1 < chunks.length) nextBlobP = fetchChunk(chunks[i + 1]);
+        const url = URL.createObjectURL(blob);
+        await new Promise((resolve) => {
+          const a = new Audio(url);
+          voiceAudio = a;
+          a.volume = vc.ttsVolume;
+          const done = () => {
+            if (voiceAudio === a) { voiceAudio = null; voiceAudioEndedAt = Date.now(); }
+            URL.revokeObjectURL(url);
+            resolve();
+          };
+          a.onended = done; a.onerror = done; a.onpause = done;
+          a.play().catch(done);
+        });
+        if (mySeq !== voiceSpeakSeq) return;
+      }
+    } catch { if (mySeq === voiceSpeakSeq) speakSys(); }
+  }
+}
+function readTabReply(t) {
+  if (!t || !t.term || !t.term.buffer || !t.term.buffer.active) return '';
+  const buf = t.term.buffer.active;
+  const end = buf.baseY + t.term.rows;
+  const start = Math.max(0, end - 120);
+  const lines = [];
+  for (let i = start; i < end; i++) lines.push(buf.getLine(i)?.translateToString(true) || '');
+  return VO.extractLastReply(lines);
+}
+function speakLatestReply(tab, force) {
+  const t = tab || (dockTab && state.ui.dockOn ? dockTab : activeTab);
+  const reply = readTabReply(t);
+  if (!reply) { if (force) note('Не нашёл текст ответа на экране.', 3000); return; }
+  if (!force && t._lastSpokenReply === reply) return;
+  t._lastSpokenReply = reply;
+  speakForTab(t, reply).catch(() => {});
+}
 function notifyTick() {
   const live = tabs.filter((t) => t.kind !== 'web');
   for (const t of live) refreshClaudeStatus(t);
   const events = tabNotificationEvents(live);
+  // Auto-speak whenever an AI tab settles on a new finished reply.
+  {
+    const vc = VO.normalizeVoiceConfig(cfg().voice);
+    if (vc.enabled && vc.ttsAutoSpeak) {
+      const now = Date.now();
+      for (const t of live) {
+        if (!t.alive || t.kind !== 'claude') continue;
+        if (t._lastSpokenReply === undefined) { t._lastSpokenReply = readTabReply(t); continue; }
+        if (now - (t.lastOut || 0) < 1200) continue;
+        if (t._awaitReplyAfterOut !== undefined && (t.lastOut || 0) <= t._awaitReplyAfterOut) continue;
+        const buf = t.term && t.term.buffer && t.term.buffer.active;
+        if (!buf) continue;
+        const end = buf.baseY + t.term.rows;
+        const tail = [];
+        for (let i = Math.max(0, end - 6); i < end; i++) tail.push(buf.getLine(i)?.translateToString(true) || '');
+        if (/esc to (?:cancel|interrupt)|ctrl\+c to interrupt|Reading file\.\.\.|Thinking\.\.\./i.test(tail.join('\n'))) continue;
+        const reply = readTabReply(t);
+        const norm = (s) => String(s || '').replace(/\s+/g, ' ').trim();
+        const nr = norm(reply), nl = norm(t._lastSpokenReply);
+        if (nr && nr.length >= 4 && nr !== nl && !(nl && (nl.includes(nr) || nr.startsWith(nl.slice(0, 60))))) {
+          t._lastSpokenReply = reply;
+          t._awaitReplyAfterOut = undefined;
+          if (desktop.debug && desktop.debug.log) desktop.debug.log('voice', 'auto-speak ' + t.title, { chars: reply.length, cli: t.cli || '' });
+          speakForTab(t, reply).catch((e) => { if (desktop.debug && desktop.debug.log) desktop.debug.log('voice', 'auto-speak error', { err: String(e) }); });
+        }
+      }
+    }
+  }
   updateAttention();
   try { const bg = ACT.badge(live); document.title = bg + 'Ops Deck'; setSessCount(Number((/\d+/.exec(bg) || [0])[0])); } catch (e) { /* ignore */ }
   if (cfg().notify === false) return;
   for (const ev of events) {
-    if (ev.kind === 'done' && cfg().notifyCompletion === false) continue;
     const t = tabs.find((x) => x.id === ev.id); if (!t) continue;
+    if (ev.kind === 'done') {
+      const vc = VO.normalizeVoiceConfig(cfg().voice);
+      if (vc.enabled && vc.ttsAutoSpeak) speakLatestReply(t, false);
+    }
+    if (ev.kind === 'done' && cfg().notifyCompletion === false) continue;
     const here = document.hasFocus() && activeTab === t;
     if (here && ev.kind !== 'exit') continue;
     if (document.hasFocus()) { note(ev.title + ': ' + ev.text, 7000); continue; }
@@ -11749,7 +12193,7 @@ async function publishGrants() {
   publishIntegrations().catch(() => {});
   const now = Date.now();
   const list = grants().filter((g) => !g.expires || g.expires > now).map((g) => ({ host: g.pattern, ...(grantMatches(g.pattern)),  mode: g.mode === 'rw' ? 'read-write' : 'read-only', confirmEachCommand: !!g.confirmEach, expires: g.expires ? new Date(g.expires).toISOString() : 'until revoked' }));
-  try { await desktop.fs.mkdir(BROKER + '/requests', { recursive: true }); await desktop.fs.mkdir(BROKER + '/responses', { recursive: true }); await desktop.fs.writeFile(BROKER + '/hosts.json', JSON.stringify(list, null, 1), 'utf8'); } catch (e) { permHint(e); }
+  try { await desktop.fs.mkdir(BROKER + '/requests', { recursive: true }); await desktop.fs.mkdir(BROKER + '/requests-ui', { recursive: true }); await desktop.fs.mkdir(BROKER + '/responses', { recursive: true }); await desktop.fs.writeFile(BROKER + '/hosts.json', JSON.stringify(list, null, 1), 'utf8'); } catch (e) { permHint(e); }
   try { chrome(); } catch (e) { /* early init */ }
 }
 // ssh prints non-ASCII system messages as octal escapes (\335\362...); on Windows they are cp1251 bytes
@@ -12154,20 +12598,104 @@ async function handleUiControlRequest(req) {
   const action = String(req.action || '');
   const a = req.args || {};
   const finish = (status, msg, extra) => {
+    const verdict = (extra && extra.verdict) || 'run';
     writeAuditEntry({
       broker: 'ops-deck-broker',
       ...meta,
       category: 'ui_control',
-      target: String(a.host || a.path || a.playbook || a.section || action),
+      target: String(a.host || a.path || a.theme || a.playbook || a.section || a.name || action),
       action: 'ui.' + action,
-      verdict: 'run',
+      verdict,
       status,
-      detail: msg,
+      detail: String(msg || '').slice(0, 500),
       durationMs: Date.now() - started,
     });
-    return respond(req.id, status === 'ok' ? { status: 'ok', stdout: msg, ...(extra || {}) } : { status: 'error', reason: msg });
+    return respond(req.id, status === 'ok' ? { status: 'ok', stdout: msg } : { status: status === 'refused' ? 'denied' : 'error', reason: msg });
+  };
+  const baseName = (p) => String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || '';
+  const dirName = (p) => {
+    const clean = String(p || '').replace(/[\\/]+$/, '');
+    const idx = Math.max(clean.lastIndexOf('/'), clean.lastIndexOf('\\'));
+    return idx > 0 ? clean.slice(0, idx) : '';
+  };
+  const resolveLocalTarget = async (rawPath, repoQuery) => {
+    const pRaw = String(rawPath || '').trim();
+    if (!pRaw) return { ok: false, reason: 'Укажите путь path' };
+    if (repoQuery) {
+      const ws = [...new Set([...(cfg().workspaces || []), ...Object.values(state.projects || {}).map((x) => x.dir).filter(Boolean)])];
+      const q = String(repoQuery).trim().toLowerCase();
+      const targetRoot = ws.find((r) => r.toLowerCase() === q || baseName(r).toLowerCase() === q || r.toLowerCase().includes(q));
+      if (!targetRoot) return { ok: false, reason: 'Репозиторий не найден: ' + repoQuery };
+      const rel = pRaw.replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!rel || rel.split('/').includes('..')) return { ok: false, reason: 'Укажите безопасный относительный путь внутри репозитория' };
+      const full = joinP(targetRoot, ...rel.split('/'));
+      const chk = UC.isBlockedFilePath(full);
+      if (chk.blocked) return { ok: false, reason: chk.reason };
+      return { ok: true, full, repoRoot: targetRoot, rel };
+    }
+    let full = pRaw;
+    if (full === '~' || full.startsWith('~/') || full.startsWith('~\\')) {
+      const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
+      if (!home) return { ok: false, reason: 'Не удалось определить домашнюю папку' };
+      full = full === '~' ? home : home + sep() + full.slice(2).replace(/[\\/]+/g, sep());
+    } else if (!/^(?:[A-Za-z]:[\\/]|\/)/.test(full)) {
+      const base = (req.cwd || (await resolveHome()) || '').replace(/[\\/]+$/, '');
+      if (!base) return { ok: false, reason: 'Не удалось определить базовую папку для относительного пути' };
+      full = base + sep() + full.replace(/[\\/]+/g, sep());
+    }
+    const chk = UC.isBlockedFilePath(full);
+    if (chk.blocked) return { ok: false, reason: chk.reason };
+    return { ok: true, full, repoRoot: '', rel: '' };
   };
   try {
+    if (action === 'get_app_state') {
+      const d = D();
+      const now = Date.now();
+      const activeGrants = grants().filter((g) => !g.expires || g.expires > now).map((g) => ({
+        pattern: g.pattern,
+        mode: g.mode,
+        confirmEach: !!g.confirmEach,
+        expires: g.expires ? new Date(g.expires).toISOString() : 'until revoked',
+      }));
+      const ints = IG.list(state).map((i) => ({ id: i.id, name: i.name, kind: i.kind, url: i.url, revoked: !!i.revoked }));
+      const payload = {
+        version: APP_VERSION,
+        design: {
+          theme: d.theme,
+          resolvedTheme: themeId(),
+          character: DZ.THEME_META[themeId()]?.character || '',
+          accent: d.accent,
+          shape: d.shape,
+          bgfx: d.bgfx,
+          density: d.density,
+          nav: d.nav,
+          scale: curScale(),
+          panelOpacity: d.panelOpacity,
+          characterSound: !!d.characterSound,
+          characterBackground: d.characterBackground ?? 9,
+          modes: DZ.enabledModes(d.modes).map((m) => m.id),
+        },
+        settings: {
+          notify: cfg().notify !== false,
+          notifyCompletion: cfg().notifyCompletion !== false,
+          secretsBlock: !!cfg().secretsBlock,
+          logMask: cfg().logMask !== false,
+          updateCheck: cfg().updateCheck !== false,
+          worktreeAlways: !!cfg().worktreeAlways,
+          claudeLocalDocker: cfg().claudeLocalDocker !== false,
+          strictAnsible: !!cfg().strictAnsible,
+          trimOnSave: cfg().trimOnSave !== false,
+          defaultProvider: defaultProviderId(),
+          availableProviders: Object.values(providers()).map((p) => ({ id: p.id, name: p.name, cli: PV.cliOf(p) })),
+        },
+        workspaces: (cfg().workspaces || []).slice(0, 40),
+        hostsCount: Object.keys(state.hosts || {}).length,
+        activeGrants,
+        integrations: ints,
+        themes: DZ.THEME_LIST.map((t) => ({ id: t.id, name: t.name, character: t.character || '', dark: !!t.dark })),
+      };
+      return finish('ok', JSON.stringify(payload, null, 2));
+    }
     if (action === 'open_ssh') {
       const alias = resolveHostLoose(String(a.host || '').trim());
       if (!alias || !state.hosts[alias]) return finish('error', 'Хост не найден в inventory: ' + (a.host || ''));
@@ -12175,8 +12703,115 @@ async function handleUiControlRequest(req) {
       openSsh(alias);
       return finish('ok', 'Открыта SSH-вкладка: ' + alias);
     }
+    if (action === 'terminal_send') {
+      const rawHost = String(a.host || '').trim();
+      const alias = rawHost ? (resolveHostLoose(rawHost) || rawHost) : '';
+      let targetTab = null;
+      if (alias) {
+        targetTab = tabs.find((t) => t.alive && t.kind === 'ssh' && (t.sshAlias === alias || t.title === alias || t.title.toLowerCase().includes(alias.toLowerCase())));
+      } else {
+        targetTab = (activeTab && activeTab.alive && !activeTab.docked && (activeTab.kind === 'ssh' || activeTab.kind === 'shell'))
+          ? activeTab
+          : tabs.find((t) => t.alive && !t.docked && t.kind === 'ssh') || tabs.find((t) => t.alive && !t.docked && t.kind === 'shell');
+      }
+      if (!targetTab || !targetTab.pty) {
+        return finish('error', 'Нет открытого активного SSH или локального терминала' + (alias ? ' для ' + alias : '') + '. Сначала откройте его через open_ssh.');
+      }
+      if (targetTab.kind === 'claude') return finish('error', 'Отправка ввода в AI-вкладку через terminal_send запрещена.');
+      const isCtrlC = !!a.ctrlC;
+      const text = isCtrlC ? '' : String(a.text || '');
+      if (!isCtrlC && !text) return finish('error', 'Укажите text или ctrlC: true');
+      if (text.length > 1000) return finish('error', 'Команда слишком длинная (макс. 1000 симв.)');
+      const trimmed = text.trim();
+      const enter = a.enter !== false;
+      const desc = String(a.description || '').trim();
+      const interactiveRo = /^(?:top|htop|btop|glances|iotop|vmstat|iostat|nload|iftop|q)(?:\s+[^;&|`$<>\n]*)?$/;
+      let needConfirm = true;
+      if (targetTab.kind === 'ssh' && targetTab.sshAlias) {
+        const hObj = state.hosts[targetTab.sshAlias] || { tags: [] };
+        const isProd = (hObj.tags || []).includes('prod');
+        const g = BRK.findGrant(grants(), targetTab.sshAlias, Date.now());
+        if (g && !isProd && !g.confirmEach) {
+          if (isCtrlC || BRK.isReadOnly(trimmed, g.allow || []).ok || interactiveRo.test(trimmed)) needConfirm = false;
+        }
+      }
+      if (needConfirm) {
+        const lines = [
+          'Вкладка: ' + targetTab.title + (targetTab.sshAlias ? ' (' + targetTab.sshAlias + ')' : ' (локальный терминал)'),
+          ...(desc ? ['Описание: ' + desc] : []),
+          'Ввод: ' + (isCtrlC ? 'Ctrl+C (прервать текущую программу)' : text + (enter ? ' [Enter]' : '')),
+        ];
+        const ok = await confirmBox('AI просит ввести команду в открытый терминал', lines, 'Отправить');
+        if (!ok) {
+          journal('TERM-SEND-REFUSED ' + (targetTab.sshAlias || targetTab.title) + ': ' + (isCtrlC ? 'Ctrl+C' : trimmed));
+          return finish('refused', 'Пользователь отклонил ввод в терминал ' + targetTab.title, { verdict: 'refused' });
+        }
+      }
+      activate(targetTab);
+      const payload = isCtrlC ? '\x03' : (text + (enter ? '\r' : ''));
+      await targetTab.pty.write(payload);
+      journal('TERM-SEND ' + (targetTab.sshAlias || targetTab.title) + ': ' + (isCtrlC ? 'Ctrl+C' : trimmed));
+      return finish('ok', 'Отправлено в открытый терминал «' + targetTab.title + '»: ' + (isCtrlC ? 'Ctrl+C' : trimmed));
+    }
+    if (action === 'open_assistant') {
+      const wantDock = a.dock !== false;
+      let charId = '';
+      if (a.character) {
+        const m = UC.matchThemeQuery(a.character, DZ.THEME_LIST, DZ.CHARACTERS);
+        charId = (m.ok && m.character) ? m.character : (Object.hasOwn(DZ.CHARACTERS || {}, String(a.character).toLowerCase()) ? String(a.character).toLowerCase() : '');
+      }
+      if (!charId) charId = animeCharacter() || '';
+      const pid = defaultProviderId();
+      const prov = providers()[pid] || providers().claude;
+      if (!prov) return finish('error', 'Не найден AI-провайдер по умолчанию.');
+      const cli = PV.cliOf(prov);
+      const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '') || undefined;
+      let cwd = home;
+      if (a.cwd) {
+        const resolved = await resolveLocalTarget(a.cwd, '');
+        if (!resolved.ok) return finish('error', resolved.reason);
+        cwd = resolved.full;
+      }
+      const sid = newSessionId(pid);
+      const agyKnown = cli === 'agy' ? await snapshotAgyIds() : cli === 'opencode' ? await snapshotOpencodeIds() : null;
+      const files = [];
+      let launched = false;
+      try {
+        if (wantDock && dockTab) {
+          dockTab.docked = false;
+          dockTab.host.classList.remove('on');
+          $('terms').appendChild(dockTab.host);
+          dockTab = null;
+        }
+        let opened = null;
+        const openOpts = { dock: wantDock };
+        if (charId && window.OpsCore.anime) {
+          const login = state.ui.animeUserName || (await runCmd('whoami', [], { timeout: 3000 })).out.trim().split('\\').at(-1);
+          const instructions = window.OpsCore.anime.assistantPrompt(charId, {
+            host: '', userName: login, lastRun: state.ui.famLastRun || '',
+          });
+          const spec = await prepareAnimeLaunch(pid, prov, instructions, sid, files);
+          opened = runClaude(spec.command, spec.args, cwd, (DZ.CHARACTERS[charId] || provName(pid)), openOpts);
+          if (opened) { opened.personaFiles = files; opened.character = charId; launched = true; }
+        } else {
+          const spec = await providerSpec(pid);
+          const args = [...(spec.prefix || []), ...PV.cliArgs(prov, { sessionId: sid })];
+          opened = runClaude(spec.command, args, cwd, provName(pid) + ' · ~', openOpts);
+          launched = !!opened;
+        }
+        if (!opened) return finish('error', 'Не удалось запустить новую сессию ассистента.');
+        markAiTab(opened, pid, sid || '', prov.model || '', agyKnown);
+        renderTabs();
+        syncDock();
+        journal('UI-ASSISTANT ' + (charId || pid));
+        return finish('ok', 'Запущена новая сессия ассистента' + (charId ? ' (' + (DZ.CHARACTERS[charId] || charId) + ')' : '') + (wantDock ? ' в боковой панели.' : '.'));
+      } finally {
+        if (!launched) for (const fp of files) await desktop.fs.rm(fp, { force: true }).catch(() => {});
+      }
+    }
     if (action === 'open_section') {
       const sec = String(a.section || '').trim();
+      const tab = a.tab ? String(a.tab).trim() : undefined;
       const map = {
         hosts: () => setMode('hosts'),
         claude: () => setMode('claude'),
@@ -12185,12 +12820,15 @@ async function handleUiControlRequest(req) {
         docker: () => openSection('docker', () => dockerDialog()),
         repo: () => openSection('repo', () => repoEditor()),
         monitoring: () => openMonitoringPage(),
-        settings: () => settingsDialog(),
+        journal: () => openSection('journal', () => journalDialog()),
+        integrations: () => settingsDialog('int'),
+        grants: () => settingsDialog('grants'),
+        settings: () => settingsDialog(tab),
         sessions: () => sessionsOverview(),
       };
       if (!map[sec]) return finish('error', 'Неизвестный раздел: ' + sec + '. Доступны: ' + Object.keys(map).join(', '));
       map[sec]();
-      return finish('ok', 'Открыт раздел: ' + sec);
+      return finish('ok', 'Открыт раздел: ' + sec + (tab ? ' (' + tab + ')' : ''));
     }
     if (action === 'open_files') {
       const alias = a.host ? resolveHostLoose(String(a.host).trim()) : undefined;
@@ -12210,6 +12848,286 @@ async function handleUiControlRequest(req) {
       if (!res || !res.ok) return finish('error', (res && res.reason) || 'Не удалось открыть файл ' + rel);
       return finish('ok', 'Открыт файл: ' + res.repo + '/' + rel + (a.line ? ':' + a.line : ''));
     }
+    if (action === 'edit_repo_file') {
+      const rel = String(a.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!rel || rel.split('/').includes('..')) return finish('error', 'Укажите безопасный относительный путь path');
+      if (!liveContext.editRepoFile) {
+        openSection('repo', () => repoEditor());
+        await new Promise((r) => setTimeout(r, 500));
+      }
+      if (!liveContext.editRepoFile) return finish('error', 'Редактор репозитория не открылся.');
+      const res = await liveContext.editRepoFile(a.repo || '', rel, { content: a.content, edits: a.edits, save: !!a.save, line: Number(a.line) || 0 });
+      if (!res || !res.ok) return finish('error', (res && res.reason) || 'Не удалось изменить файл ' + rel);
+      journal('UI-EDIT-REPO ' + res.repo + '/' + rel + (res.saved ? ' (saved)' : ' (unsaved)'));
+      return finish('ok', 'Правка в редакторе применена: ' + res.repo + '/' + rel + ':' + res.line + (res.saved ? ' (сохранено)' : ' (открыто в редакторе без сохранения, нажмите Ctrl+S)'));
+    }
+    if (action === 'set_theme') {
+      const patch = {};
+      if (a.theme !== undefined) {
+        const m = UC.matchThemeQuery(a.theme, DZ.THEME_LIST, DZ.CHARACTERS);
+        if (!m.ok) return finish('error', m.reason);
+        patch.theme = m.id;
+      }
+      if (a.accent !== undefined) {
+        const acc = String(a.accent).trim().toLowerCase();
+        if (!DZ.ACCENTS.some((x) => x.id === acc)) return finish('error', 'Неизвестный акцент: ' + acc + '. Доступны: ' + DZ.ACCENTS.map((x) => x.id).join(', '));
+        patch.accent = acc;
+      }
+      if (a.shape !== undefined) {
+        const sh = String(a.shape).trim().toLowerCase();
+        if (!DZ.SHAPES.some((x) => x.id === sh)) return finish('error', 'Неизвестная форма: ' + sh);
+        patch.shape = sh;
+      }
+      if (a.bgfx !== undefined) {
+        const bg = String(a.bgfx).trim().toLowerCase();
+        if (!DZ.BACKGROUNDS.some((x) => x.id === bg)) return finish('error', 'Неизвестный фон: ' + bg);
+        patch.bgfx = bg;
+      }
+      if (a.density !== undefined && ['auto', 'compact', 'spacious'].includes(String(a.density))) patch.density = String(a.density);
+      if (a.nav !== undefined && ['top', 'rail', 'side'].includes(String(a.nav))) patch.nav = String(a.nav);
+      if (a.panelOpacity !== undefined) patch.panelOpacity = Math.max(55, Math.min(98, Math.round(Number(a.panelOpacity) || 84)));
+      if (a.characterSound !== undefined) patch.characterSound = !!a.characterSound;
+      if (a.characterBackground !== undefined) patch.characterBackground = Math.max(0, Math.min(16, Math.round(Number(a.characterBackground) || 9)));
+      if (Array.isArray(a.modes)) {
+        const valid = new Set(DZ.MODES.map((m) => m.id));
+        patch.modes = [...new Set(['hosts', 'claude', ...a.modes.map(String).filter((x) => valid.has(x))])];
+      }
+      if (Object.keys(patch).length) setD(patch);
+      if (a.scale !== undefined) setScale(Number(a.scale));
+      if (patch.theme) { playDesignCue('preview'); syncWakeListener(); }
+      journal('UI-THEME ' + JSON.stringify({ ...patch, ...(a.scale !== undefined ? { scale: curScale() } : {}) }));
+      return finish('ok', 'Оформление обновлено: ' + JSON.stringify({ theme: D().theme, resolvedTheme: themeId(), accent: D().accent, shape: D().shape, bgfx: D().bgfx, scale: curScale() }));
+    }
+    if (action === 'set_setting') {
+      const raw = (a.settings && typeof a.settings === 'object') ? a.settings : (a.key ? { [String(a.key)]: a.value } : a);
+      const { patch, rejected } = UC.validateSettingsPatch(raw);
+      if (!Object.keys(patch).length) {
+        return finish('error', 'Нет допустимых настроек для изменения. Доступны: ' + Object.keys(UC.APP_SETTING_TYPES).join(', '));
+      }
+      if (patch.defaultProvider !== undefined) {
+        const provs = providers();
+        if (!provs[patch.defaultProvider]) return finish('error', 'Провайдер не найден: ' + patch.defaultProvider + '. Доступны: ' + Object.keys(provs).join(', '));
+      }
+      Object.assign(cfg(), patch);
+      save();
+      chrome();
+      journal('UI-SETTING ' + JSON.stringify(patch));
+      return finish('ok', 'Настройки обновлены: ' + JSON.stringify(patch) + (rejected.length ? ' (пропущены неизвестные поля: ' + rejected.join(', ') + ')' : ''));
+    }
+    if (action === 'get_voice') {
+      const vc = VO.normalizeVoiceConfig(cfg().voice);
+      const safe = { ...vc, hasGeminiKey: !!vc.geminiApiKey, hasOpenaiKey: !!vc.openaiApiKey };
+      delete safe.geminiApiKey;
+      delete safe.openaiApiKey;
+      return finish('ok', JSON.stringify(safe, null, 2));
+    }
+    if (action === 'set_voice') {
+      const cur = VO.normalizeVoiceConfig(cfg().voice);
+      const allowed = ['enabled', 'defaultGender', 'sttEngine', 'sttModel', 'sttLang', 'sttUrl', 'ttsEngine', 'ttsCloudMode', 'ttsUrl', 'ttsAutoSpeak', 'ttsRate', 'ttsVolume', 'ttsMaxChars', 'wakeWordEnabled', 'wakeWord', 'silenceMs', 'autoSubmit'];
+      const patch = {};
+      for (const k of allowed) {
+        if (Object.prototype.hasOwnProperty.call(a, k)) patch[k] = a[k];
+      }
+      const next = VO.normalizeVoiceConfig({ ...cur, ...patch });
+      cfg().voice = next;
+      save();
+      syncWakeListener();
+      return finish('ok', 'Настройки голоса обновлены: ' + JSON.stringify({ ttsEngine: next.ttsEngine, ttsCloudMode: next.ttsCloudMode, ttsAutoSpeak: next.ttsAutoSpeak, wakeWordEnabled: next.wakeWordEnabled, autoSubmit: next.autoSubmit }));
+    }
+    if (action === 'read_journal') {
+      const all = await readAuditEntries();
+      const filtered = UC.filterAuditEntries(all, a, maskLines);
+      return finish('ok', JSON.stringify({ total: all.length, returned: filtered.length, entries: filtered }, null, 2));
+    }
+    if (action === 'list_hosts') {
+      const q = String(a.query || '').trim().toLowerCase();
+      const limit = Math.max(1, Math.min(100, Number(a.limit) || 40));
+      const now = Date.now();
+      const out = [];
+      for (const [alias, h] of Object.entries(state.hosts || {})) {
+        const tags = h.tags || [];
+        const hay = [alias, h.hostName || '', h.user || '', ...(h.aliasNames || []), ...tags].join(' ').toLowerCase();
+        if (q && !hay.includes(q)) continue;
+        const g = BRK.findGrant(grants(), alias, now);
+        out.push({
+          alias,
+          hostName: h.hostName || '',
+          user: h.user || '',
+          tags,
+          granted: g ? { mode: g.mode, pattern: g.pattern, expires: g.expires ? new Date(g.expires).toISOString() : 'until revoked' } : null,
+        });
+        if (out.length >= limit) break;
+      }
+      return finish('ok', JSON.stringify({ total: Object.keys(state.hosts || {}).length, matched: out.length, hosts: out }, null, 2));
+    }
+    if (action === 'grant_host') {
+      const rawHost = String(a.host || '').trim();
+      if (!rawHost) return finish('error', 'Укажите host (имя хоста или маску)');
+      const isMask = /[*?]/.test(rawHost);
+      const pattern = isMask ? rawHost : (resolveHostLoose(rawHost) || rawHost);
+      if (a.revoke) {
+        const before = grants().length;
+        state.ui.grants = grants().filter((y) => y.pattern !== pattern && y.pattern !== rawHost);
+        if (grants().length === before) return finish('error', 'Активный доступ для ' + pattern + ' не найден');
+        save();
+        await publishGrants();
+        journal('REVOKE ' + pattern);
+        note('Доступ AI к ' + pattern + ' отозван.', 5000);
+        return finish('ok', 'Доступ к хосту отозван: ' + pattern);
+      }
+      if (!isMask && !state.hosts[pattern]) {
+        return finish('error', 'Хост не найден в inventory: ' + rawHost + '. Проверьте точное имя через ui_control list_hosts.');
+      }
+      const mode = String(a.mode || 'ro').toLowerCase() === 'rw' ? 'rw' : 'ro';
+      const minutes = a.minutes === 0 ? 0 : Math.max(5, Math.min(1440, Number(a.minutes) || 60));
+      const expires = minutes ? Date.now() + minutes * 60000 : 0;
+      const matchedHosts = isMask ? Object.keys(state.hosts || {}).filter((x) => SSH.matchesHostLine(x, [pattern])) : [pattern];
+      const prodHosts = matchedHosts.filter((x) => ((state.hosts[x] && state.hosts[x].tags) || []).includes('prod'));
+      const lines = [
+        'Хост / маска: ' + pattern + (isMask ? ' (совпадений: ' + matchedHosts.length + ')' : ''),
+        'Режим доступа: ' + (mode === 'rw' ? 'чтение и запись (rw)' : 'только чтение (ro)'),
+        'Срок действия: ' + (minutes ? minutes + ' мин.' : 'до отзыва вручную'),
+      ];
+      if (prodHosts.length) {
+        lines.push('ВНИМАНИЕ: затрагивает PROD-хосты (' + prodHosts.slice(0, 6).join(', ') + '). Изменяющие команды всё равно потребуют отдельного подтверждения.');
+      }
+      const ok = await confirmBox(prodHosts.length ? 'AI просит доступ к PROD-хосту' : 'AI просит доступ к хосту', lines, 'Выдать доступ');
+      if (!ok) {
+        journal('GRANT-REFUSED ' + pattern + ' ' + mode);
+        return finish('refused', 'Пользователь отклонил выдачу доступа к ' + pattern, { verdict: 'refused' });
+      }
+      state.ui.grants = grants().filter((y) => y.pattern !== pattern);
+      grants().push({ pattern, mode, expires, confirmEach: !!a.confirmEach });
+      save();
+      await publishGrants();
+      journal('GRANT ' + pattern + ' ' + mode + (minutes ? ' ' + minutes + 'm' : ''));
+      note('Выдан доступ AI к ' + pattern + ' (' + mode + ').', 5000);
+      return finish('ok', JSON.stringify({ granted: true, pattern, mode, expires: expires ? new Date(expires).toISOString() : 'until revoked', matchedHosts: matchedHosts.slice(0, 30) }));
+    }
+    if (action === 'manage_integration') {
+      const op = String(a.op || 'list').toLowerCase();
+      if (op === 'list') {
+        const items = IG.list(state);
+        const out = [];
+        for (const i of items) {
+          const has = await hasToken(intSecret(i.id)).catch(() => false);
+          out.push({ id: i.id, name: i.name, kind: i.kind, url: i.url, revoked: !!i.revoked, hasToken: !!has });
+        }
+        return finish('ok', JSON.stringify(out, null, 2));
+      }
+      if (op === 'open') {
+        settingsDialog('int');
+        return finish('ok', 'Открыт раздел настроек «Интеграции».');
+      }
+      const findItem = () => {
+        const q = String(a.id || a.name || '').trim().toLowerCase();
+        if (!q) return null;
+        return IG.list(state).find((i) => i.id.toLowerCase() === q || i.name.toLowerCase() === q) || IG.list(state).find((i) => i.name.toLowerCase().includes(q));
+      };
+      if (op === 'test') {
+        const item = findItem();
+        if (!item) return finish('error', 'Интеграция не найдена: ' + (a.id || a.name || ''));
+        const r = await testIntegration(item.id);
+        const who = r.json && (r.json.username || r.json.name || r.json.displayName || r.json.login);
+        return finish(r.ok ? 'ok' : 'error', r.ok ? 'Подключение успешно: ' + item.name + (who ? ' (' + who + ')' : '') : 'Ошибка подключения (' + (r.status || 0) + '): ' + (r.error || 'нет ответа'));
+      }
+      if (op === 'add') {
+        const kind = String(a.kind || '').trim().toLowerCase();
+        if (!IG.KINDS[kind]) return finish('error', 'Неизвестный тип интеграции: ' + kind + '. Доступны: ' + Object.keys(IG.KINDS).join(', '));
+        const url = String(a.url || IG.KINDS[kind].defaultUrl || '').trim();
+        if (!url) return finish('error', 'Укажите адрес url');
+        const hostPart = (() => { try { return new URL(/^https?:/i.test(url) ? url : 'https://' + url).host; } catch (e) { return ''; } })();
+        const name = String(a.name || (IG.KINDS[kind].title + (hostPart ? ' ' + hostPart : ''))).trim();
+        const ok = await confirmBox('AI просит добавить интеграцию', [
+          'Сервис: ' + IG.KINDS[kind].title,
+          'Название: ' + name,
+          'Адрес: ' + url,
+          'Токен доступа при необходимости вводится отдельно в защищённом окне Ops Deck.',
+        ], 'Добавить');
+        if (!ok) return finish('refused', 'Пользователь отклонил добавление интеграции', { verdict: 'refused' });
+        const added = IG.addIntegration(state, { kind, name, url });
+        if (!added || added.error) return finish('error', (added && added.error) || 'Не удалось добавить интеграцию');
+        save();
+        await publishIntegrations();
+        journal('INT-ADD ' + kind + ' ' + name + ' ' + url);
+        if (IG.KINDS[kind].tokenRequired) {
+          setTimeout(() => { setIntegrationToken(added.id).then((savedTok) => { if (savedTok) { save(); publishIntegrations(); } }).catch(() => {}); }, 80);
+        }
+        return finish('ok', 'Интеграция добавлена: ' + name + ' (' + IG.KINDS[kind].title + ', ' + url + ').' + (IG.KINDS[kind].tokenRequired ? ' Открыто окно ввода токена.' : ''));
+      }
+      if (op === 'remove') {
+        const item = findItem();
+        if (!item) return finish('error', 'Интеграция не найдена: ' + (a.id || a.name || ''));
+        const ok = await confirmBox('AI просит удалить интеграцию', [
+          'Название: ' + item.name,
+          'Сервис: ' + IG.KINDS[item.kind].title,
+          'Адрес: ' + item.url,
+          'Сохранённый токен и привязки будут удалены.',
+        ], 'Удалить');
+        if (!ok) return finish('refused', 'Пользователь отклонил удаление интеграции', { verdict: 'refused' });
+        await deleteToken(intSecret(item.id)).catch(() => {});
+        IG.removeIntegration(state, item.id);
+        save();
+        await publishIntegrations();
+        journal('INT-REMOVE ' + item.name);
+        return finish('ok', 'Интеграция удалена: ' + item.name);
+      }
+      return finish('error', 'Неизвестная операция manage_integration: ' + op + '. Доступны: list, test, add, remove, open');
+    }
+    if (action === 'read_file') {
+      const target = await resolveLocalTarget(a.path, a.repo);
+      if (!target.ok) return finish('error', target.reason);
+      const st = await desktop.fs.stat(target.full).catch(() => null);
+      if (!st) return finish('error', 'Файл не найден: ' + target.full);
+      if ((st.size || 0) > 1.5e6) return finish('error', 'Файл слишком большой для чтения (' + st.size + ' байт)');
+      const text = await desktop.fs.readFile(target.full, 'utf8');
+      if (text.includes('\0')) return finish('error', 'Бинарный файл нельзя прочитать как текст');
+      if (ED.isSecretFile(target.rel || baseName(target.full), text)) return finish('error', 'Файл содержит секреты и скрыт от AI');
+      const limit = Math.max(500, Math.min(24000, Number(a.maxChars) || 16000));
+      const masked = maskLines(text);
+      return finish('ok', JSON.stringify({ path: target.full, truncated: masked.length > limit, content: masked.slice(0, limit) }));
+    }
+    if (action === 'write_file') {
+      const target = await resolveLocalTarget(a.path, a.repo);
+      if (!target.ok) return finish('error', target.reason);
+      if (typeof a.content !== 'string') return finish('error', 'Передайте строковое содержимое content');
+      const content = a.content;
+      if (content.length > 500000) return finish('error', 'Слишком большой размер файла (макс. 500 КБ)');
+      const secs = ED.findSecrets(content);
+      if (secs.length && cfg().secretsBlock) {
+        return finish('error', 'Запись заблокирована настройкой secretsBlock: в содержимом найдены секреты (' + secs.length + ').');
+      }
+      const st = await desktop.fs.stat(target.full).catch(() => null);
+      const exists = !!st;
+      const linesArr = content.split(/\r?\n/);
+      const preview = linesArr.slice(0, 12).map((l) => maskLines(l).slice(0, 120)).join('\n') + (linesArr.length > 12 ? '\n… (ещё ' + (linesArr.length - 12) + ' строк)' : '');
+      const boxLines = [
+        'Путь: ' + target.full,
+        (exists ? 'Действие: перезапись существующего файла' : 'Действие: создание нового файла') + ' (' + content.length + ' симв., ' + linesArr.length + ' строк)',
+      ];
+      if (secs.length) boxLines.push('Предупреждение: в тексте найдены строки, похожие на секреты (' + secs.length + ').');
+      boxLines.push(preview || '(пустой файл)');
+      const ok = await confirmBox(exists ? 'AI просит перезаписать файл' : 'AI просит создать файл', boxLines, exists ? 'Перезаписать' : 'Создать файл');
+      if (!ok) {
+        journal('UI-WRITE-REFUSED ' + target.full);
+        return finish('refused', 'Пользователь отклонил запись файла ' + target.full, { verdict: 'refused' });
+      }
+      if (a.createDirs !== false) {
+        const parent = dirName(target.full);
+        if (parent) await desktop.fs.mkdir(parent, { recursive: true }).catch(() => {});
+      }
+      await desktop.fs.writeFile(target.full, content, 'utf8');
+      journal((exists ? 'UI-WRITE ' : 'UI-CREATE ') + target.full);
+      note((exists ? 'Файл обновлён: ' : 'Файл создан: ') + baseName(target.full), 5000);
+      if (a.openInEditor && target.repoRoot && target.rel) {
+        if (!liveContext.openRepoFile) {
+          openSection('repo', () => repoEditor());
+          await new Promise((r) => setTimeout(r, 400));
+        }
+        if (liveContext.openRepoFile) await liveContext.openRepoFile(target.repoRoot, target.rel, 1).catch(() => {});
+      }
+      return finish('ok', (exists ? 'Файл перезаписан: ' : 'Файл создан: ') + target.full + ' (' + content.length + ' симв.)');
+    }
     if (action === 'prepare_ansible') {
       const preset = {};
       if (a.repo) preset.repoPath = String(a.repo);
@@ -12220,8 +13138,9 @@ async function handleUiControlRequest(req) {
       if (a.skip_tags) preset.skipTags = Array.isArray(a.skip_tags) ? a.skip_tags : [String(a.skip_tags)];
       if (a.extra_vars && typeof a.extra_vars === 'object') preset.extraVars = a.extra_vars;
       if (a.mode) preset.mode = String(a.mode);
+      if (a.autoStart && ['check', 'checkdiff', 'run'].includes(String(a.autoStart))) preset.autoStart = String(a.autoStart);
       openSection('ansible', () => ansibleDialog(preset));
-      return finish('ok', 'Открыто окно Ansible с подготовленными параметрами (запуск НЕ выполнен).');
+      return finish('ok', preset.autoStart ? 'Открыто окно Ansible и инициирован запуск (' + preset.autoStart + ', с проверками и подтверждением Ops Deck).' : 'Открыто окно Ansible с подготовленными параметрами (запуск НЕ выполнен).');
     }
     return finish('error', 'Неизвестное действие ui_control: ' + action);
   } catch (e) {
@@ -12365,26 +13284,29 @@ async function pollBroker() {
   if (brokerPollBusy || !state.ui.brokerOn) return;
   brokerPollBusy = true;
   try {
-    const files = (await desktop.fs.readdir(BROKER + '/requests').catch(() => []))
-      .filter((f) => f.isFile && f.name.endsWith('.json') && !brokerInFlight.has(f.name));
+    const dirs = [BROKER + '/requests-ui', BROKER + '/requests'];
     const batch = [];
-    for (const f of files) {
-      brokerInFlight.add(f.name);
-      const path = BROKER + '/requests/' + f.name;
-      let req = null;
-      try { req = JSON.parse(await desktop.fs.readFile(path, 'utf8')); } catch (e) { /* incomplete write, retry next tick */ }
-      if (req) {
-        await desktop.fs.rm(path, { force: true }).catch(() => {});
-        batch.push({ name: f.name, req });
-      } else {
-        brokerInFlight.delete(f.name);
+    for (const dir of dirs) {
+      const files = (await desktop.fs.readdir(dir).catch(() => []))
+        .filter((f) => f.isFile && f.name.endsWith('.json') && !brokerInFlight.has(dir + '/' + f.name));
+      for (const f of files) {
+        const key = dir + '/' + f.name;
+        brokerInFlight.add(key);
+        let req = null;
+        try { req = JSON.parse(await desktop.fs.readFile(key, 'utf8')); } catch (e) { /* incomplete write, retry next tick */ }
+        if (req) {
+          await desktop.fs.rm(key, { force: true }).catch(() => {});
+          batch.push({ key, req });
+        } else {
+          brokerInFlight.delete(key);
+        }
       }
     }
     batch.sort((a, b) => (Number(a.req.ts) || 0) - (Number(b.req.ts) || 0));
     for (const item of batch) {
       handleRequestObj(item.req)
         .catch((e) => dbgLog('broker', 'request error: ' + ((e && e.message) || e)))
-        .finally(() => brokerInFlight.delete(item.name));
+        .finally(() => brokerInFlight.delete(item.key));
     }
   } finally { brokerPollBusy = false; }
 }
@@ -13621,6 +14543,7 @@ async function settingsDialog(startSection) {
     ['Доступ и безопасность', 'shield', [['grants', 'Доступ Claude к хостам', 'доступ брокер хост права'], ['security', 'Защита данных', 'секреты пароли токены редактор логи маска'], ['perms', 'Разрешения приложения', 'разрешения полный доступ уведомления']]],
     ['Интеграции', 'plug', [['int', 'Подключения', 'jira gitlab github токен'], ['worklog', 'Сводка времени', 'ворклог время tempo']]],
     ['Уведомления', 'bell', [['notify', 'Уведомления', 'уведомления claude ждёт ответа завершил']]],
+    ['Голос', 'sparkle', [['voice', 'Голос и озвучка', 'голос микрофон whisper piper tts озвучка stt cpu gpu']]],
     ...(desktop.shell ? [['Система', 'monitor', [['system', 'Трей, ссылки и запуск', 'трей значок горячая клавиша автозапуск при входе ссылки opsdeck протокол сон jump list секреты шифрование падения отчёт']]]] : []),
     ['Дополнительно', 'dots', [['general', 'Обновления и первый запуск', 'обновление версия мастер'], ['hosts', 'Импорт и ssh-конфиг', 'импорт ssh config inventory securecrt putty журнал'], ['vscode', 'VS Code', 'vscode remote'], ['components', 'Компоненты', 'git docker ansible установка'], ['about', 'О приложении', 'версия репозиторий']]],
   ];
@@ -13745,6 +14668,132 @@ async function settingsDialog(startSection) {
         head('Уведомления', 'Только для сессий Claude. Хосты и обычные терминалы не уведомляют.');
         toggleRow(pane, 'Уведомления Claude', 'Системное уведомление, когда окно не в фокусе, и заметка в приложении, если открыта другая вкладка. В заголовке окна и на кнопке «Сессии» видно число сессий, которые ждут вас.', () => cfg().notify !== false, (v) => { cfg().notify = v; if (v) { try { Notification.requestPermission(); } catch (e) { /* ignore */ } } });
         toggleRow(pane, 'Сообщать о завершении ответа', 'Выключите, чтобы убрать «Claude закончил и ждёт ввода». Запросы подтверждения и сообщения о закрытии сессии останутся при включённых уведомлениях Claude.', () => cfg().notifyCompletion !== false, (v) => { cfg().notifyCompletion = v; });
+      } else if (key === 'voice') {
+        const vc = VO.normalizeVoiceConfig(cfg().voice);
+        const saveVoice = (next) => { cfg().voice = VO.normalizeVoiceConfig(next); save(); };
+        head('Голос и озвучка', 'Локальный ввод и озвучка ответов на Windows, Linux и macOS без расхода токенов LLM.');
+        toggleRow(pane, 'Включить голосовой режим', 'Позволяет диктовать команды и озвучивать ответы локальными движками.', () => vc.enabled, (v) => { saveVoice({ ...vc, enabled: v }); show(cur); });
+        toggleRow(pane, 'Автоматически озвучивать готовые ответы', 'Только чистый текст без ANSI-кодов, блоков кода и длинных логов.', () => vc.ttsAutoSpeak, (v) => { saveVoice({ ...vc, ttsAutoSpeak: v }); });
+        choice('Профиль производительности', VO.PROFILES.map((p) => [p.id, p.name, p.hint]), '', (id) => { saveVoice(VO.applyProfile(vc, id)); note('Применён профиль: ' + (VO.PROFILES.find((x) => x.id === id) || {}).name, 3000); }, 'Выберите готовый набор под офисный ноутбук без видеокарты или под GPU.');
+        choice('Обычные скины: голос по умолчанию', [['female', 'Женский', 'SvetlanaNeural / системный'], ['male', 'Мужской', 'DmitryNeural / системный']], vc.defaultGender, (v) => { saveVoice({ ...vc, defaultGender: v }); });
+        choice('Распознавание речи (STT)', [['http', 'Локальный HTTP', 'voice-server.py / faster-whisper'], ['whisper', 'whisper.cpp', 'один бинарник, работает на CPU'], ['faster-whisper', 'faster-whisper', 'Python, быстро на CPU int8 и GPU']], vc.sttEngine, (v) => { saveVoice({ ...vc, sttEngine: v }); });
+        const sttRow = el('div', 'bar'); sttRow.style.flexWrap = 'wrap';
+        const mSel = el('select'); for (const m of ['tiny', 'base', 'small', 'medium', 'large-v3']) { const o = el('option', '', m); o.value = m; mSel.appendChild(o); } mSel.value = vc.sttModel; mSel.onchange = () => saveVoice({ ...vc, sttModel: mSel.value });
+        const lSel = el('select'); for (const [lv, lt] of [['ru', 'Русский'], ['en', 'English'], ['auto', 'Авто']]) { const o = el('option', '', lt); o.value = lv; lSel.appendChild(o); } lSel.value = vc.sttLang; lSel.onchange = () => saveVoice({ ...vc, sttLang: lSel.value });
+        const sttIn = el('input'); sttIn.style.flex = '1'; sttIn.placeholder = vc.sttEngine === 'http' ? VO.DEFAULT_VOICE_URL + '/v1/audio/transcriptions' : 'Путь к бинарнику (необязательно)'; sttIn.value = vc.sttEngine === 'http' ? vc.sttUrl : vc.sttBin;
+        sttIn.onchange = () => saveVoice(vc.sttEngine === 'http' ? { ...vc, sttUrl: sttIn.value } : { ...vc, sttBin: sttIn.value });
+        sttRow.append(mSel, lSel, sttIn); pane.appendChild(sttRow);
+        const micRow = el('div', 'bar'); micRow.style.flexWrap = 'wrap';
+        const micSel = el('select'); micSel.style.flex = '1';
+        const defOpt = el('option', '', 'Микрофон по умолчанию'); defOpt.value = ''; micSel.appendChild(defOpt);
+        micSel.value = vc.micDeviceId || '';
+        micSel.onchange = () => { saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), micDeviceId: micSel.value }); stopWakeListener(); syncWakeListener(); };
+        if (navigator.mediaDevices && navigator.mediaDevices.enumerateDevices) {
+          navigator.mediaDevices.enumerateDevices().then((ds) => {
+            for (const d of ds.filter((x) => x.kind === 'audioinput')) {
+              const o = el('option', '', d.label || ('Микрофон ' + d.deviceId.slice(0, 8)));
+              o.value = d.deviceId;
+              micSel.appendChild(o);
+            }
+            micSel.value = VO.normalizeVoiceConfig(cfg().voice).micDeviceId || '';
+          }).catch(() => {});
+        }
+        micRow.append(el('span', 'n', 'Микрофон'), micSel, el('span', 'n', 'Кнопка 🎤 или Ctrl+Shift+M'));
+        pane.appendChild(micRow);
+        toggleRow(pane, 'Постоянное прослушивание (по имени)', 'Слушает микрофон локально и активируется, когда вы называете персонажа по имени (или слово ниже). Запись останавливается после паузы тишины.', () => vc.wakeWordEnabled, (v) => { saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), wakeWordEnabled: v }); syncWakeListener(); });
+        const wakeRow = el('div', 'bar'); wakeRow.style.flexWrap = 'wrap';
+        const wakeIn = el('input'); wakeIn.style.flex = '1'; wakeIn.placeholder = 'Слово активации (пусто = имя текущего персонажа, напр. Макима)'; wakeIn.value = vc.wakeWord || '';
+        wakeIn.onchange = () => saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), wakeWord: wakeIn.value });
+        const silIn = el('input'); silIn.type = 'range'; silIn.min = '1000'; silIn.max = '5000'; silIn.step = '250'; silIn.value = String(vc.silenceMs || 1500);
+        const silLbl = el('span', 'n', 'Тишина: ' + ((vc.silenceMs || 1500) / 1000).toFixed(2) + ' с');
+        silIn.oninput = () => { silLbl.textContent = 'Тишина: ' + (Number(silIn.value) / 1000).toFixed(2) + ' с'; saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), silenceMs: Number(silIn.value) }); };
+        wakeRow.append(wakeIn, silLbl, silIn); pane.appendChild(wakeRow);
+        toggleRow(pane, 'Автоотправка Enter для голосовых команд', 'После распознавания сразу отправляет сообщение (включайте для hands-free режима).', () => vc.autoSubmit !== false, (v) => { saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), autoSubmit: v }); });
+        choice('Озвучка ответов (TTS)', [['system', 'Системный голос', 'встроен в ОС, без установки'], ['http', 'Локальный HTTP', 'voice-server.py (edge-tts + F5-TTS)'], ['piper', 'Piper TTS', 'лёгкий оффлайн на CPU, .onnx на голос']], vc.ttsEngine, (v) => { saveVoice({ ...vc, ttsEngine: v }); });
+        choice('Провайдер TTS (для HTTP)', [['local', 'Только локально', '0 токенов: F5-TTS / edge-tts'], ['auto', 'Авто по окну AI', 'Gemini → Google, Codex → OpenAI, Claude/GLM → локально'], ['gemini', 'Google AI Studio', 'Gemini TTS (нужен GEMINI_API_KEY)'], ['openai', 'OpenAI TTS', 'gpt-4o-mini-tts (нужен OPENAI_API_KEY)']], vc.ttsCloudMode, (v) => { saveVoice({ ...vc, ttsCloudMode: v }); });
+        const keyRow = (labelText, field, url, linkText) => {
+          const r = el('div', 'bar'); r.style.flexWrap = 'wrap';
+          const inp = el('input'); inp.type = 'password'; inp.style.flex = '1'; inp.style.minWidth = '200px';
+          inp.placeholder = labelText + ' (необязательно, если задан в env)';
+          inp.value = (VO.normalizeVoiceConfig(cfg().voice)[field]) || '';
+          inp.onchange = () => saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), [field]: inp.value.trim() });
+          const openBtn = el('button', 'btn small', linkText);
+          openBtn.onclick = () => openUrl(url);
+          r.append(el('span', 'n', labelText), inp, openBtn);
+          pane.appendChild(r);
+        };
+        keyRow('GEMINI_API_KEY', 'geminiApiKey', 'https://aistudio.google.com/apikey', 'Открыть AI Studio');
+        keyRow('OPENAI_API_KEY', 'openaiApiKey', 'https://platform.openai.com/api-keys', 'Открыть OpenAI Keys');
+        const ttsRow = el('div', 'bar'); ttsRow.style.flexWrap = 'wrap';
+        const ttsIn = el('input'); ttsIn.style.flex = '1'; ttsIn.placeholder = vc.ttsEngine === 'http' ? VO.DEFAULT_VOICE_URL + '/v1/audio/speech' : 'Путь к бинарнику piper (необязательно)'; ttsIn.value = vc.ttsEngine === 'http' ? vc.ttsUrl : vc.ttsBin;
+        ttsIn.onchange = () => saveVoice(vc.ttsEngine === 'http' ? { ...vc, ttsUrl: ttsIn.value } : { ...vc, ttsBin: ttsIn.value });
+        const healthBtn = el('button', 'btn small', 'Проверить сервер');
+        healthBtn.onclick = async () => {
+          const base = (VO.normalizeVoiceConfig(cfg().voice).ttsUrl || VO.DEFAULT_VOICE_URL).replace(/\/v1\/audio\/speech\/?$/, '');
+          try {
+            const r = await fetch(base + '/health');
+            const j = await r.json();
+            note('Голосовой сервер ОК · F5: ' + (j.f5_tts ? 'да' : 'нет') + ' · edge-tts: ' + (j.edge_tts ? 'да' : 'нет') + ' · референсы: ' + ((j.refs || []).join(', ') || 'нет'), 8000);
+          } catch (e) { note('Локальный голосовой сервер не запущен (' + base + '): запустите scripts/voice-server.py', 8000); }
+        };
+        const rateIn = el('input'); rateIn.type = 'range'; rateIn.min = '0.5'; rateIn.max = '2'; rateIn.step = '0.1'; rateIn.value = String(vc.ttsRate); rateIn.title = 'Скорость: ' + vc.ttsRate;
+        rateIn.oninput = () => { rateIn.title = 'Скорость: ' + rateIn.value; saveVoice({ ...vc, ttsRate: Number(rateIn.value) }); };
+        const volIn = el('input'); volIn.type = 'range'; volIn.min = '0'; volIn.max = '1'; volIn.step = '0.05'; volIn.value = String(vc.ttsVolume); volIn.title = 'Громкость: ' + Math.round(vc.ttsVolume * 100) + '%';
+        volIn.oninput = () => { volIn.title = 'Громкость: ' + Math.round(Number(volIn.value) * 100) + '%'; saveVoice({ ...vc, ttsVolume: Number(volIn.value) }); };
+        ttsRow.append(ttsIn, healthBtn, el('span', 'n', 'Скорость'), rateIn, el('span', 'n', 'Громкость'), volIn); pane.appendChild(ttsRow);
+        pane.appendChild(el('div', '', 'Голоса персонажей Anime')).style.cssText = 'font-weight:600;margin-top:10px';
+        pane.appendChild(el('div', 'sub', 'Для обычных скинов используется выбор «Женский / Мужской» выше. Для персонажей ниже в режиме HTTP автоматически берутся референсы из ~/.ops-deck/voice/refs (F5-TTS).'));
+        const charNames = { default: 'Обычный скин (по умолчанию)', ...(DZ.CHARACTERS || {}) };
+        for (const id of VO.CHARACTER_IDS) {
+          const row = el('div', 'set-item');
+          const lbl = el('div', 't'); lbl.appendChild(el('div', '', charNames[id] || id));
+          const inp = el('input'); inp.style.cssText = 'flex:1;min-width:180px'; inp.placeholder = id === 'default' ? vc.defaultGender : id;
+          inp.value = (vc.voices && vc.voices[id]) || '';
+          inp.onchange = () => { const nv = { ...(cfg().voice ? VO.normalizeVoiceConfig(cfg().voice).voices : vc.voices) }; if (inp.value.trim()) nv[id] = inp.value.trim(); else delete nv[id]; saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), voices: nv }); };
+          const tb = el('button', 'btn small', 'Тест');
+          tb.onclick = async () => {
+            const curVc = VO.normalizeVoiceConfig(cfg().voice);
+            const sample = VO.cleanForSpeech('Привет. Я проверила сервер prod-web-01, нагрузка в норме, контейнер nginx работает.', curVc.ttsMaxChars, { phonetic: curVc.ttsEngine === 'http' });
+            const picked = VO.voiceForCharacter(curVc, id);
+            const speakSys = () => {
+              if (!window.speechSynthesis) return note('Системная озвучка недоступна.', 5000);
+              window.speechSynthesis.cancel();
+              const u = new SpeechSynthesisUtterance(sample);
+              u.lang = curVc.sttLang === 'en' ? 'en-US' : 'ru-RU';
+              u.rate = curVc.ttsRate; u.volume = curVc.ttsVolume;
+              const vs = window.speechSynthesis.getVoices();
+              const m = vs.find((x) => picked && (x.name.toLowerCase().includes(picked.toLowerCase()) || x.voiceURI.toLowerCase().includes(picked.toLowerCase())));
+              if (m) u.voice = m; else { const ru = vs.find((x) => /^ru/i.test(x.lang)); if (ru) u.voice = ru; }
+              window.speechSynthesis.speak(u);
+              note('Озвучиваю через системный голос' + (u.voice ? ': ' + u.voice.name : '') + '.', 4000);
+            };
+            if (curVc.ttsEngine === 'system') {
+              try { speakSys(); } catch (e) { note('Ошибка озвучки: ' + e.message, 6000); }
+            } else if (curVc.ttsEngine === 'http') {
+              if (!curVc.ttsUrl) return note('Укажите адрес локального HTTP TTS сервера.', 5000);
+              try {
+                const cli = (dockTab && dockTab.cli) || (activeTab && activeTab.cli) || '';
+                const backend = VO.resolveTtsBackend(curVc, cli);
+                note('Генерирую голос «' + picked + '» (' + backend + ')…', 3000);
+                const apiKey = backend === 'gemini' ? curVc.geminiApiKey : backend === 'openai' ? curVc.openaiApiKey : '';
+                const payload = { input: sample, voice: picked, speed: curVc.ttsRate, backend };
+                if (apiKey && /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(curVc.ttsUrl)) payload.apiKey = apiKey;
+                const res = await fetch(curVc.ttsUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
+                if (!res.ok) throw new Error('HTTP ' + res.status);
+                const blob = await res.blob();
+                const url = URL.createObjectURL(blob);
+                const audio = new Audio(url); audio.volume = curVc.ttsVolume; audio.onended = () => URL.revokeObjectURL(url);
+                await audio.play();
+              } catch (e) {
+                note('HTTP TTS недоступен (' + e.message + '), переключаюсь на системный голос.', 6000);
+                try { speakSys(); } catch { /* ignore */ }
+              }
+            } else {
+              note('Для теста Piper укажите бинарник piper и путь к .onnx.', 6000);
+            }
+          };
+          row.append(lbl, inp, tb); pane.appendChild(row);
+        }
       } else if (key === 'system') {
         head('Трей, ссылки и запуск', 'Как Ops Deck встроен в систему: значок в трее, горячая клавиша, автозапуск, ссылки opsdeck://.');
         embedded(() => systemSettings(pane));
@@ -14325,8 +15374,10 @@ function chrome() {
     bg.title = 'Активные разрешения AI: ' + gSum.total + ' (хосты: ' + gSum.hostCount + ', запомненные: ' + gSum.rememberedCount + '). Нажмите, чтобы открыть журнал аудита или отозвать все.';
     bg.classList.toggle('on', gSum.total > 0);
   }
-  set('b-dock', 'sparkle', 'Claude рядом'); set('b-scripts', 'scroll', 'Скрипты'); set('b-menu', 'dots', 'Меню'); set('b-k', 'search', 'Поиск', '<kbd>Ctrl K</kbd>');
+  set('b-dock', 'sparkle', assistantBtnLabel()); set('b-scripts', 'scroll', 'Скрипты'); set('b-menu', 'dots', 'Меню'); set('b-k', 'search', 'Поиск', '<kbd>Ctrl K</kbd>');
   set('b-settings', 'gear', ''); set('b-shot', 'camera', ''); set('b-file', 'clip', '');
+  paintMicBtn(!!voiceRec);
+  const bsp = $('b-speak'); if (bsp) { bsp.textContent = '🔊'; bsp.title = 'Озвучить последний ответ AI'; }
   $('st2').textContent = 'Ops Deck ' + APP_VERSION;
 }
 function playDesignCue(event) {
@@ -14496,8 +15547,8 @@ async function main() {
     $('s-sort').onchange = () => { state.ui.sessionSort = $('s-sort').value; save(); renderSessions(); };
   }
   if ($('s-pin')) $('s-pin').onclick = () => { $('s-pin').classList.toggle('on'); renderSessions(); };
-  if (state.ui.brokerOn) { syncBrokerMcp(); publishGrants(); setInterval(pollBroker, 800); }
-  window.addEventListener('ops-broker-on', () => setInterval(pollBroker, 800), { once: true });
+  if (state.ui.brokerOn) { syncBrokerMcp(); publishGrants(); setInterval(pollBroker, 100); }
+  window.addEventListener('ops-broker-on', () => setInterval(pollBroker, 100), { once: true });
   $('b-claude').onclick = () => openClaude(defaultProviderId());
   $('b-claude-more').onclick = claudeMoreMenu;
   if ($('b-model')) $('b-model').onclick = () => openModelMenu(activeTab);
@@ -14506,6 +15557,12 @@ async function main() {
   if ($('b-grants')) $('b-grants').onclick = () => actionJournal();
   setInterval(notifyTick, 1500);
   $('b-newhost').onclick = () => addHostDialog(null);
+  if ($('b-mic')) $('b-mic').onclick = () => toggleVoiceInput();
+  if ($('b-speak')) $('b-speak').onclick = () => speakLatestReply(null, true);
+  setTimeout(() => syncWakeListener(), 1500);
+  window.addEventListener('keydown', (e) => {
+    if (e.ctrlKey && e.shiftKey && e.key.toLowerCase() === 'm') { e.preventDefault(); toggleVoiceInput(); }
+  });
   $('b-hostmenu').onclick = () => desktop.Menu.popup([
     { label: 'Новый хост…', click: () => addHostDialog(null) },
     { label: 'Новая папка', click: () => newFolder(null) },

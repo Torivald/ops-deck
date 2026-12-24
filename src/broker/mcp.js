@@ -9,14 +9,53 @@ const crypto = require('crypto');
 
 const DIR = process.env.OPS_DECK_BROKER_DIR || path.join(os.homedir(), '.ops-deck', 'broker');
 const REQ = path.join(DIR, 'requests');
+const REQ_UI = path.join(DIR, 'requests-ui');
 const RES = path.join(DIR, 'responses');
 const WAIT_MS = Number(process.env.OPS_DECK_BROKER_WAIT_MS || 300000);
 fs.mkdirSync(REQ, { recursive: true });
+fs.mkdirSync(REQ_UI, { recursive: true });
 fs.mkdirSync(RES, { recursive: true });
 
 const send = (o) => process.stdout.write(JSON.stringify(o) + '\n');
 const text = (t, isError) => ({ content: [{ type: 'text', text: t }], isError: !!isError });
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function waitForResponse(resFile, reqFile, until) {
+  const tryRead = () => {
+    if (!fs.existsSync(resFile)) return null;
+    try { return JSON.parse(fs.readFileSync(resFile, 'utf8')); } catch (e) { return null; }
+  };
+  let r = tryRead();
+  if (r) {
+    try { fs.unlinkSync(resFile); } catch (e) { /* ignore */ }
+    try { fs.unlinkSync(reqFile); } catch (e) { /* ignore */ }
+    return r;
+  }
+  return new Promise((resolve) => {
+    let done = false;
+    let watcher = null;
+    let timer = null;
+    const finish = (val) => {
+      if (done) return;
+      done = true;
+      if (watcher) { try { watcher.close(); } catch (e) { /* ignore */ } }
+      if (timer) clearInterval(timer);
+      try { fs.unlinkSync(resFile); } catch (e) { /* ignore */ }
+      try { fs.unlinkSync(reqFile); } catch (e) { /* ignore */ }
+      resolve(val);
+    };
+    const check = () => {
+      const parsed = tryRead();
+      if (parsed) return finish(parsed);
+      if (Date.now() >= until) return finish(null);
+    };
+    try {
+      watcher = fs.watch(RES, () => check());
+    } catch (e) { /* fallback to fast interval */ }
+    timer = setInterval(check, 40);
+    check();
+  });
+}
 
 const TOOLS = [
   {
@@ -98,11 +137,34 @@ const TOOLS = [
   },
   {
     name: 'ui_control',
-    description: 'Control the Ops Deck desktop UI on behalf of the user (safe navigation and preparation only, never executes destructive actions or runs playbooks). Actions: open_ssh{host}, open_section{section}, open_files{host?}, open_repo_file{repo?,path,line?}, prepare_ansible{repo?,playbook?,inventory?,limit?,tags?,skip_tags?,extra_vars?,mode?}.',
+    description: 'Full control over the Ops Deck desktop app on behalf of the user. Safe reads & UI changes apply immediately; sensitive actions (write_file, edit_repo_file with save, grant_host, manage_integration add/remove, any non-readonly or prod terminal_send, ansible run) ask the user in an Ops Deck confirmation dialog. Actions: get_app_state{}, open_ssh{host}, terminal_send{host?,text?,ctrlC?,enter?,description?} (sends ANY command or interactive input directly into an open SSH or local terminal tab), open_assistant{character?,dock?,cwd?}, open_section{section,tab?}, open_files{host?}, open_repo_file{repo?,path,line?}, edit_repo_file{repo?,path,content?,edits?:[{find,replace}],save?,line?} (opens file in Monaco Repo editor and applies live edits on screen), prepare_ansible{repo?,playbook?,inventory?,limit?,tags?,skip_tags?,extra_vars?,mode?,autoStart?:check|checkdiff|run}, set_theme{theme?,accent?,shape?,bgfx?,density?,nav?,scale?,panelOpacity?,characterSound?,characterBackground?,modes?}, set_setting{settings:{notify?,notifyCompletion?,secretsBlock?,logMask?,updateCheck?,worktreeAlways?,claudeLocalDocker?,strictAnsible?,trimOnSave?,defaultProvider?}}, get_voice{}, set_voice{enabled?,ttsAutoSpeak?,ttsCloudMode?,ttsEngine?,sttEngine?,defaultGender?,wakeWordEnabled?,wakeWord?,silenceMs?,autoSubmit?,ttsRate?,ttsVolume?,ttsMaxChars?}, read_journal{query?,category?,target?,status?,limit?}, list_hosts{query?,limit?}, grant_host{host,mode?,minutes?,confirmEach?,revoke?}, manage_integration{op:list|test|add|remove|open,kind?,name?,url?,id?}, write_file{path,content,repo?,createDirs?,openInEditor?}, read_file{path,repo?,maxChars?}.',
     inputSchema: {
       type: 'object',
       properties: {
-        action: { type: 'string', enum: ['open_ssh', 'open_section', 'open_files', 'open_repo_file', 'prepare_ansible'] },
+        action: {
+          type: 'string',
+          enum: [
+            'get_app_state',
+            'open_ssh',
+            'terminal_send',
+            'open_assistant',
+            'open_section',
+            'open_files',
+            'open_repo_file',
+            'edit_repo_file',
+            'prepare_ansible',
+            'set_theme',
+            'set_setting',
+            'get_voice',
+            'set_voice',
+            'read_journal',
+            'list_hosts',
+            'grant_host',
+            'manage_integration',
+            'write_file',
+            'read_file',
+          ],
+        },
         args: { type: 'object', additionalProperties: true },
       },
       required: ['action'],
@@ -113,21 +175,14 @@ const TOOLS = [
 
 async function integrationCall(params, provider = 'gitlab', kind = 'integration') {
   const id = crypto.randomUUID();
-  const tmp = path.join(REQ, id + '.tmp');
+  const reqDir = (kind === 'ui_control' || kind === 'active_context') ? REQ_UI : REQ;
+  const tmp = path.join(reqDir, id + '.tmp');
+  const reqFile = path.join(reqDir, id + '.json');
   fs.writeFileSync(tmp, JSON.stringify({ id, kind, provider, host: params.host, action: params.action, integration: params.integration, args: params.args || {}, cwd: process.cwd(), aiProvider: process.env.OPS_DECK_PROVIDER || '', session: process.env.OPS_DECK_SESSION || '', ts: Date.now() }));
-  fs.renameSync(tmp, path.join(REQ, id + '.json'));
+  fs.renameSync(tmp, reqFile);
   const resFile = path.join(RES, id + '.json');
-  const until = Date.now() + WAIT_MS;
-  while (Date.now() < until) {
-    if (fs.existsSync(resFile)) {
-      let r; try { r = JSON.parse(fs.readFileSync(resFile, 'utf8')); } catch (e) { await sleep(100); continue; }
-      try { fs.unlinkSync(resFile); } catch (e) { /* ignore */ }
-      try { fs.unlinkSync(path.join(REQ, id + '.json')); } catch (e) { /* ignore */ }
-      return r.status === 'ok' ? text(r.stdout || '') : text(`${r.status}: ${r.reason || ''}`, true);
-    }
-    await sleep(300);
-  }
-  try { fs.unlinkSync(path.join(REQ, id + '.json')); } catch (e) { /* ignore */ }
+  const r = await waitForResponse(resFile, reqFile, Date.now() + WAIT_MS);
+  if (r) return r.status === 'ok' ? text(r.stdout || '') : text(`${r.status}: ${r.reason || ''}`, true);
   return text('timeout: the Ops Deck app did not answer (is it open? did the user confirm?)', true);
 }
 function integrationList() {
@@ -141,23 +196,17 @@ async function hostRun(args) {
   if (!host || !command) return text('host and command are required', true);
   const id = crypto.randomUUID();
   const tmp = path.join(REQ, id + '.tmp');
+  const reqFile = path.join(REQ, id + '.json');
   const payload = { id, host, command, cwd: process.cwd(), aiProvider: process.env.OPS_DECK_PROVIDER || '', session: process.env.OPS_DECK_SESSION || '', ts: Date.now() };
   if (description) payload.description = description;
   fs.writeFileSync(tmp, JSON.stringify(payload));
-  fs.renameSync(tmp, path.join(REQ, id + '.json'));
+  fs.renameSync(tmp, reqFile);
   const resFile = path.join(RES, id + '.json');
-  const until = Date.now() + WAIT_MS;
-  while (Date.now() < until) {
-    if (fs.existsSync(resFile)) {
-      let r; try { r = JSON.parse(fs.readFileSync(resFile, 'utf8')); } catch (e) { await sleep(100); continue; }
-      try { fs.unlinkSync(resFile); } catch (e) { /* ignore */ }
-      try { fs.unlinkSync(path.join(REQ, id + '.json')); } catch (e) { /* the app may have removed it already */ }
-      if (r.status === 'ok') return text(`exit ${r.code}\n--- stdout ---\n${r.stdout || ''}\n--- stderr ---\n${r.stderr || ''}`, r.code !== 0);
-      return text(`${r.status}: ${r.reason || ''}`, true);
-    }
-    await sleep(300);
+  const r = await waitForResponse(resFile, reqFile, Date.now() + WAIT_MS);
+  if (r) {
+    if (r.status === 'ok') return text(`exit ${r.code}\n--- stdout ---\n${r.stdout || ''}\n--- stderr ---\n${r.stderr || ''}`, r.code !== 0);
+    return text(`${r.status}: ${r.reason || ''}`, true);
   }
-  try { fs.unlinkSync(path.join(REQ, id + '.json')); } catch (e) { /* ignore */ }
   return text('timeout: the Ops Deck app did not answer (is it open? did the user confirm?)', true);
 }
 
