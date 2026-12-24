@@ -96,6 +96,7 @@ const desktop = {
   },
   notification: { show: (n) => call('notify', n), close: (o) => call('notify:close', o) },
   clipboard: {
+    readText: (type) => call('clipboard:readText', type),
     writeText: (text) => call('clipboard:writeText', text),
     writeSecret: (text, clearSec) => call('clipboard:writeSecret', text, clearSec),
   },

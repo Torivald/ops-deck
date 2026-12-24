@@ -479,16 +479,29 @@ function focusTabTerm(tab) {
   try { tab.term.focus(); } catch (e) { /* ignore */ }
   setTimeout(() => { try { tab.term.focus(); } catch (e) { /* ignore */ } }, 0);
 }
+async function readClipboardText(type) {
+  if (desktop && desktop.clipboard && desktop.clipboard.readText) {
+    try { return String((await desktop.clipboard.readText(type)) || ''); } catch (e) { /* fall back */ }
+  }
+  if (type === 'selection') return '';
+  return String((await navigator.clipboard.readText()) || '');
+}
 async function pasteInto(tab, opts) {
   tab = tab || activeTab;
   const silent = !!(opts && opts.silent);
   if (!tab || !tab.alive) return false;
-  if (await pasteScreenshot(tab, { silent })) { focusTabTerm(tab); return true; }
+  if (tab._pasting) return true;
+  tab._pasting = true;
   try {
-    const t = await navigator.clipboard.readText();
-    if (t && tab.alive) { tab.term.paste(t); focusTabTerm(tab); return true; }
-  } catch (e) { if (!silent) note('Вставка из буфера недоступна: нажмите Ctrl+V в терминале.'); }
-  return false;
+    if (await pasteScreenshot(tab, { silent })) { focusTabTerm(tab); return true; }
+    try {
+      const t = await readClipboardText('clipboard');
+      if (t && tab.alive) { tab.term.paste(t); focusTabTerm(tab); return true; }
+    } catch (e) { if (!silent) note('Вставка из буфера недоступна: нажмите Ctrl+V в терминале.'); }
+    return false;
+  } finally {
+    tab._pasting = false;
+  }
 }
 // Selected text from one terminal goes to another one as a paste (never with Enter, so the user checks it first).
 function sendSelection(from, to, what) {
@@ -614,7 +627,14 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     window.addEventListener('blur', endDrag);
   };
   host.addEventListener('mousedown', onSelDown, true);
-  if (isLinux) TS.attachPrimaryPaste(host, term);
+  let pasteGuard = null;
+  if (isLinux) {
+    const readPrimary = desktop && desktop.clipboard && desktop.clipboard.readText
+      ? () => readClipboardText('selection')
+      : undefined;
+    TS.attachPrimaryPaste(host, term, { readPrimary, guard: { suppress: (ms) => pasteGuard && pasteGuard.suppress(ms), reset: () => pasteGuard && pasteGuard.reset() } });
+  }
+  pasteGuard = TS.createPasteGuard(host, term, { onFiles: (fs) => attachFiles(fs, tab) });
   const selDisp = term.onSelectionChange(() => {
     const s = term.getSelection();
     if (!s) return;
@@ -666,8 +686,8 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
       if (s) copySelected(s);
       return false;
     }
-    if (k === 'v' && ev.shiftKey) { pasteInto(tab); return false; }
-    if (k === 'v' && !ev.shiftKey) { pasteInto(tab); return false; }
+    if (k === 'v' && ev.shiftKey) { ev.preventDefault(); pasteGuard.suppress(400); pasteInto(tab); return false; }
+    if (k === 'v' && !ev.shiftKey) { ev.preventDefault(); pasteGuard.suppress(400); pasteInto(tab); return false; }
     return true;
   });
   const terminalContextMenu = async (e) => {
@@ -686,8 +706,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     ], at).catch(() => {});
   };
   // Guard right-click on all platforms: Chromium/xterm can fire a native paste or duplicate contextmenu on the same gesture.
-  TS.attachWindowsRightClick(host, terminalContextMenu);
-  host.addEventListener('paste', (e) => { const fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); e.stopPropagation(); attachFiles([...fs], tab); } }, true);
+  TS.attachWindowsRightClick(host, terminalContextMenu, Date.now, { guard: pasteGuard });
   // Absolute cwd goes to the pty; a relative one is applied by `cd` in the shell (shells start in the home folder).
   const realCwd = cwd && isAbs(cwd) ? cwd : undefined;
   const attempts = candidates.map((c) => ({ ...c, cwd: realCwd, size: true }));
@@ -1890,8 +1909,8 @@ async function editTextDialog(o) {
     const showB = () => { const p = ed.getPosition(); const r = on && p ? rows.find((x) => x.line === p.lineNumber) : null; const mc = model.getLineMaxColumn(p ? p.lineNumber : 1); deco = ed.deltaDecorations(deco, r && r.hash && !/^0+$/.test(r.hash) ? [{ range: new monaco.Range(p.lineNumber, mc, p.lineNumber, mc), options: { afterContentClassName: afterCls('blame', r.author + ', ' + relAge(r.time) + ' · ' + (r.summary || '').slice(0, 80)) } }] : []); };
     ed.onDidChangeCursorPosition(showB); bl.onclick = () => { on = !on; bl.textContent = 'Автор строки: ' + (on ? 'вкл' : 'выкл'); showB(); };
     let mdOpen = false;
-    mdBtn.onclick = () => {
-      mdOpen = !mdOpen;
+    const setMdPreview = (on) => {
+      mdOpen = !!on;
       if (mdOpen) {
         const val = model.getValue();
         mdPane.innerHTML = val ? RPT.renderMarkdownAsHtmlBody(val) : '<span class="n">(пустой файл)</span>';
@@ -1905,6 +1924,8 @@ async function editTextDialog(o) {
         ed.focus();
       }
     };
+    mdBtn.onclick = () => setMdPreview(!mdOpen);
+    if (isMd && o.preview) setMdPreview(true);
     let t = null; const draw = () => { const ms = monaco.editor.getModelMarkers({ resource: model.uri }).sort((a, z) => a.startLineNumber - z.startLineNumber); prob.textContent = ''; const er = ms.filter((m) => m.severity === monaco.MarkerSeverity.Error).length; const h = el('div', 'n', ms.length ? 'Проблемы: ' + er + ' ошибок, ' + (ms.length - er) + ' предупреждений' : '✓ Замечаний нет'); h.style.color = ms.length ? (er ? '#ff8a80' : '#e6c07b') : '#4cc9b0'; prob.appendChild(h); for (const m of ms.slice(0, 30)) { const d = el('div', '', (m.severity === monaco.MarkerSeverity.Error ? '✖ ' : '⚠ ') + m.startLineNumber + ': ' + m.message); d.style.cssText = 'cursor:pointer;color:' + (m.severity === monaco.MarkerSeverity.Error ? '#ff8a80' : '#e6c07b'); d.onclick = () => { ed.revealLineInCenter(m.startLineNumber); ed.setPosition({ lineNumber: m.startLineNumber, column: 1 }); ed.focus(); }; prob.appendChild(d); } };
     const diagnose = async () => { const v = model.getValue(); let is = VAL.check(name, v).filter((i) => !(yamlOn && /\.ya?ml$/.test(name) && /повторяется/.test(i.msg))).map((i) => ({ line: i.line, level: i.level, msg: i.msg, source: 'ops-deck' })); if (/\.ya?ml$/.test(name) && !yamlOn) is = is.concat(ED.yamlDiagnostics(v, (x, op) => window.jsyaml.load(x, op))); if (extraCheck) { try { is = is.concat(await extraCheck(v)); } catch (e) { /* optional */ } } if (!ED.isSecretFile(name, v)) is = is.concat(ED.findSecrets(v)); monaco.editor.setModelMarkers(model, 'opsdeck', is.map((i) => ({ startLineNumber: i.line, endLineNumber: i.line, startColumn: 1, endColumn: 200, message: i.msg, source: i.source, severity: i.level === 'error' ? monaco.MarkerSeverity.Error : monaco.MarkerSeverity.Warning }))); draw(); };
     model.onDidChangeContent(() => { clearTimeout(t); t = setTimeout(diagnose, 400); }); monaco.editor.onDidChangeMarkers((us) => { if (us.some((u) => u.toString() === model.uri.toString())) draw(); }); diagnose();
@@ -3244,17 +3265,17 @@ function pickHost(title, opts = {}) {
 
 /* ---------- Files: two equal panes, each is this computer or any host; copy between any two (host → host goes through this computer) ---------- */
 const shq = (s) => "'" + String(s).replace(/'/g, "'\\''") + "'";
-async function fileBrowserDialog(startAlias, startLeft) {
+async function fileBrowserDialog(startAlias, startLeft, startLeftPath) {
   const home = ((await resolveHome()) || '').replace(/[\\/]+$/, '');
   const LOCAL = '';
-  const mkPane = (src) => ({ src: src === undefined ? null : src, path: src === LOCAL ? (home || '/') : '/', ents: [], sel: null, opts: [], seq: 0, good: '/', busy: false, q: '' });
-  const A = mkPane(startLeft !== undefined ? startLeft : LOCAL); const B = mkPane(startAlias || null);
+  const mkPane = (src, initPath) => ({ src: src === undefined ? null : src, path: initPath || (src === LOCAL ? (home || '/') : '/'), ents: [], sel: null, opts: [], seq: 0, good: initPath || '/', busy: false, q: '' });
+  const A = mkPane(startLeft !== undefined ? startLeft : LOCAL, startLeftPath || ''); const B = mkPane(startAlias || null);
   const isProd = (a) => !!(a && state.hosts[a] && (state.hosts[a].tags || []).includes('prod'));
   const label = (p) => (p.src === LOCAL ? 'Этот компьютер' : p.src) + (isProd(p.src) ? '  · PROD' : '');
   const guard = async (p, kind, what) => { const host = state.hosts[p.src] || { tags: [] }; const pol = FB.policy(kind, host); if (p.src === LOCAL && kind !== 'rmdir' && kind !== 'rm') return true; if (pol.level === 'free') return true; if (!(await confirmBox(pol.level === 'strong' ? 'Опасное действие на PROD' : 'Подтвердите', [what, 'Где: ' + label(p)], 'Выполнить'))) return false; if (pol.level === 'strong') { const w = await dialog({ title: 'Введите prod', text: what, value: '', ok: 'Подтвердить', danger: true }); return !!w && w.trim() === 'prod'; } return true; };
   const rrun = (p, cmd) => runCmd('ssh', ['-o', 'BatchMode=yes', '-o', 'ConnectTimeout=8', ...p.opts, p.src, cmd]);
   const scp = (opts, from, to, recursive) => runCmd('scp', ['-o', 'BatchMode=yes', ...opts, '-p', ...(recursive ? ['-r'] : []), from, to]);
-  const join = (p, name) => (p.src === LOCAL ? joinP(p.path, name) : FB.joinRemote(p.path, name));
+  const join = (p, name) => (p.src === LOCAL ? (p.path.replace(/[\\/]+$/, '') + sep() + name) : FB.joinRemote(p.path, name));
   const dirKey = (p) => (p.src === LOCAL ? '__local__' : p.src);
   const rememberDir = (p, dir) => {
     if (!dir || p.src === null) return;
@@ -3264,53 +3285,6 @@ async function fileBrowserDialog(startAlias, startLeft) {
     state.ui.recentDirs[k] = list;
     save();
   };
-  const goTo = (p, targetPath) => {
-    if (!targetPath || p.src === null) return;
-    const back = p.good;
-    p.path = targetPath;
-    p.q = '';
-    const u = ui.get(p);
-    if (u && u.find) u.find.value = '';
-    return load(p, back);
-  };
-  const quickDirMenu = (p) => {
-    if (p.src === null) return;
-    const k = dirKey(p);
-    const recent = ((state.ui.recentDirs && state.ui.recentDirs[k]) || []).filter((x) => x !== p.path).slice(0, 8);
-    const items = [];
-    if (p.src === LOCAL) {
-      if (desktop.pickDirectory) items.push({ label: 'Выбрать папку в проводнике…', click: () => pickLocalDir(p) }, { type: 'separator' });
-      const locals = [];
-      if (home) {
-        locals.push(['Домашняя папка', home]);
-        locals.push(['Документы', joinP(home, 'Documents')]);
-        locals.push(['Загрузки', joinP(home, 'Downloads')]);
-        locals.push(['Рабочий стол', joinP(home, 'Desktop')]);
-      }
-      locals.push(['Корень диска', isWin && /^[A-Za-z]:/.test(p.path) ? p.path.slice(0, 2) + '\\' : '/']);
-      for (const [nm, dp] of locals) items.push({ label: nm + '  (' + dp + ')', click: () => goTo(p, dp) });
-      const repos = ((state.repoCfg && state.repoCfg.workspaces) || []).slice(0, 6);
-      if (repos.length) {
-        items.push({ type: 'separator' });
-        for (const rp of repos) items.push({ label: 'Репо: ' + nameOf(rp), click: () => goTo(p, rp) });
-      }
-    } else {
-      for (const [nm, dp] of [['Корень', '/'], ['Логи', '/var/log'], ['Конфиги', '/etc'], ['Opt', '/opt'], ['Srv', '/srv'], ['Home', '/home'], ['Root', '/root'], ['Tmp', '/tmp']]) {
-        items.push({ label: nm + '  (' + dp + ')', click: () => goTo(p, dp) });
-      }
-      items.push({ label: 'Домашняя папка (~)', click: async () => { const r = await rrun(p, 'pwd'); if (r.out.trim()) goTo(p, r.out.trim().split(/\r?\n/)[0]); } });
-    }
-    if (recent.length) {
-      items.push({ type: 'separator' });
-      for (const dp of recent) items.push({ label: 'Недавняя: ' + dp, click: () => goTo(p, dp) });
-    }
-    desktop.Menu.popup(items).catch(() => {});
-  };
-  const pickLocalDir = async (p) => {
-    if (p.src !== LOCAL || !desktop.pickDirectory) return quickDirMenu(p);
-    const chosen = await desktop.pickDirectory({ title: 'Выберите папку', defaultPath: p.path }).catch(() => null);
-    if (chosen) goTo(p, chosen);
-  };
   const filteredEnts = (p) => {
     const words = String(p.q || '').toLowerCase().trim().split(/\s+/).filter(Boolean);
     if (!words.length) return p.ents;
@@ -3319,14 +3293,61 @@ async function fileBrowserDialog(startAlias, startLeft) {
       return words.every((w) => nm.includes(w));
     });
   };
-  let ui;
   return modal((box, close) => {
     box.style.cssText += ';min-height:72vh;flex:1';
     const hdr = el('div'); hdr.style.cssText = 'display:flex;justify-content:space-between;align-items:center'; hdr.appendChild(el('div', 'od-title', 'Файлы')); const cl = el('button', 'btn', 'Закрыть'); cl.onclick = () => close(null); hdr.appendChild(cl); box.appendChild(hdr);
     const msg = el('div', 'n'); msg.style.cssText = 'font-size:12px;color:var(--muted);min-height:18px'; box.appendChild(msg);
     const panes = el('div'); panes.style.cssText = 'display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;flex:1;min-height:0'; box.appendChild(panes);
-    ui = new Map();
+    const ui = new Map();
     const other = (p) => (p === A ? B : A);
+    const shortName = (dp) => String(dp || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || dp;
+    const goTo = (p, targetPath) => {
+      if (!targetPath || p.src === null) return;
+      const back = p.good;
+      p.path = targetPath;
+      p.q = '';
+      const u = ui.get(p);
+      if (u && u.find) u.find.value = '';
+      return load(p, back);
+    };
+    const pickLocalDir = async (p) => {
+      if (p.src !== LOCAL || !desktop.pickDirectory) return quickDirMenu(p);
+      const chosen = await desktop.pickDirectory({ title: 'Выберите папку', defaultPath: p.path }).catch(() => null);
+      if (chosen) goTo(p, chosen);
+    };
+    const quickDirMenu = (p) => {
+      if (p.src === null) return;
+      const k = dirKey(p);
+      const recent = ((state.ui.recentDirs && state.ui.recentDirs[k]) || []).filter((x) => x !== p.path).slice(0, 8);
+      const items = [];
+      if (p.src === LOCAL) {
+        if (desktop.pickDirectory) items.push({ label: 'Выбрать папку в проводнике…', click: () => pickLocalDir(p) }, { type: 'separator' });
+        const locals = [];
+        if (home) {
+          locals.push(['Домашняя папка', home]);
+          locals.push(['Документы', joinP(home, 'Documents')]);
+          locals.push(['Загрузки', joinP(home, 'Downloads')]);
+          locals.push(['Рабочий стол', joinP(home, 'Desktop')]);
+        }
+        locals.push(['Корень диска', isWin && /^[A-Za-z]:/.test(p.path) ? p.path.slice(0, 2) + '\\' : '/']);
+        for (const [nm, dp] of locals) items.push({ label: nm + '  (' + dp + ')', click: () => goTo(p, dp) });
+        const repos = (cfg().workspaces || []).slice(0, 6);
+        if (repos.length) {
+          items.push({ type: 'separator' });
+          for (const rp of repos) items.push({ label: 'Репо: ' + shortName(rp), click: () => goTo(p, rp) });
+        }
+      } else {
+        for (const [nm, dp] of [['Корень', '/'], ['Логи', '/var/log'], ['Конфиги', '/etc'], ['Opt', '/opt'], ['Srv', '/srv'], ['Home', '/home'], ['Root', '/root'], ['Tmp', '/tmp']]) {
+          items.push({ label: nm + '  (' + dp + ')', click: () => goTo(p, dp) });
+        }
+        items.push({ label: 'Домашняя папка (~)', click: async () => { const r = await rrun(p, 'pwd'); if (r.out.trim()) goTo(p, r.out.trim().split(/\r?\n/)[0]); } });
+      }
+      if (recent.length) {
+        items.push({ type: 'separator' });
+        for (const dp of recent) items.push({ label: 'Недавняя: ' + dp, click: () => goTo(p, dp) });
+      }
+      desktop.Menu.popup(items).catch(() => {});
+    };
     for (const p of [A, B]) {
       const w = el('div'); w.style.cssText = 'display:flex;flex-direction:column;gap:6px;min-height:0;min-width:0';
       const head = el('div', 'bar'); const srcBtn = el('button', 'btn'); srcBtn.title = 'Этот компьютер или другой хост'; head.appendChild(srcBtn); const quick = el('div', 'bar'); quick.style.cssText = 'flex:1;min-width:0;gap:4px'; head.appendChild(quick);
@@ -3346,7 +3367,12 @@ async function fileBrowserDialog(startAlias, startLeft) {
       w.append(head, bar, findBar, list, act); panes.appendChild(w);
       ui.set(p, { srcBtn, quick, path, up, pickBtn, bmBtn, rf, find, findCount, list, act, bar, findBar, selectedRow: null });
       srcBtn.onclick = async () => { const a = await pickHost(p === A ? 'Левая панель: что открыть' : 'Правая панель: что открыть', { extra: ['Этот компьютер'] }); if (a === null || a === undefined) return; setSrc(p, a === 'Этот компьютер' ? LOCAL : a); };
-      up.onclick = () => { if (p.src === null) return; const next = p.src === LOCAL ? (p.path.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '') || '/') : FB.parentRemote(p.path); goTo(p, next); };
+      up.onclick = () => {
+        if (p.src === null) return;
+        let next = p.src === LOCAL ? (p.path.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '') || '/') : FB.parentRemote(p.path);
+        if (p.src === LOCAL && isWin && /^[A-Za-z]:$/.test(next)) next += '\\';
+        goTo(p, next);
+      };
       pickBtn.onclick = () => { if (p.src === LOCAL) pickLocalDir(p); else quickDirMenu(p); };
       bmBtn.onclick = () => quickDirMenu(p);
       rf.onclick = () => load(p);
@@ -3463,8 +3489,15 @@ async function fileBrowserDialog(startAlias, startLeft) {
       u.path.value = p.path; p.sel = null;
       if (p.src === LOCAL) {
         const ents = [];
-        try { for (const n of await desktop.fs.readdir(p.path)) { const nm = typeof n === 'string' ? n : n.name; const st = await desktop.fs.stat(joinP(p.path, nm)).catch(() => null); if (!st) continue; ents.push({ name: nm, type: (typeof st.isDirectory === 'function' ? st.isDirectory() : st.isDirectory === true) ? 'dir' : 'file', size: st.size || 0 }); } }
-        catch (e) { msg.textContent = 'Этот компьютер: ' + e.message; if (back && back !== p.path) { p.path = back; return load(p); } }
+        try {
+          msg.textContent = '';
+          for (const n of await desktop.fs.readdir(p.path)) {
+            const nm = typeof n === 'string' ? n : n.name;
+            const st = await desktop.fs.stat(join(p, nm)).catch(() => null);
+            if (!st) continue;
+            ents.push({ name: nm, type: (typeof st.isDirectory === 'function' ? st.isDirectory() : st.isDirectory === true) ? 'dir' : 'file', size: st.size || 0 });
+          }
+        } catch (e) { msg.textContent = 'Этот компьютер: ' + e.message; if (back && back !== p.path) { p.path = back; return load(p); } }
         p.ents = ents.sort((a, b) => (a.type === 'dir' ? 0 : 1) - (b.type === 'dir' ? 0 : 1) || a.name.localeCompare(b.name)); p.good = p.path; rememberDir(p, p.path); drawList(p); return;
       }
       // Remote: the list is cleared while loading, a failed folder returns to the last good one, an old answer never overwrites a newer one.
@@ -12818,9 +12851,10 @@ async function handleUiControlRequest(req) {
         files: () => openSection('files', () => fileBrowserDialog()),
         ansible: () => openSection('ansible', () => ansibleDialog()),
         docker: () => openSection('docker', () => dockerDialog()),
-        repo: () => openSection('repo', () => repoEditor()),
+        repo: () => openSection('repos', workspacePick),
+        repos: () => openSection('repos', workspacePick),
         monitoring: () => openMonitoringPage(),
-        journal: () => openSection('journal', () => journalDialog()),
+        journal: () => openSection('journal', () => actionJournal()),
         integrations: () => settingsDialog('int'),
         grants: () => settingsDialog('grants'),
         settings: () => settingsDialog(tab),
@@ -12830,18 +12864,72 @@ async function handleUiControlRequest(req) {
       map[sec]();
       return finish('ok', 'Открыт раздел: ' + sec + (tab ? ' (' + tab + ')' : ''));
     }
+    const openLocalFileEditor = async (fullPath, preview) => {
+      const st = await desktop.fs.stat(fullPath).catch(() => null);
+      if (!st) return { ok: false, reason: 'Файл не найден: ' + fullPath };
+      if ((st.size || 0) > 1.5e6) return { ok: false, reason: 'Файл слишком большой для редактора (' + st.size + ' байт)' };
+      const text = await desktop.fs.readFile(fullPath, 'utf8');
+      if (text.includes('\0')) return { ok: false, reason: 'Бинарный файл нельзя открыть в текстовом редакторе' };
+      const name = baseName(fullPath);
+      editTextDialog({
+        title: fullPath,
+        text,
+        name,
+        preview: !!preview,
+        hint: 'Этот компьютер · Ctrl+S: сохранить',
+        save: async (next) => {
+          try { await desktop.fs.writeFile(fullPath, next, 'utf8'); note('Сохранено: ' + name, 4000); return true; }
+          catch (err) { note('Не сохранилось: ' + err.message, 8000); return false; }
+        },
+      }).catch(() => {});
+      return { ok: true, name };
+    };
     if (action === 'open_files') {
       const alias = a.host ? resolveHostLoose(String(a.host).trim()) : undefined;
       if (a.host && !alias) return finish('error', 'Хост не найден: ' + a.host);
-      openSection('files', () => fileBrowserDialog(alias));
-      return finish('ok', 'Открыты «Файлы»' + (alias ? ' для ' + alias : ''));
+      let startDir = '';
+      let openAfter = '';
+      if (a.path) {
+        const target = await resolveLocalTarget(a.path, a.repo || '');
+        if (!target.ok) return finish('error', target.reason);
+        const st = await desktop.fs.stat(target.full).catch(() => null);
+        const isDir = !!(st && (typeof st.isDirectory === 'function' ? st.isDirectory() : st.isDirectory === true));
+        if (st && !isDir) {
+          startDir = dirName(target.full);
+          openAfter = target.full;
+        } else {
+          startDir = target.full;
+        }
+      }
+      openSection('files', () => fileBrowserDialog(alias, '', startDir));
+      if (openAfter) {
+        setTimeout(() => { openLocalFileEditor(openAfter, !!a.preview || /\.(md|markdown)$/i.test(openAfter)).catch(() => {}); }, 250);
+      }
+      return finish('ok', 'Открыты «Файлы»' + (alias ? ' для ' + alias : '') + (startDir ? ' (' + startDir + ')' : '') + (openAfter ? ' и файл ' + baseName(openAfter) : ''));
+    }
+    if (action === 'open_file') {
+      const target = await resolveLocalTarget(a.path, a.repo || '');
+      if (!target.ok) return finish('error', target.reason);
+      if (target.repoRoot && target.rel && !a.preview) {
+        if (!liveContext.openRepoFile) {
+          openSection('repos', workspacePick);
+          await new Promise((r) => setTimeout(r, 500));
+        }
+        if (liveContext.openRepoFile) {
+          const res = await liveContext.openRepoFile(target.repoRoot, target.rel, Number(a.line) || 0);
+          if (res && res.ok) return finish('ok', 'Открыт файл в редакторе репозитория: ' + res.repo + '/' + target.rel);
+        }
+      }
+      const res = await openLocalFileEditor(target.full, a.preview !== undefined ? !!a.preview : /\.(md|markdown)$/i.test(target.full));
+      if (!res.ok) return finish('error', res.reason);
+      return finish('ok', 'Открыт файл в Ops Deck: ' + target.full);
     }
     if (action === 'open_repo_file') {
       const rel = String(a.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
       if (!rel || rel.split('/').includes('..')) return finish('error', 'Укажите безопасный относительный путь path');
       if (!liveContext.openRepoFile) {
-        openSection('repo', () => repoEditor());
-        await new Promise((r) => setTimeout(r, 400));
+        openSection('repos', workspacePick);
+        await new Promise((r) => setTimeout(r, 500));
       }
       if (!liveContext.openRepoFile) return finish('error', 'Редактор репозитория не открылся.');
       const res = await liveContext.openRepoFile(a.repo || '', rel, Number(a.line) || 0);
@@ -12852,7 +12940,7 @@ async function handleUiControlRequest(req) {
       const rel = String(a.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
       if (!rel || rel.split('/').includes('..')) return finish('error', 'Укажите безопасный относительный путь path');
       if (!liveContext.editRepoFile) {
-        openSection('repo', () => repoEditor());
+        openSection('repos', workspacePick);
         await new Promise((r) => setTimeout(r, 500));
       }
       if (!liveContext.editRepoFile) return finish('error', 'Редактор репозитория не открылся.');
@@ -13119,12 +13207,16 @@ async function handleUiControlRequest(req) {
       await desktop.fs.writeFile(target.full, content, 'utf8');
       journal((exists ? 'UI-WRITE ' : 'UI-CREATE ') + target.full);
       note((exists ? 'Файл обновлён: ' : 'Файл создан: ') + baseName(target.full), 5000);
-      if (a.openInEditor && target.repoRoot && target.rel) {
-        if (!liveContext.openRepoFile) {
-          openSection('repo', () => repoEditor());
-          await new Promise((r) => setTimeout(r, 400));
+      if (a.openInEditor) {
+        if (target.repoRoot && target.rel) {
+          if (!liveContext.openRepoFile) {
+            openSection('repos', workspacePick);
+            await new Promise((r) => setTimeout(r, 500));
+          }
+          if (liveContext.openRepoFile) await liveContext.openRepoFile(target.repoRoot, target.rel, 1).catch(() => {});
+        } else {
+          await openLocalFileEditor(target.full, /\.(md|markdown)$/i.test(target.full)).catch(() => {});
         }
-        if (liveContext.openRepoFile) await liveContext.openRepoFile(target.repoRoot, target.rel, 1).catch(() => {});
       }
       return finish('ok', (exists ? 'Файл перезаписан: ' : 'Файл создан: ') + target.full + ' (' + content.length + ' симв.)');
     }

@@ -72,6 +72,107 @@ test('right-click guard does not interfere with Linux middle-click paste', () =>
   assert.strictEqual(ctxCount, 1);
 });
 
+test('Linux PRIMARY desktop mode reads selection directly once per middle click and suppresses native paste/bounce', async () => {
+  const events = {};
+  const host = { addEventListener: (k, fn) => { (events[k] ||= []).push(fn); } };
+  const emit = (k, ev) => { for (const fn of events[k] || []) fn(ev); };
+  let t = 1000;
+  let focused = 0;
+  const pasted = [];
+  const term = { textarea: { value: 'stale' }, focus() { focused++; }, paste(s) { pasted.push(s); } };
+  let guard;
+  TS.attachPrimaryPaste(host, term, {
+    readPrimary: async () => 'primary-sel',
+    guard: { suppress: (ms) => guard.suppress(ms), reset: () => guard.reset() },
+    now: () => t,
+    debounceMs: 60,
+  });
+  guard = TS.createPasteGuard(host, term, { now: () => t });
+
+  let prevented = 0;
+  let stopped = 0;
+  const mk = (extra = {}) => ({
+    preventDefault() { prevented++; },
+    stopImmediatePropagation() { stopped++; },
+    ...extra,
+  });
+
+  // Physical middle click held for 1.5s (would have bypassed old 1s mousedown-only window)
+  emit('mousedown', mk({ button: 1 }));
+  t += 1500;
+  emit('mouseup', mk({ button: 1 }));
+  emit('auxclick', mk({ button: 1 }));
+  // Native Chromium PasteGlobalSelection + beforeinput/input must all be suppressed
+  emit('paste', mk({ clipboardData: { getData: () => 'primary-sel' } }));
+  emit('beforeinput', mk({ inputType: 'insertFromPaste' }));
+  emit('input', mk({ inputType: 'insertText' }));
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(pasted, ['primary-sel']);
+  assert.strictEqual(focused, 1);
+  assert.strictEqual(term.textarea.value, '');
+  assert.ok(prevented >= 5);
+  assert.ok(stopped >= 5);
+
+  // Switch bounce 20ms later is ignored
+  t += 20;
+  emit('mousedown', mk({ button: 1 }));
+  emit('mouseup', mk({ button: 1 }));
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(pasted, ['primary-sel']);
+
+  // Second intentional click 200ms later pastes once more
+  t += 200;
+  emit('mousedown', mk({ button: 1 }));
+  emit('mouseup', mk({ button: 1 }));
+  await new Promise((r) => setImmediate(r));
+  assert.deepStrictEqual(pasted, ['primary-sel', 'primary-sel']);
+
+  // Keyboard paste right after works once via paste guard (e.g. Shift+Insert)
+  emit('keydown', { key: 'Insert', shiftKey: true });
+  emit('paste', mk({ clipboardData: { getData: () => 'clip-text' } }));
+  assert.deepStrictEqual(pasted, ['primary-sel', 'primary-sel', 'clip-text']);
+});
+
+test('Linux PRIMARY fallback tolerates mismatched X11/Wayland event.timeStamp and long holds', () => {
+  const events = {};
+  const host = { addEventListener: (k, fn) => { (events[k] ||= []).push(fn); } };
+  const emit = (k, ev) => { for (const fn of events[k] || []) fn(ev); };
+  let t = 5000;
+  const pasted = [];
+  TS.attachPrimaryPaste(host, { paste: (s) => pasted.push(s) }, { now: () => t });
+  // Mismatched e.timeStamp (e.g. X11 clock vs performance.now()) + 1.5s hold before release
+  emit('mousedown', { button: 1, timeStamp: 10 });
+  t += 1500;
+  emit('mouseup', { button: 1, timeStamp: 1510 });
+  emit('paste', { timeStamp: 999999, clipboardData: { getData: () => 'sel' }, preventDefault() {}, stopImmediatePropagation() {} });
+  emit('paste', { timeStamp: 999999, clipboardData: { getData: () => 'sel' }, preventDefault() {}, stopImmediatePropagation() {} });
+  assert.deepStrictEqual(pasted, ['sel']);
+});
+
+test('createPasteGuard suppresses native paste during Ctrl+V and routes files cleanly', () => {
+  const events = {};
+  const host = { addEventListener: (k, fn) => { (events[k] ||= []).push(fn); } };
+  const emit = (k, ev) => { for (const fn of events[k] || []) fn(ev); };
+  let t = 100;
+  const pasted = [];
+  const filesGot = [];
+  const term = { textarea: { value: 'leftover' }, paste: (s) => pasted.push(s) };
+  const guard = TS.createPasteGuard(host, term, { onFiles: (fs) => filesGot.push(fs), now: () => t });
+
+  guard.suppress(400);
+  emit('paste', { clipboardData: { getData: () => 'dup' }, preventDefault() {}, stopImmediatePropagation() {} });
+  assert.deepStrictEqual(pasted, []);
+  assert.strictEqual(term.textarea.value, '');
+
+  t += 500;
+  emit('paste', { clipboardData: { getData: () => 'shift-ins' }, preventDefault() {}, stopImmediatePropagation() {} });
+  assert.deepStrictEqual(pasted, ['shift-ins']);
+
+  emit('paste', { clipboardData: { files: [{ name: 'a.png' }], getData: () => '' }, preventDefault() {}, stopImmediatePropagation() {} });
+  assert.strictEqual(filesGot.length, 1);
+  assert.strictEqual(filesGot[0][0].name, 'a.png');
+});
+
 function makeFakeTerm({ offsetParent = {}, offsetHeight = 700, scrollTop = 0, scrollHeight = 4000, clientHeight = 700, baseY = 200, viewportY = 200, rowHeight = 16, float32Clamp = false, mouseActive = false, bufType = 'normal' } = {}) {
   let _scrollTop = scrollTop;
   const el = {

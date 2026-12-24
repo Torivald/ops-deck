@@ -1,5 +1,16 @@
 # Changelog
 
+## 4.0.0 (24.12)
+
+### Добавлено
+- Локальный голосовой режим (STT + TTS) с нулевым расходом LLM-токенов: кроссплатформенный сервер `scripts/voice-server.py` (faster-whisper + edge-tts + F5-TTS с голосами персонажей Anime), три готовых профиля («Офисный», «Баланс», «Студия»), системные голоса ОС, Piper TTS, горячая клавиша `Ctrl+Shift+M`, активация по ключевому слову и озвучка ответов ассистента.
+- Полноценное управление приложением через MCP-инструмент `ui_control`: чтение состояния приложения (`get_app_state`), отправка команд и ввода в открытый терминал (`terminal_send`), запуск ассистентов персонажей (`open_assistant`), открытие локальных и удалённых файлов в редакторе Monaco и режиме предпросмотра (`open_file`, `open_files`, `open_repo_file`, `edit_repo_file`, `read_file`, `write_file`), смена тем и настроек (`set_theme`, `set_setting`), управление голосом (`get_voice`, `set_voice`), просмотр журнала и хостов (`read_journal`, `list_hosts`), выдача прав и управление интеграциями (`grant_host`, `manage_integration`) с подтверждением чувствительных операций.
+- Прямое чтение буфера обмена и Linux `PRIMARY` selection через Electron IPC (`desktop.clipboard.readText`).
+
+### Исправлено
+- Полностью устранена двойная вставка в терминалах на Linux и Windows для всех способов и буферов (`СКМ` / PRIMARY, `ПКМ`, `Ctrl+V`, `Ctrl+Shift+V`, `Shift+Insert`, вставка файлов и скриншотов): добавлен единый владелец событий вставки `createPasteGuard`, добавлен `preventDefault()` для `Ctrl+V` / `Ctrl+Shift+V`, на Linux `СКМ` читает `PRIMARY` напрямую с защитой от дребезга и подавлением нативного `PasteGlobalSelection` / mouse-tracking, а `pasteInto` защищён от параллельного повторного вызова.
+- Улучшена навигация и предпросмотр Markdown в разделе «Файлы» (`fileBrowserDialog`, `editTextDialog`).
+
 ## 3.1.4 (24.12)
 
 ### Добавлено

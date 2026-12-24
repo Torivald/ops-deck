@@ -220,6 +220,10 @@ ipcMain.handle('app:setIcon', (_e, dataUrl) => wrap(async () => {
   if (win) { try { win.setIcon(img); } catch (er) { /* not on every platform */ } }
   if (app.dock) { try { app.dock.setIcon(img); } catch (er) { /* mac only */ } }
 }));
+ipcMain.handle('clipboard:readText', (_e, type) => wrap(async () => {
+  const mode = type === 'selection' && process.platform === 'linux' ? 'selection' : 'clipboard';
+  return clipboard.readText(mode);
+}));
 ipcMain.handle('clipboard:writeText', (_e, text) => wrap(async () => {
   clipboard.writeText(String(text == null ? '' : text));
   return true;
