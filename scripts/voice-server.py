@@ -41,31 +41,75 @@ def _has_module(name):
     return importlib.util.find_spec(name) is not None
 
 
+_whisper_status = "idle"
+_whisper_error = ""
+_f5_status = "idle"
+_f5_error = ""
+WHISPER_SIZE_MB = {"tiny": 75, "base": 145, "small": 470, "medium": 1500, "large-v3": 3000}
+
+
+def _whisper_cache_mb():
+    try:
+        hf_home = Path(os.environ.get("HF_HOME") or (Path.home() / ".cache" / "huggingface"))
+        hub = hf_home / "hub"
+        target = hub / f"models--Systran--faster-whisper-{WHISPER_MODEL}"
+        if not target.exists():
+            return 0
+        total = 0
+        for p in target.rglob("*"):
+            if p.is_file():
+                try:
+                    total += p.stat().st_size
+                except OSError:
+                    pass
+        return round(total / (1024 * 1024))
+    except Exception:
+        return 0
+
+
 def _get_f5():
-    global _f5_model
+    global _f5_model, _f5_status, _f5_error
     with _f5_lock:
         if _f5_model is not None:
+            _f5_status = "ready"
             return _f5_model
-        import torch
-        # Avoid cuDNN DLL conflicts when faster-whisper/ctranslate2 is loaded in the same process on Windows.
-        torch.backends.cudnn.enabled = False
-        from huggingface_hub import hf_hub_download
-        from f5_tts.api import F5TTS
-        device = "cuda" if torch.cuda.is_available() else "cpu"
-        ckpt = hf_hub_download(repo_id=F5_REPO, filename=F5_CKPT)
-        vocab = hf_hub_download(repo_id=F5_REPO, filename=F5_VOCAB)
-        _f5_model = F5TTS(model="F5TTS_v1_Base", ckpt_file=ckpt, vocab_file=vocab, device=device)
-        return _f5_model
+        _f5_status = "loading"
+        _f5_error = ""
+        try:
+            import torch
+            # Avoid cuDNN DLL symbol clashes when faster-whisper (ctranslate2) runs in the same process on Windows.
+            torch.backends.cudnn.enabled = False
+            from huggingface_hub import hf_hub_download
+            from f5_tts.api import F5TTS
+            device = "cuda" if torch.cuda.is_available() else "cpu"
+            ckpt = hf_hub_download(repo_id=F5_REPO, filename=F5_CKPT)
+            vocab = hf_hub_download(repo_id=F5_REPO, filename=F5_VOCAB)
+            _f5_model = F5TTS(model="F5TTS_v1_Base", ckpt_file=ckpt, vocab_file=vocab, device=device)
+            _f5_status = "ready"
+            return _f5_model
+        except Exception as e:
+            _f5_status = "error"
+            _f5_error = str(e)
+            raise
 
 
 def _get_whisper():
-    global _whisper_model
+    global _whisper_model, _whisper_status, _whisper_error
     with _whisper_lock:
         if _whisper_model is not None:
+            _whisper_status = "ready"
             return _whisper_model
-        from faster_whisper import WhisperModel
-        _whisper_model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
-        return _whisper_model
+        _whisper_status = "loading"
+        _whisper_error = ""
+        try:
+            from faster_whisper import WhisperModel
+            _whisper_model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+            _whisper_status = "ready"
+            return _whisper_model
+        except Exception as e:
+            _whisper_status = "error"
+            _whisper_error = str(e)
+            raise
 
 
 def _synth_edge(text, voice_name, speed=1.0):
@@ -217,6 +261,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.split("?")[0] == "/health":
+            total_mb = WHISPER_SIZE_MB.get(WHISPER_MODEL, 500)
+            cur_mb = _whisper_cache_mb() if _whisper_status == "loading" else (total_mb if _whisper_model is not None else _whisper_cache_mb())
+            pct = 100 if _whisper_model is not None else min(99, int(round(cur_mb * 100 / max(1, total_mb))))
             return self._json(200, {
                 "ok": True,
                 "f5_tts": _has_module("f5_tts"),
@@ -227,6 +274,15 @@ class Handler(BaseHTTPRequestHandler):
                 "refs": _available_refs(),
                 "refs_dir": str(REFS_DIR),
                 "whisper_model": WHISPER_MODEL,
+                "whisper_ready": _whisper_model is not None,
+                "whisper_status": _whisper_status,
+                "whisper_pct": pct,
+                "whisper_mb": cur_mb,
+                "whisper_total_mb": total_mb,
+                "whisper_error": _whisper_error,
+                "f5_ready": _f5_model is not None,
+                "f5_status": _f5_status,
+                "f5_error": _f5_error,
             })
         self._json(404, {"error": "not found"})
 
@@ -335,14 +391,24 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
-    print(f"[voice-server] http://{HOST}:{PORT} refs={_available_refs()}", flush=True)
-    if _has_module("f5_tts") and _available_refs() and os.environ.get("OPSDECK_VOICE_PREWARM", "1") != "0":
-        def _warm():
-            try:
-                t0 = time.time()
-                _get_f5()
-                print(f"[voice-server] F5-TTS pre-warmed in {time.time() - t0:.2f}s", flush=True)
-            except Exception as e:
-                print(f"[voice-server] F5-TTS pre-warm skipped: {e}", flush=True)
-        threading.Thread(target=_warm, daemon=True).start()
+    print(f"[voice-server] http://{HOST}:{PORT} refs={_available_refs()} whisper={WHISPER_MODEL}", flush=True)
+    if os.environ.get("OPSDECK_VOICE_PREWARM", "1") != "0":
+        if _has_module("faster_whisper"):
+            def _warm_whisper():
+                try:
+                    t0 = time.time()
+                    _get_whisper()
+                    print(f"[voice-server] Whisper ({WHISPER_MODEL}) pre-warmed in {time.time() - t0:.2f}s", flush=True)
+                except Exception as e:
+                    print(f"[voice-server] Whisper pre-warm skipped: {e}", flush=True)
+            threading.Thread(target=_warm_whisper, daemon=True).start()
+        if _has_module("f5_tts") and _available_refs():
+            def _warm_f5():
+                try:
+                    t0 = time.time()
+                    _get_f5()
+                    print(f"[voice-server] F5-TTS pre-warmed in {time.time() - t0:.2f}s", flush=True)
+                except Exception as e:
+                    print(f"[voice-server] F5-TTS pre-warm skipped: {e}", flush=True)
+            threading.Thread(target=_warm_f5, daemon=True).start()
     ThreadingHTTPServer((HOST, PORT), Handler).serve_forever()

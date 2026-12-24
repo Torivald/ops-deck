@@ -4,6 +4,7 @@
 const { app, BrowserWindow, ipcMain, Menu, Notification, nativeImage, dialog, screen, clipboard, shell } = require('electron');
 const path = require('path');
 const KH = require('./kdbx-helper');
+const { createVoiceManager } = require('./voice-manager');
 // Screenshots and checks next to a running Ops Deck: own Electron profile (so the single-instance lock does not hand over
 // to the real window) and own home folder (~/.ops-deck with a test state.json), never the user's data.
 if (process.env.OPSDECK_TEST_HOME) {
@@ -260,7 +261,15 @@ ipcMain.handle('secrets:oidcWait', (_e, o) => wrap(() => KH.oidcWait({
     }
   },
 })));
-app.on('will-quit', () => { try { KH.lockAll(); } catch (e) { /* ignore */ } });
+const voiceMgr = createVoiceManager({ baseDir: __dirname, log: (k, m) => dlog(k, m) });
+ipcMain.handle('voice:status', (_e, o) => wrap(() => voiceMgr.status(o || {})));
+ipcMain.handle('voice:start', (_e, o) => wrap(() => voiceMgr.start(o || {})));
+ipcMain.handle('voice:stop', () => wrap(() => voiceMgr.stop()));
+app.on('will-quit', () => {
+  try { voiceMgr.stopSync(); } catch (e) { /* ignore */ }
+  try { KH.lockAll(); } catch (e) { /* ignore */ }
+});
+process.on('exit', () => { try { voiceMgr.stopSync(); } catch (e) { /* ignore */ } });
 const activeMainNotes = new Map();
 ipcMain.handle('notify', (_e, n) => wrap(async () => {
   if (!Notification.isSupported()) throw new Error('уведомления не поддерживаются системой');

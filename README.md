@@ -1,6 +1,6 @@
 # Ops Deck
 
-**Единое десктопное рабочее место для DevOps, SRE и системных администраторов — v4.0**
+**Единое десктопное рабочее место для DevOps, SRE и системных администраторов (v4.0)**
 
 **🇷🇺 Русский** · [🇬🇧 English](#-english) · [Быстрый старт](#быстрый-старт-и-установка) · [Пошаговая настройка (SETUP.md)](docs/SETUP.md) · [Скачать релиз](https://github.com/Torivald/ops-deck/releases/latest) · [История изменений](CHANGELOG.md)
 
@@ -10,7 +10,7 @@
 
 **Ops Deck** объединяет в одном быстром локальном окне всё, между чем DevOps-инженер обычно переключается весь день: **SSH-хосты и терминалы**, **мониторинг и массовую диагностику**, **4+ AI-агента с локальным голосом и управлением интерфейсом**, **хранилища секретов**, **Docker**, **Ansible**, **systemd и логи**, **Trivy**, **полноценный Git-клиент с редактором Monaco**, **двухпанельный файловый менеджер**, **генератор отчётов по инцидентам** и **интеграции с Jira, GitLab, GitHub и VS Code**.
 
-> **Принцип работы — 100% локально и честно.** Ops Deck ничего не проксирует через чужие облака и не меняет ваш `~/.ssh/config`. Внутри запускаются настоящие системные `ssh`, `claude`, `agy`, `codex`, `opencode`, `docker`, `ansible`, `git` и `trivy`, а все токены, ключи и пароли остаются только на вашем компьютере (Windows DPAPI, системная связка ключей Linux/macOS или файлы с правами `0600`).
+> **Принцип работы: 100% локально и честно.** Ops Deck ничего не проксирует через чужие облака и не меняет ваш `~/.ssh/config`. Внутри запускаются настоящие системные `ssh`, `claude`, `agy`, `codex`, `opencode`, `docker`, `ansible`, `git` и `trivy`, а все токены, ключи и пароли остаются только на вашем компьютере (Windows DPAPI, системная связка ключей Linux/macOS или файлы с правами `0600`).
 
 ![Возможности Ops Deck: защита prod, диагностика, AI, Docker, Ansible](docs/screenshots/workflows-showcase.gif)
 
@@ -19,7 +19,7 @@
 ## Уникальные фишки, которых нет в обычных SSH-клиентах и IDE
 
 1. **Локальный голосовой режим (STT + TTS) с нулевым расходом LLM-токенов *(v4.0)***
-   Говорите с AI-ассистентом голосом и слушайте ответы вслух — **ни один LLM-токен на речь не тратится**. Встроен кроссплатформенный локальный сервер [`scripts/voice-server.py`](scripts/voice-server.py) (`faster-whisper` + `edge-tts` + `F5-TTS` с голосами персонажей), поддержка `Piper TTS` и системных голосов ОС, три готовых профиля («Офисный» на CPU, «Баланс», «Студия» с GPU), горячая клавиша `Ctrl+Shift+M`, активация по ключевому слову (wake word) и фонетический словарь DevOps-терминов (`nginx`, `kubectl`, `ansible`, `postgres`, `sftp`, `prod`…).
+   Говорите с AI-ассистентом голосом и слушайте ответы вслух: **ни один LLM-токен на речь не тратится**. Встроен кроссплатформенный локальный сервер [`scripts/voice-server.py`](scripts/voice-server.py) (`faster-whisper` + `edge-tts` + `F5-TTS` с голосами персонажей), автозапуск и остановка сервера вместе с приложением, поддержка `Piper TTS` и системных голосов ОС, три готовых профиля («Офисный» на CPU, «Баланс», «Студия» с GPU), горячая клавиша `Ctrl+Shift+M`, активация по ключевому слову (wake word) и фонетический словарь DevOps-терминов (`nginx`, `kubectl`, `ansible`, `postgres`, `sftp`, `prod`…).
 
 2. **Управляемый доступ AI к реальной инфраструктуре и интерфейсу (`ops-deck-broker`) *(v4.0)***
    Подключает к Claude Code, Antigravity, Codex и OpenCode **11 MCP-инструментов** (`host_list`, `host_run`, `docker`, `ansible`, `trivy_scan`, `gitlab`, `jira`, `github`, `integration_list`, `active_context`, `ui_control`).
@@ -28,7 +28,7 @@
 
 3. **Четыре AI CLI + локальные/LAN-модели + кросс-агентный Handoff**
    В одном окне работают **Claude Code**, **Antigravity CLI (`agy`)**, **Codex CLI**, **OpenCode**, любые кастомные провайдеры и **локальные/LAN-модели** (`Ollama`, `llama.cpp`, `LM Studio`, `vLLM`, `LiteLLM` с распределением ролей `light` / `heavy` / `docs` и MCP-мостом `ops-deck-local`).
-   - **Handoff между агентами:** начали разбор инцидента в Claude Code — в один клик передаёте задачу, ветку git, изменённые файлы и очищенную от секретов историю в Antigravity или OpenCode.
+   - **Handoff между агентами:** начали разбор инцидента в Claude Code и сразу передаёте задачу, ветку git, изменённые файлы и очищенную от секретов историю в Antigravity или OpenCode.
    - **Изолированные `git worktree`:** AI правит код в отдельной локальной ветке (`~/.ops-deck/worktrees`), не ломая вашу рабочую директорию.
    - **Смена модели на лету** прямо в открытой вкладке и док-панель AI рядом с SSH-терминалом (`Ctrl+Shift+D`) с пересылкой выделенного вывода (`Ctrl+Shift+L`, без авто-`Enter`).
 
@@ -37,11 +37,11 @@
 
 5. **Массовая 2-фазная диагностика и «Расследовать с AI (RCA)»**
    - **Фаза 1:** быстрый опрос группы или всех хостов с автообнаружением `systemd`-юнитов и Docker-контейнеров.
-   - **Фаза 2:** глубокий сбор логов (`journalctl`/`dmesg` через беспарольный `sudo -n`), конфигов, Docker OOM (`OOMKilled`, `RestartCount`), PromQL и API виртуализации (**Proxmox VE**, **VMware vSphere**) — только по проблемным узлам.
-   - Экспорт в самодостаточный **4-вкладочный HTML-отчёт** («Статистика», «Проблемные», «Все по группам», «Алерты»), снимок инфраструктуры `memory.md` или готовый **RCA-бандл** для разбора с AI в один клик (без утечки `Config.Env` контейнеров).
+   - **Фаза 2:** глубокий сбор логов (`journalctl`/`dmesg` через беспарольный `sudo -n`), конфигов, Docker OOM (`OOMKilled`, `RestartCount`), PromQL и API виртуализации (**Proxmox VE**, **VMware vSphere**) только по проблемным узлам.
+   - Экспорт в самодостаточный **4-вкладочный HTML-отчёт** («Статистика», «Проблемные», «Все по группам», «Алерты»), снимок инфраструктуры `memory.md` или готовый **RCA-бандл** для разбора с AI (без утечки `Config.Env` контейнеров).
 
 6. **Умная защита продакшна на всех уровнях**
-   Хосты `prod` автоматически определяются по тегу, имени, группе и маркерам → красная полоса на вкладке и красная рамка вокруг терминала; вставка из истории команд без авто-`Enter`; в Ansible, `systemd` и `ui_control` — обязательное подтверждение (для опасных операций с вводом `prod` и 3-секундной задержкой); в Git — защита веток `main`/`master`/`prod*` и запрет слепого `force push`.
+   Хосты `prod` автоматически определяются по тегу, имени, группе и маркерам → красная полоса на вкладке и красная рамка вокруг терминала; вставка из истории команд без авто-`Enter`; в Ansible, `systemd` и `ui_control` действует обязательное подтверждение (для опасных операций с вводом `prod` и 3-секундной задержкой); в Git защищены ветки `main`/`master`/`prod*` и запрещён слепой `force push`.
 
 7. **Изолированный SSH-конфиг и идеальная работа с буфером на Linux и Windows**
    - Ops Deck держит свой `~/.ops-deck/ssh/config` (`ssh -F`) и **не редактирует ваш `~/.ssh/config`**: ваши правила, `Include config.d/*` и `Match host` всегда имеют приоритет.
@@ -62,13 +62,13 @@
 - **Инструменты SSH:** проброс портов (SSH-туннели), port knocking, сравнение двух хостов, массовая отправка команды во все открытые SSH-вкладки (с подтверждением и списком хостов), сохранённые команды и сниппеты с переменными (`$VAR`, `${VAR}`, `{{var}}` и подтягиванием из `.env`).
 - **Умная история команд (`Ctrl+Shift+R`):** локальный индекс с маскированием секретов и автоматической фильтрацией паролей, импорт из базы **Atuin**, фильтры «текущий хост / проект / все», нечёткий поиск.
 - **Журналы SSH-сессий:** отдельный лог на вкладку в папке проекта с авто-маскированием секретов, настраиваемой ротацией по дням и МБ, встроенным поиском по всем журналам.
-- **Комфорт терминала:** вставка по ПКМ без лишнего меню (меню — при пустом буфере или `Shift+ПКМ`), вставка скриншотов из буфера (`Win+Shift+S`, `wl-paste`, `xclip`) и перетаскивание файлов путями в консоль, стабильная прокрутка на дробном DPI (125%/150%) и после переключения вкладок.
+- **Комфорт терминала:** вставка по ПКМ без лишнего меню (меню открывается при пустом буфере или по `Shift+ПКМ`), вставка скриншотов из буфера (`Win+Shift+S`, `wl-paste`, `xclip`) и перетаскивание файлов путями в консоль, стабильная прокрутка на дробном DPI (125%/150%) и после переключения вкладок.
 
 ### Мониторинг, диагностика, `systemd` и логи
 - **Встроенный Мониторинг:** подключение **Prometheus / Alertmanager** (в т.ч. через SSH jump-хост), **Proxmox VE**, **VMware vSphere**, прямой опрос `node_exporter` / `cAdvisor` / SSH по запросу и через Watchlist (без лишней фоновой нагрузки), SVG-графики, дашборд хоста с контейнерами, быстрые PromQL-пресеты, 5 локальных правил алертов с заглушкой (15м / 1ч / 24ч) и системными уведомлениями.
 - **Диагностика хоста:** 4 KPI-карточки (CPU, RAM, Swap, Uptime), диски с прогресс-барами, проверка EOL ОС, виртуализация, проверка обновления ядра и необходимости перезагрузки, сеть и NTP, активные сеансы, топ-5 процессов по CPU и RAM, проверка Docker OOM (`OOMKilled`, `RestartCount`) и критичных ошибок `journalctl`/`dmesg`.
 - **Панель `systemd` и единый просмотрщик логов:** список юнитов, просмотр unit-файлов, `systemd-timers` и `crontab`, управление сервисами с защитой `prod`; единый лог-вьюер для хостов и Docker-контейнеров с режимом `sudo`/root (пароль только в памяти или из хранилища секретов), автопоиском логов, потоком `follow`/хвост, фильтрацией по уровням, regex, инверсией и отправкой фрагмента в AI RCA.
-- **Генератор отчётов по инциденту и диагностике:** собирает контекст из диагностики, алертов, логов, SSH-журналов и AI-сессий; 3 уровня детализации (подробно, кратко, 2–5 пунктов); публикация в Jira (комментарий, новая задача, списание времени с откатом), экспорт в автономный HTML или копирование.
+- **Генератор отчётов по инциденту и диагностике:** собирает контекст из диагностики, алертов, логов, SSH-журналов и AI-сессий; 3 уровня детализации (подробно, кратко, 2-5 пунктов); публикация в Jira (комментарий, новая задача, списание времени с откатом), экспорт в автономный HTML или копирование.
 
 ### AI-агенты, голос и автоматизация
 - **Провайдеры:** Claude Code, Antigravity CLI (`agy`), Codex CLI, OpenCode, кастомные провайдеры, локальные и LAN-модели (Ollama, `llama.cpp`, LM Studio, vLLM, LiteLLM).
@@ -124,14 +124,14 @@
 ## Быстрый старт и установка
 
 1. Скачайте актуальный релиз со страницы [Releases](https://github.com/Torivald/ops-deck/releases/latest):
-   - **Windows:** `OpsDeck-Setup-x.y.z.exe` (установщик с автообновлением) или `OpsDeck-Portable-x.y.z.exe`. Установщик не подписан коммерческим сертификатом — SmartScreen покажет предупреждение о неизвестном издателе.
+   - **Windows:** `OpsDeck-Setup-x.y.z.exe` (установщик с автообновлением) или `OpsDeck-Portable-x.y.z.exe`. Установщик не подписан коммерческим сертификатом, поэтому SmartScreen покажет предупреждение о неизвестном издателе.
    - **Linux:** `OpsDeck-Debian-Ubuntu-x.y.z.deb` (Debian 10+, Ubuntu 22.04+), `OpsDeck-Fedora-RHEL-openSUSE-x.y.z.rpm` (Fedora, RHEL/Alma/Rocky 8+, openSUSE) или `OpsDeck-Linux-x.y.z.AppImage` (Arch и остальные дистрибутивы; собрано под glibc 2.28). Для проверки системных зависимостей запустите `scripts/linux-check.sh`.
 2. При первом запуске откроется **Мастер настройки**: тема и масштаб, шрифт консоли, нужные разделы, импорт хостов + SSH-ключ по умолчанию и выбор AI-провайдера.
 3. **Запуск локального голосового сервера *(опционально)*:**
    ```bash
    python3 scripts/voice-server.py
    ```
-   Подробная настройка всех модулей, ключей, хранилищ, AI-брокера, голоса и интеграций — в **[docs/SETUP.md](docs/SETUP.md)**.
+   Подробная настройка всех модулей, ключей, хранилищ, AI-брокера, голоса и интеграций описана в **[docs/SETUP.md](docs/SETUP.md)**.
 
 ### Сборка из исходников и тесты
 
@@ -157,7 +157,7 @@ Everything runs locally with your real system binaries (`ssh`, `claude`, `agy`, 
 
 ### What Makes Ops Deck Unique
 
-- **Zero-Token Local Voice Mode (STT + TTS, New in v4.0):** Cross-platform [`scripts/voice-server.py`](scripts/voice-server.py) (`faster-whisper`, `edge-tts`, `F5-TTS` custom character voices, `Piper`, OS voices), 3 hardware profiles (Office / Balanced / Studio), `Ctrl+Shift+M`, wake word and DevOps pronunciation rules — zero LLM tokens spent on speech.
+- **Zero-Token Local Voice Mode (STT + TTS, New in v4.0):** Cross-platform [`scripts/voice-server.py`](scripts/voice-server.py) (`faster-whisper`, `edge-tts`, `F5-TTS` custom character voices, `Piper`, OS voices) with automatic start/stop alongside Ops Deck, 3 hardware profiles (Office / Balanced / Studio), `Ctrl+Shift+M`, wake word and DevOps pronunciation rules (zero LLM tokens spent on speech).
 - **Permissioned AI Broker & Full `ui_control` (11 MCP Tools):** Connect Claude Code, Antigravity (`agy`), Codex and OpenCode to your real servers, Docker, Ansible, Trivy, GitLab/Jira/GitHub and the Ops Deck UI itself (`active_context`, `terminal_send`, `open_file`, `edit_repo_file`, `prepare_ansible`, `set_theme`, etc.) with time-boxed per-host/mask grants, mandatory approval for writes & `prod` (700 ms anti-accidental guard), full audit log (`~/.ops-deck/audit/`) and one-click revoke all.
 - **Multi-AI Workstation + Cross-Agent Handoff & Git Worktrees:** Run Claude Code, Antigravity CLI, Codex CLI, OpenCode, custom providers and local/LAN models (`Ollama`, `llama.cpp`, `LM Studio`, `vLLM`, `LiteLLM`) side by side, switch models live, isolate AI edits in `git worktree` and hand off full session context across agents with secret masking.
 - **AI-Isolated Secrets Subsystem (`Ctrl+Shift+K`):** Built-in KeePass (`.kdbx` via `kdbxweb` + Argon2 / `keepassxc-cli`), HashiCorp Vault (OIDC, KV v1/v2, dynamic DB credentials, SSH cert signing), Passwork REST v4 and Devolutions Server (DVLS) with 30 s clipboard auto-clear and reference-only bindings.

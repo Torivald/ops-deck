@@ -111,6 +111,11 @@ const desktop = {
     kdbxCreateEntry: (o) => call('secrets:kdbxCreateEntry', o),
     oidcWait: (o) => call('secrets:oidcWait', o),
   },
+  voiceServer: {
+    status: (o) => call('voice:status', o),
+    start: (o) => call('voice:start', o),
+    stop: () => call('voice:stop'),
+  },
   // OS integration (desktop/shell.js): tray, hotkey, badge, progress, jump list, links, notifications with buttons, keep-awake, secrets.
   shell: {
     ready: () => call('shell:ready'),

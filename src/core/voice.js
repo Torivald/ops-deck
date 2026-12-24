@@ -52,6 +52,8 @@ const DEVOPS_PHONETIC = [
 function defaultVoiceConfig() {
   return {
     enabled: false,
+    autoStartServer: true,
+    pythonPath: '',
     defaultGender: 'female',
     sttEngine: 'http',
     sttBin: '',
@@ -95,6 +97,8 @@ function normalizeVoiceConfig(raw) {
   }
   return {
     enabled: !!s.enabled,
+    autoStartServer: s.autoStartServer !== false,
+    pythonPath: String(s.pythonPath || '').trim(),
     defaultGender: s.defaultGender === 'male' ? 'male' : 'female',
     sttEngine: STT_ENGINES.includes(s.sttEngine) ? s.sttEngine : d.sttEngine,
     sttBin: String(s.sttBin || '').trim().slice(0, 300),
