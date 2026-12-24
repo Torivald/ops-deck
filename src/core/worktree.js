@@ -85,8 +85,25 @@ function claudeOverview(lines) {
   const counts = banner.slice(0, hint).find(line => /^(?:\d+\s+[\p{L} ]+\s*[·|,]?\s*)+$/u.test(line));
   if (!counts) return 'unknown';
   const states = [...counts.matchAll(/(\d+)\s+([a-z][a-z ]*)/gi)].filter((match) => Number(match[1]) > 0);
-  if (!states.every((match) => /^(?:completed|done|stopped)$/i.test(match[2].trim()))) return 'active';
-  return 'completed';
+  let awaiting = 0;
+  for (const [, count, label] of states) {
+    const state = label.trim().toLowerCase();
+    if (state === 'awaiting input' || state === 'needs input') awaiting += Number(count);
+    else if (!['completed', 'done', 'stopped'].includes(state)) return 'active';
+  }
+  if (!awaiting) return 'completed';
+
+  // Claude sometimes lists a chat under Needs input with the explicit
+  // placeholder "No response requested." in its status column.
+  const rows = lines.slice(hint + 1);
+  const start = rows.findIndex(line => /^\s*Needs input\s*$/i.test(line));
+  if (start < 0) return 'active';
+  let placeholders = 0;
+  for (const row of rows.slice(start + 1)) {
+    if (/^\s*(?:Completed|Running|Working|Stopped|Failed|Paused|Queued)\s*$/i.test(row)) break;
+    if (/\s{2,}No response requested\.(?:\s*$|\s{2,}\S)/i.test(row)) placeholders++;
+  }
+  return placeholders === awaiting ? 'no-request' : 'active';
 }
 // Require the elapsed-time footer and an empty native input prompt on the
 // current screen. Raw PTY chunks can contain erased text from another view.
@@ -99,6 +116,7 @@ function sessionState(tab, now) {
   if (!tab.got) return { id: 'start', label: 'запускается', rank: 2 };
   const claude = tab.kind === 'claude' && (!tab.cli || tab.cli === 'claude');
   if (claude && tab.claudeOverview === 'completed') return { id: 'overview', label: 'все диалоги завершены', rank: 2 };
+  if (claude && tab.claudeOverview === 'no-request') return { id: 'overview', label: 'ввод не запрошен', rank: 2 };
   if (claude && tab.claudeOverview === 'unknown') return { id: 'quiet', label: 'список диалогов', rank: 2 };
   if (claude && tab.claudeOverview === 'active') return { id: 'busy', label: 'есть фоновые диалоги', rank: 1 };
   const screen = tab.statusScreen ?? String(tab.tail || '').slice(-400);

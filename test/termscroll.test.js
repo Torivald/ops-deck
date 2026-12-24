@@ -17,6 +17,33 @@ test('Linux PRIMARY pastes once per middle click and leaves keyboard paste alone
   assert.deepStrictEqual(out, ['selected', 'selected']);
 });
 
+test('Windows right-click consumes duplicate context and native paste events without blocking Ctrl+V', () => {
+  const events = {};
+  let time = 100;
+  let clicks = 0;
+  let blocked = 0;
+  const mouse = { preventDefault() {}, stopPropagation() {} };
+  const paste = { preventDefault() { blocked++; }, stopImmediatePropagation() {} };
+  TS.attachWindowsRightClick({ addEventListener(type, fn, capture) { assert.strictEqual(capture, true); events[type] = fn; } },
+    () => { clicks++; }, () => time);
+  events.mousedown({ button: 2 });
+  events.paste(paste);
+  events.contextmenu(mouse);
+  events.contextmenu(mouse);
+  events.paste(paste);
+  assert.strictEqual(clicks, 1);
+  assert.strictEqual(blocked, 2);
+  events.keydown({ key: 'v', ctrlKey: true });
+  events.paste(paste);
+  assert.strictEqual(blocked, 2);
+  events.mousedown({ button: 2 });
+  events.contextmenu(mouse);
+  assert.strictEqual(clicks, 2);
+  time += 400;
+  events.paste(paste);
+  assert.strictEqual(blocked, 2);
+});
+
 function makeFakeTerm({ offsetParent = {}, offsetHeight = 700, scrollTop = 0, scrollHeight = 4000, clientHeight = 700, baseY = 200, viewportY = 200, rowHeight = 16, float32Clamp = false, mouseActive = false, bufType = 'normal' } = {}) {
   let _scrollTop = scrollTop;
   const el = {

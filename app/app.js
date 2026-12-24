@@ -670,7 +670,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     if (k === 'v' && !ev.shiftKey) { pasteInto(tab); return false; }
     return true;
   });
-  host.addEventListener('contextmenu', async (e) => {
+  const terminalContextMenu = async (e) => {
     e.preventDefault();
     e.stopPropagation();
     const at = { x: e.clientX, y: e.clientY };
@@ -684,7 +684,9 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
       { label: 'История команд…  (Ctrl+Shift+R)', icon: 'search', click: () => cmdHistoryDialog(tab) },
       { label: 'Очистить экран', click: () => { term.clear(); focusTabTerm(tab); } },
     ], at).catch(() => {});
-  });
+  };
+  if (isWin) TS.attachWindowsRightClick(host, terminalContextMenu);
+  else host.addEventListener('contextmenu', terminalContextMenu);
   host.addEventListener('paste', (e) => { const fs = e.clipboardData && e.clipboardData.files; if (fs && fs.length) { e.preventDefault(); e.stopPropagation(); attachFiles([...fs], tab); } }, true);
   // Absolute cwd goes to the pty; a relative one is applied by `cd` in the shell (shells start in the home folder).
   const realCwd = cwd && isAbs(cwd) ? cwd : undefined;
@@ -4536,7 +4538,7 @@ function claudeMoreMenu() {
   ]).catch(() => {});
 }
 /* ---------- notifications, action journal, host diagnostics, notes, comparison ---------- */
-const notifyMem = { m: {} };
+const tabNotificationEvents = ACT.createTabNotifier();
 const TAB_NOTIFY_GROUP = 'claude-tab';
 const activeTabNotes = new Set();
 function closeTabNotification(tabId) {
@@ -4547,7 +4549,7 @@ function closeTabNotification(tabId) {
   else if (desktop && desktop.notification && desktop.notification.close) desktop.notification.close({ tag, group: TAB_NOTIFY_GROUP }).catch(() => {});
 }
 window.addEventListener('focus', () => {
-  if (activeTab && activeTab.kind === 'claude') closeTabNotification(activeTab.id);
+  for (const id of activeTabNotes) closeTabNotification(id);
 });
 function refreshClaudeStatus(tab) {
   if (!tab.alive || tab.kind !== 'claude' || tab.cli !== 'claude') return;
@@ -4557,7 +4559,7 @@ function refreshClaudeStatus(tab) {
   const end = first + tab.term.rows;
   const read = (from, to) => Array.from({ length: to - from }, (_, index) =>
     buffer.getLine(from + index)?.translateToString(true) || '');
-  tab.claudeOverview = WT.claudeOverview(read(first, Math.min(first + 12, end)));
+  tab.claudeOverview = WT.claudeOverview(read(first, end));
   tab.statusScreen = read(Math.max(first, end - 12), end).join('\n').trim();
   if (tab.claudeOverview) {
     tab.claudeSubmitAt = 0;
@@ -4568,11 +4570,12 @@ function refreshClaudeStatus(tab) {
 function notifyTick() {
   const live = tabs.filter((t) => t.kind !== 'web');
   for (const t of live) refreshClaudeStatus(t);
-  const r = ACT.transitions(notifyMem.m, live); notifyMem.m = r.next;
+  const events = tabNotificationEvents(live);
   updateAttention();
   try { const bg = ACT.badge(live); document.title = bg + 'Ops Deck'; setSessCount(Number((/\d+/.exec(bg) || [0])[0])); } catch (e) { /* ignore */ }
   if (cfg().notify === false) return;
-  for (const ev of r.events) {
+  for (const ev of events) {
+    if (ev.kind === 'done' && cfg().notifyCompletion === false) continue;
     const t = tabs.find((x) => x.id === ev.id); if (!t) continue;
     const here = document.hasFocus() && activeTab === t;
     if (here && ev.kind !== 'exit') continue;
@@ -4582,7 +4585,7 @@ function notifyTick() {
       body: 'Claude ' + ev.text,
       tag: 'tab-' + ev.id,
       group: TAB_NOTIFY_GROUP,
-      persist: ev.kind !== 'exit',
+      persist: ev.kind === 'ask',
       action: { type: 'tab', id: ev.id },
     };
     activeTabNotes.add(ev.id);
@@ -13386,7 +13389,8 @@ async function settingsDialog(startSection) {
         toggleRow(pane, 'Скрывать пароли и токены в журнале SSH', 'Рекомендуется держать включённым. Это фильтр, а не гарантия.', () => cfg().logMask !== false, (v) => { cfg().logMask = v; });
       } else if (key === 'notify') {
         head('Уведомления', 'Только для сессий Claude. Хосты и обычные терминалы не уведомляют.');
-        toggleRow(pane, 'Claude ждёт ответа или закончил', 'Системное уведомление, когда окно не в фокусе, и заметка в приложении, если открыта другая вкладка. В заголовке окна и на кнопке «Сессии» видно число сессий, которые ждут вас.', () => cfg().notify !== false, (v) => { cfg().notify = v; if (v) { try { Notification.requestPermission(); } catch (e) { /* ignore */ } } });
+        toggleRow(pane, 'Уведомления Claude', 'Системное уведомление, когда окно не в фокусе, и заметка в приложении, если открыта другая вкладка. В заголовке окна и на кнопке «Сессии» видно число сессий, которые ждут вас.', () => cfg().notify !== false, (v) => { cfg().notify = v; if (v) { try { Notification.requestPermission(); } catch (e) { /* ignore */ } } });
+        toggleRow(pane, 'Сообщать о завершении ответа', 'Выключите, чтобы убрать «Claude закончил и ждёт ввода». Запросы подтверждения и сообщения о закрытии сессии останутся при включённых уведомлениях Claude.', () => cfg().notifyCompletion !== false, (v) => { cfg().notifyCompletion = v; });
       } else if (key === 'system') {
         head('Трей, ссылки и запуск', 'Как Ops Deck встроен в систему: значок в трее, горячая клавиша, автозапуск, ссылки opsdeck://.');
         embedded(() => systemSettings(pane));

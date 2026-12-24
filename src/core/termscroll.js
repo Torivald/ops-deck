@@ -134,4 +134,30 @@ function attachPrimaryPaste(host, term) {
   }, true);
 }
 
-module.exports = { patchViewport, syncViewport, attachWheelBottomGuard, attachPrimaryPaste, isShiftEnter, shouldSendNewlineOnShiftEnter };
+// Capture Windows right-clicks before xterm focuses its clipboard textarea.
+// Drop a native paste for the same gesture, leaving keyboard paste alone.
+function attachWindowsRightClick(host, handleContext, now = Date.now) {
+  let expires = 0;
+  let handled = false;
+  host.addEventListener('mousedown', (event) => {
+    if (event.button !== 2) { expires = 0; return; }
+    expires = now() + 350;
+    handled = false;
+  }, true);
+  host.addEventListener('keydown', () => { expires = 0; }, true);
+  host.addEventListener('contextmenu', (event) => {
+    event.preventDefault();
+    event.stopPropagation();
+    if (handled && now() < expires) return;
+    handled = true;
+    expires = now() + 350;
+    handleContext(event);
+  }, true);
+  host.addEventListener('paste', (event) => {
+    if (now() >= expires) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+}
+
+module.exports = { patchViewport, syncViewport, attachWheelBottomGuard, attachPrimaryPaste, attachWindowsRightClick, isShiftEnter, shouldSendNewlineOnShiftEnter };

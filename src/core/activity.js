@@ -26,17 +26,18 @@ function isUserInput(chunk) {
 // ---- 1. notifications -------------------------------------------------------------------------
 // prev: {id: {state, busySince, notifiedDone, notifiedAsk, notifiedInputAt}}, returns the events to notify about and the new memory.
 // Only claude tabs notify: «ждёт вашего ответа» (needs a click) and «закончил» (was busy for a while, now idle).
-// Once a wait notification fires for the current user turn (tab.lastInput), it will not repeat even if the TUI redraws
-// until the user actually sends new input into the tab.
+// Native Claude notifications are keyed by submitted turns. Focus, typing,
+// and switching to the overview must not make an old turn eligible again.
 function transitions(prev, tabs, now) {
   const t = now || Date.now(); const next = {}; const events = [];
   for (const tab of tabs || []) {
     const st = WT.sessionState(tab, t).id; const old = (prev || {})[tab.id] || {};
     if (tab.claudeOverview) {
-      next[tab.id] = { state: 'overview', busySince: 0 };
+      next[tab.id] = { ...old, state: 'overview', busySince: 0 };
       continue;
     }
-    const inputAt = Number(tab.lastInput) || 0;
+    const native = tab.cli === 'claude' || tab.claudeSubmitAt !== undefined;
+    const inputAt = Number(native ? tab.claudeSubmitAt : tab.lastInput) || 0;
     const newTurn = old.notifiedInputAt !== undefined && inputAt > old.notifiedInputAt;
     let notifiedDone = newTurn ? false : !!old.notifiedDone;
     let notifiedAsk = newTurn ? false : !!old.notifiedAsk;
@@ -51,19 +52,36 @@ function transitions(prev, tabs, now) {
         notifiedDone = true;
         notifiedInputAt = inputAt;
       } else if (st === 'idle' && old.state === 'busy' && old.busySince && t - old.busySince >= 8000 && !notifiedDone
-        && (tab.claudeSubmitAt === undefined || tab.claudeSubmitAt > (old.doneSubmitAt || 0))) {
+        && (!native || inputAt > (old.doneSubmitAt || 0))) {
         events.push({ id: tab.id, title: tab.title, kind: 'done', text: 'закончил и ждёт ввода' });
         notifiedDone = true;
         notifiedInputAt = inputAt;
-        doneSubmitAt = tab.claudeSubmitAt;
       } else if (st === 'done' && old.state && old.state !== 'done') {
         events.push({ id: tab.id, title: tab.title, kind: 'exit', text: 'сессия завершилась' });
       }
     }
+    // Even a short or foreground completion consumes the turn. A later
+    // repaint can look busy for >8s while still showing the same footer.
+    if (native && (st === 'idle' || st === 'ask')) doneSubmitAt = Math.max(doneSubmitAt || 0, inputAt);
     if (st === 'idle' && old.state === 'busy') busySince = 0;
     next[tab.id] = { state: st, busySince, notifiedDone, notifiedAsk, notifiedInputAt, doneSubmitAt };
   }
   return { events, next };
+}
+// Keep the receipt for the lifetime of the terminal, even if a poll skips it.
+// Consume events before focus/preferences filter them, never queue for blur.
+function createTabNotifier() {
+  const memory = new WeakMap();
+  return (tabs, now) => {
+    const events = [];
+    for (const tab of tabs) {
+      if (tab.kind !== 'claude') continue;
+      const { next, events: pending } = transitions({ [tab.id]: memory.get(tab) }, [tab], now);
+      memory.set(tab, next[tab.id]);
+      events.push(...pending);
+    }
+    return events;
+  };
 }
 // Window title badge: how many claude sessions wait for the user.
 function badge(tabs, now) {
@@ -137,4 +155,4 @@ function searchNotes(hosts, q) {
   return Object.entries(hosts || {}).filter(([, h]) => h.notes && (String(h.notes.text || '') + ' ' + (h.notes.items || []).map((i) => i.t).join(' ')).toLowerCase().includes(q)).map(([a]) => a);
 }
 
-module.exports = { transitions, badge, isVisibleOutput, isUserInput, parseJournal, filterJournal, journalReport, preflight, noteSummary, cleanNotes, searchNotes };
+module.exports = { transitions, createTabNotifier, badge, isVisibleOutput, isUserInput, parseJournal, filterJournal, journalReport, preflight, noteSummary, cleanNotes, searchNotes };

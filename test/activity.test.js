@@ -4,6 +4,37 @@ const assert = require('node:assert');
 const A = require('../src/core/activity.js');
 const H = require('../src/core/hostdiag.js');
 
+test('one completion across repeated redraws, missing polls, overview and hours of inactivity', () => {
+  const poll = A.createTabNotifier();
+  const tab = { id: 'a', kind: 'claude', cli: 'claude', alive: true, got: true,
+    statusScreen: '✻ Worked for 10s\n❯', claudeSubmitAt: 1000 };
+  const cycle = (at, duration = 10000) => {
+    tab.lastOut = at;
+    assert.deepEqual(poll([tab], at), []);
+    tab.lastOut += duration - 4000;
+    return poll([tab], at + duration).map(e => e.kind);
+  };
+  assert.deepEqual(cycle(1000), ['done']);
+  for (let i = 1; i <= 100; i++) {
+    const at = i * 300000;
+    tab.lastInput = at;
+    poll([], at);
+    assert.deepEqual(cycle(at), []);
+  }
+  tab.claudeOverview = 'completed';
+  poll([tab], 31000000);
+  tab.claudeOverview = '';
+  assert.deepEqual(cycle(32000000), []);
+  tab.claudeSubmitAt = 33000000;
+  assert.deepEqual(cycle(33000000, 5000), []);
+  assert.deepEqual(cycle(34000000), []);
+  tab.claudeSubmitAt = 35000000;
+  assert.deepEqual(cycle(35000000), ['done']);
+  delete tab.claudeSubmitAt;
+  tab.lastInput = 36000000;
+  assert.deepEqual(cycle(36000000), []);
+});
+
 test('Claude silence and an active review do not signal completion', () => {
   const prev = { t: { state: 'busy', busySince: 1000 } };
   const tab = { id: 't', kind: 'claude', cli: 'claude', alive: true, got: true, lastOut: 12000 };
@@ -248,4 +279,35 @@ test('Claude completion needs a current footer and one submitted turn per notifi
   const redraw = { ...ready, lastInput: 17500, lastOut: 18000 };
   const again = A.transitions(first.next, [redraw], 18100);
   assert.deepStrictEqual(A.transitions(again.next, [redraw], 30000).events, []);
+});
+
+test('Claude overview ignores Needs input placeholders only when every advertised request is accounted for', () => {
+  const W = require('../src/core/worktree');
+  const banner = ['     Claude Code v2.1.348', '     New sessions: model · ~/project',
+    '     1 awaiting input · 75 completed', '',
+    'Your session moved to the background · enter to open · esc to return · ctrl+c twice to exit and keep it running',
+    '', 'Needs input', '❯ ✻ Storage check          No response requested.           8s',
+    '', 'Completed', '  An older conversation'];
+  assert.equal(W.claudeOverview(banner), 'no-request');
+  const claude = { id: 'c', kind: 'claude', cli: 'claude', alive: true, got: true, pty: {}, claudeOverview: 'no-request' };
+  assert.equal(W.tabNeedsCloseWarning(claude), false);
+  assert.deepEqual(A.transitions({}, [claude]).events, []);
+  assert.equal(W.claudeOverview(banner.map(line => line.replace('No response requested.', 'Allow this command?'))), 'active');
+  assert.equal(W.claudeOverview(banner.map(line => line.replace('1 awaiting input', '2 awaiting input'))), 'active');
+  assert.equal(W.claudeOverview(banner.map(line => line.replace('1 awaiting input', '1 running · 1 awaiting input'))), 'active');
+  assert.equal(W.claudeOverview(banner.slice(0, 7)), 'active');
+});
+
+test('opening the Claude overview and typing do not rearm an already notified request', () => {
+  const tab = { id: 'c', kind: 'claude', cli: 'claude', alive: true, got: true, lastOut: 500,
+    statusScreen: 'Do you want to proceed?', claudeSubmitAt: 200, lastInput: 200 };
+  const first = A.transitions({}, [tab], 3000);
+  assert.equal(first.events[0].kind, 'ask');
+  const overview = A.transitions(first.next, [{ ...tab, claudeSubmitAt: 0, claudeOverview: 'no-request' }], 4000);
+  const back = A.transitions(overview.next, [{ ...tab, claudeSubmitAt: 0, lastInput: 4500 }], 5000);
+  assert.deepEqual(back.events, []);
+  const submitted = { ...tab, claudeSubmitAt: 6000, lastInput: 6000, lastOut: 6200 };
+  const busy = A.transitions(back.next, [{ ...submitted, statusScreen: 'Esc to interrupt' }], 6300);
+  const next = A.transitions(busy.next, [submitted], 9000);
+  assert.equal(next.events[0].kind, 'ask');
 });
