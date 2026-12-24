@@ -84,6 +84,31 @@ const TOOLS = [
       additionalProperties: false,
     },
   },
+  {
+    name: 'active_context',
+    description: 'Read-only snapshot of what is currently open on the user\'s main Ops Deck screen: active terminal (SSH/shell/AI) screen buffer, open Repo editor file, or Ansible dialog and its last log output. Secret values are masked. Use this when the user asks you to look at what is currently on their screen.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        lines: { type: 'integer', minimum: 20, maximum: 500, description: 'Max terminal/log lines to include (default 200)' },
+        focus: { type: 'string', enum: ['auto', 'terminal', 'repo', 'ansible'], description: 'Which active view to prioritize (default auto)' },
+      },
+      additionalProperties: false,
+    },
+  },
+  {
+    name: 'ui_control',
+    description: 'Control the Ops Deck desktop UI on behalf of the user (safe navigation and preparation only, never executes destructive actions or runs playbooks). Actions: open_ssh{host}, open_section{section}, open_files{host?}, open_repo_file{repo?,path,line?}, prepare_ansible{repo?,playbook?,inventory?,limit?,tags?,skip_tags?,extra_vars?,mode?}.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['open_ssh', 'open_section', 'open_files', 'open_repo_file', 'prepare_ansible'] },
+        args: { type: 'object', additionalProperties: true },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+  },
 ];
 
 async function integrationCall(params, provider = 'gitlab', kind = 'integration') {
@@ -146,7 +171,7 @@ async function handle(m) {
   if (method === 'tools/list') return send({ jsonrpc: '2.0', id, result: { tools: TOOLS } });
   if (method === 'tools/call') {
     const name = params && params.name;
-    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : name === 'integration_list' ? integrationList() : name === 'gitlab' || name === 'jira' || name === 'github' ? await integrationCall(params.arguments || {}, name) : name === 'docker' || name === 'ansible' ? await integrationCall(params.arguments || {}, name, name) : name === 'trivy_scan' ? await integrationCall({ host: params.arguments && params.arguments.host, action: params.arguments && params.arguments.kind, args: params.arguments || {} }, 'trivy', 'trivy') : text('unknown tool', true);
+    const out = name === 'host_list' ? hostList() : name === 'host_run' ? await hostRun(params.arguments) : name === 'integration_list' ? integrationList() : name === 'gitlab' || name === 'jira' || name === 'github' ? await integrationCall(params.arguments || {}, name) : name === 'docker' || name === 'ansible' ? await integrationCall(params.arguments || {}, name, name) : name === 'trivy_scan' ? await integrationCall({ host: params.arguments && params.arguments.host, action: params.arguments && params.arguments.kind, args: params.arguments || {} }, 'trivy', 'trivy') : name === 'active_context' ? await integrationCall({ action: 'read', args: params.arguments || {} }, 'active_context', 'active_context') : name === 'ui_control' ? await integrationCall({ action: params.arguments && params.arguments.action, args: (params.arguments && params.arguments.args) || {} }, 'ui_control', 'ui_control') : text('unknown tool', true);
     return send({ jsonrpc: '2.0', id, result: out });
   }
   if (id !== undefined && id !== null) send({ jsonrpc: '2.0', id, error: { code: -32601, message: 'method not found' } });

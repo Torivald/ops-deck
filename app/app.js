@@ -1430,8 +1430,24 @@ async function ansibleDialog(pre) {
     || a.repos[0] || null;
   let scan = { playbooks: [], invs: [], cfgInv: '' }; let pb = null;
   let invSel = []; let invCache = {}; let invData = null; let showLocalInv = false; let extraTags = [];
-  const P = { mode: 'checkdiff', verbosity: 0, tags: [], skipTags: [], extraVars: {}, extraText: '', become: false, forks: '', limit: '', startAt: '', step: false }; let lastCheck = null; let lastOut = '';
+  const P = {
+    mode: (pre && pre.mode) || 'checkdiff',
+    verbosity: 0,
+    tags: Array.isArray(pre && pre.tags) ? [...pre.tags] : [],
+    skipTags: Array.isArray(pre && pre.skipTags) ? [...pre.skipTags] : [],
+    extraVars: (pre && pre.extraVars && typeof pre.extraVars === 'object') ? { ...pre.extraVars } : {},
+    extraText: '',
+    become: false,
+    forks: '',
+    limit: (pre && pre.limit) ? String(pre.limit) : '',
+    startAt: '',
+    step: false,
+  }; let lastCheck = null; let lastOut = '';
+  if (pre && Array.isArray(pre.inventory) && pre.inventory.length) invSel = [...pre.inventory];
+  if (pre && pre.playbook) pb = { rel: String(pre.playbook), tags: [], local: false };
   const memo = () => (a.invSel = a.invSel || {});
+  const prevAnsibleCtx = liveContext.ansible;
+  liveContext.ansible = () => ({ repo: repo?.path || '', repoName: repo?.name || '', playbook: pb?.rel || '', mode: P.mode, limit: P.limit, inventory: [...invSel], tags: [...P.tags], log: lastOut });
   return modal((box, close) => {
     box.style.cssText += ';min-height:70vh';
     const top = el('div'); top.classList.add('bar'); box.appendChild(top);
@@ -2879,7 +2895,15 @@ async function workspaceDialog(root) {
       rtabs.textContent = ''; rtabs.style.display = open.length ? '' : 'none';
       for (const t of ED.repoTabs(open)) { const b = el('button', 'tab' + (t.root === at ? ' on' : ''), (t.dirty ? '● ' : '') + t.label + ' (' + t.count + ')'); b.style.cssText = 'flex:0 0 auto;max-width:none;font-weight:600'; b.title = t.root; b.onclick = () => { const last = lastIn.get(t.root); show(open.includes(last) ? last : open.find((f) => f.root === t.root)); }; rtabs.appendChild(b); }
       tabs.textContent = ''; for (const f of open.filter((g) => g.root === at)) { const shown = panes.some((p) => p.cur === f); const b = el('button', 'tab pin' + (shown ? ' on' : ''), (f.dirty ? '● ' : '') + f.rel.split('/').pop()); b.title = f.root + '\n' + f.rel; b.onclick = () => show(f); const x2 = el('span', '', ' ×'); x2.onclick = async (e) => { e.stopPropagation(); if (f.dirty && !(await confirmBox('Закрыть без сохранения?', [f.rel], 'Закрыть'))) return; files.delete(f.full); for (const p of panes) if (p.cur === f) { const rest = [...files.values()].sort((g, h) => (h.root === f.root) - (g.root === f.root)); const n = rest.find((g) => !panes.some((q) => q !== p && q.cur === g)) || rest[0] || null; p.cur = n; p.editor.setModel(n ? n.model : null); } f.model.dispose(); focusPane(pane); }; b.appendChild(x2); closers.set(f, x2.onclick); b.oncontextmenu = (ev) => { ev.preventDefault(); desktop.Menu.popup([{ label: 'Закрыть', click: () => closers.get(f)({ stopPropagation() {} }) }, { label: 'Закрыть остальные', click: async () => { for (const g of open.filter((o) => o.root === f.root && o !== f)) { await closers.get(g)({ stopPropagation() {} }); } } }, { type: 'separator' }, { label: 'Копировать путь', click: () => navigator.clipboard.writeText(f.full).catch(() => {}) }, { label: 'Показать в проводнике', click: () => desktop.shell.reveal(f.full).catch(() => {}) }]).catch(() => {}); }; tabs.appendChild(b); } };
-    const show = (f) => { hideOvr(); hideDiff(); markActive(f.full); pane.cur = f; cur = f; paintEol(); editor.setModel(f.model); if (leftMode === 'outline') paintOutline(); focusPane(pane); if (f.reveal) { editor.revealLineInCenter(f.reveal); editor.setPosition({ lineNumber: f.reveal, column: 1 }); f.reveal = 0; } editor.focus(); };
+    const show = (f) => { hideOvr(); hideDiff(); markActive(f.full); pane.cur = f; cur = f; liveContext.repo = () => (cur && cur.model ? { root: cur.root, rel: cur.rel, dirty: cur.dirty, line: (editor && editor.getPosition && editor.getPosition()?.lineNumber) || 1, text: cur.model.getValue() } : null); paintEol(); editor.setModel(f.model); if (leftMode === 'outline') paintOutline(); focusPane(pane); if (f.reveal) { editor.revealLineInCenter(f.reveal); editor.setPosition({ lineNumber: f.reveal, column: 1 }); f.reveal = 0; } editor.focus(); };
+    liveContext.openRepoFile = async (repoQuery, rel, line) => {
+      const list = (c && c.workspaces) || [];
+      const q = String(repoQuery || '').toLowerCase();
+      const targetRoot = q ? list.find((r) => r.toLowerCase() === q || nameOf(r).toLowerCase() === q || r.toLowerCase().includes(q)) : (cur && cur.root) || list[0];
+      if (!targetRoot) return { ok: false, reason: 'Репозиторий не найден' + (repoQuery ? ': ' + repoQuery : '') };
+      await openFile(targetRoot, rel, line || 0);
+      return { ok: true, repo: nameOf(targetRoot) };
+    };
     async function openFile(rt, rel, line) {
       const full = joinP(rt, ...rel.split('/'));
       if (files.has(full)) { files.get(full).reveal = line || 0; return show(files.get(full)); }
@@ -12123,12 +12147,177 @@ async function handleTrivyRequest(req) {
   writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'trivy', target: alias || v.target, action: 'trivy.' + kind, verdict: asked ? 'ask' : 'run', status: 'ok', command: cmdStr, result: out.slice(0, 2000), durationMs: Date.now() - started });
   return respond(req.id, { status: 'ok', stdout: out });
 }
+let liveContext = { repo: null, ansible: null, openRepoFile: null };
+async function handleUiControlRequest(req) {
+  const started = Date.now();
+  const meta = inferAiMeta(req);
+  const action = String(req.action || '');
+  const a = req.args || {};
+  const finish = (status, msg, extra) => {
+    writeAuditEntry({
+      broker: 'ops-deck-broker',
+      ...meta,
+      category: 'ui_control',
+      target: String(a.host || a.path || a.playbook || a.section || action),
+      action: 'ui.' + action,
+      verdict: 'run',
+      status,
+      detail: msg,
+      durationMs: Date.now() - started,
+    });
+    return respond(req.id, status === 'ok' ? { status: 'ok', stdout: msg, ...(extra || {}) } : { status: 'error', reason: msg });
+  };
+  try {
+    if (action === 'open_ssh') {
+      const alias = resolveHostLoose(String(a.host || '').trim());
+      if (!alias || !state.hosts[alias]) return finish('error', 'Хост не найден в inventory: ' + (a.host || ''));
+      setMode('hosts', true);
+      openSsh(alias);
+      return finish('ok', 'Открыта SSH-вкладка: ' + alias);
+    }
+    if (action === 'open_section') {
+      const sec = String(a.section || '').trim();
+      const map = {
+        hosts: () => setMode('hosts'),
+        claude: () => setMode('claude'),
+        files: () => openSection('files', () => fileBrowserDialog()),
+        ansible: () => openSection('ansible', () => ansibleDialog()),
+        docker: () => openSection('docker', () => dockerDialog()),
+        repo: () => openSection('repo', () => repoEditor()),
+        monitoring: () => openMonitoringPage(),
+        settings: () => settingsDialog(),
+        sessions: () => sessionsOverview(),
+      };
+      if (!map[sec]) return finish('error', 'Неизвестный раздел: ' + sec + '. Доступны: ' + Object.keys(map).join(', '));
+      map[sec]();
+      return finish('ok', 'Открыт раздел: ' + sec);
+    }
+    if (action === 'open_files') {
+      const alias = a.host ? resolveHostLoose(String(a.host).trim()) : undefined;
+      if (a.host && !alias) return finish('error', 'Хост не найден: ' + a.host);
+      openSection('files', () => fileBrowserDialog(alias));
+      return finish('ok', 'Открыты «Файлы»' + (alias ? ' для ' + alias : ''));
+    }
+    if (action === 'open_repo_file') {
+      const rel = String(a.path || '').trim().replace(/\\/g, '/').replace(/^\/+/, '');
+      if (!rel || rel.split('/').includes('..')) return finish('error', 'Укажите безопасный относительный путь path');
+      if (!liveContext.openRepoFile) {
+        openSection('repo', () => repoEditor());
+        await new Promise((r) => setTimeout(r, 400));
+      }
+      if (!liveContext.openRepoFile) return finish('error', 'Редактор репозитория не открылся.');
+      const res = await liveContext.openRepoFile(a.repo || '', rel, Number(a.line) || 0);
+      if (!res || !res.ok) return finish('error', (res && res.reason) || 'Не удалось открыть файл ' + rel);
+      return finish('ok', 'Открыт файл: ' + res.repo + '/' + rel + (a.line ? ':' + a.line : ''));
+    }
+    if (action === 'prepare_ansible') {
+      const preset = {};
+      if (a.repo) preset.repoPath = String(a.repo);
+      if (a.playbook) preset.playbook = String(a.playbook);
+      if (a.limit !== undefined) preset.limit = String(a.limit);
+      if (a.inventory) preset.inventory = Array.isArray(a.inventory) ? a.inventory : [String(a.inventory)];
+      if (a.tags) preset.tags = Array.isArray(a.tags) ? a.tags : [String(a.tags)];
+      if (a.skip_tags) preset.skipTags = Array.isArray(a.skip_tags) ? a.skip_tags : [String(a.skip_tags)];
+      if (a.extra_vars && typeof a.extra_vars === 'object') preset.extraVars = a.extra_vars;
+      if (a.mode) preset.mode = String(a.mode);
+      openSection('ansible', () => ansibleDialog(preset));
+      return finish('ok', 'Открыто окно Ansible с подготовленными параметрами (запуск НЕ выполнен).');
+    }
+    return finish('error', 'Неизвестное действие ui_control: ' + action);
+  } catch (e) {
+    return finish('error', String((e && e.message) || e));
+  }
+}
+async function handleActiveContextRequest(req) {
+  const started = Date.now();
+  const meta = inferAiMeta(req);
+  const maxLines = Math.max(20, Math.min(500, Number(req.args && req.args.lines) || 200));
+  const focus = (req.args && req.args.focus) || 'auto';
+  const maxChars = 24000;
+  const clipText = (s) => {
+    const t = maskLines(String(s || ''));
+    return t.length > maxChars ? t.slice(-maxChars) : t;
+  };
+  let terminal = null;
+  const tab = activeTab && !activeTab.docked ? activeTab : tabs.find((t) => !t.docked && t.kind === 'ssh');
+  if (tab && tab.term && tab.term.buffer && tab.term.buffer.active) {
+    const buf = tab.term.buffer.active;
+    const end = buf.baseY + tab.term.rows;
+    const start = Math.max(0, end - maxLines);
+    const lines = [];
+    for (let i = start; i < end; i++) {
+      lines.push(buf.getLine(i)?.translateToString(true) || '');
+    }
+    while (lines.length && !lines[lines.length - 1].trim()) lines.pop();
+    terminal = {
+      kind: tab.kind,
+      title: tab.title,
+      host: tab.sshAlias || '',
+      alive: !!tab.alive,
+      rows: tab.term.rows,
+      cols: tab.term.cols,
+      linesShown: lines.length,
+      text: clipText(lines.join('\n')),
+    };
+  }
+  let repo = null;
+  if (liveContext.repo) {
+    try {
+      const snap = liveContext.repo();
+      if (snap && snap.rel) {
+        repo = {
+          root: snap.root || '',
+          file: snap.rel,
+          dirty: !!snap.dirty,
+          line: snap.line || 1,
+          truncated: String(snap.text || '').length > maxChars,
+          text: clipText(snap.text || ''),
+        };
+      }
+    } catch (e) { /* editor closed */ }
+  }
+  let ansible = null;
+  if (liveContext.ansible) {
+    try {
+      const snap = liveContext.ansible();
+      if (snap && (snap.repo || snap.playbook || snap.log)) {
+        const logLines = String(snap.log || '').split(/\r?\n/);
+        const tailLog = logLines.slice(-maxLines).join('\n');
+        ansible = {
+          repo: snap.repoName || snap.repo || '',
+          playbook: snap.playbook || '',
+          mode: snap.mode || '',
+          limit: snap.limit || '',
+          inventory: snap.inventory || [],
+          tags: snap.tags || [],
+          logLinesShown: Math.min(logLines.length, maxLines),
+          log: clipText(tailLog),
+        };
+      }
+    } catch (e) { /* dialog closed */ }
+  }
+  const activeView = focus !== 'auto' ? focus : ansible ? 'ansible' : repo ? 'repo' : terminal ? 'terminal' : 'empty';
+  const payload = { activeView, terminal, repo, ansible };
+  writeAuditEntry({
+    broker: 'ops-deck-broker',
+    ...meta,
+    category: 'active_context',
+    target: (terminal && terminal.host) || (repo && repo.file) || (ansible && ansible.playbook) || activeView,
+    action: 'active_context.read',
+    verdict: 'run',
+    status: 'ok',
+    durationMs: Date.now() - started,
+  });
+  return respond(req.id, { status: 'ok', stdout: JSON.stringify(payload, null, 2) });
+}
 async function handleRequestObj(req) {
   if (!req || !req.id || !/^[\w-]+$/.test(req.id)) return;
   if (req.kind === 'integration') return handleIntegrationRequest(req);
   if (req.kind === 'docker') return handleDockerRequest(req);
   if (req.kind === 'ansible') return handleAnsibleRequest(req);
   if (req.kind === 'trivy') return handleTrivyRequest(req);
+  if (req.kind === 'active_context') return handleActiveContextRequest(req);
+  if (req.kind === 'ui_control') return handleUiControlRequest(req);
   const started = Date.now();
   const meta = inferAiMeta(req);
   if (String(req.host).startsWith('-')) return respond(req.id, { status: 'denied', reason: 'недопустимое имя хоста' });

@@ -6,9 +6,10 @@ const os = require('os');
 const path = require('path');
 const { spawn } = require('child_process');
 
-test('mcp: tools/list, and host_run round trip through request/response files', async () => {
+test('mcp: tools/list, and host_run round trip through request/response files', async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'broker-'));
   const p = spawn(process.execPath, [path.join(__dirname, '../src/broker/mcp.js')], { env: { ...process.env, OPS_DECK_BROKER_DIR: dir, OPS_DECK_BROKER_WAIT_MS: '5000' } });
+  t.after(() => { try { p.kill(); } catch { /* exited */ } });
   const lines = []; let buf = '';
   p.stdout.on('data', (d) => { buf += d; let i; while ((i = buf.indexOf('\n')) >= 0) { lines.push(JSON.parse(buf.slice(0, i))); buf = buf.slice(i + 1); } });
   const send = (o) => p.stdin.write(JSON.stringify(o) + '\n');
@@ -17,7 +18,7 @@ test('mcp: tools/list, and host_run round trip through request/response files', 
   assert.equal((await waitFor(1)).result.serverInfo.name, 'ops-deck-broker');
   send({ jsonrpc: '2.0', id: 2, method: 'tools/list' });
   const tools = (await waitFor(2)).result.tools;
-  assert.deepEqual(tools.map((t) => t.name), ['host_list', 'host_run', 'integration_list', 'gitlab', 'jira', 'github', 'docker', 'ansible', 'trivy_scan']);
+  assert.deepEqual(tools.map((t) => t.name), ['host_list', 'host_run', 'integration_list', 'gitlab', 'jira', 'github', 'docker', 'ansible', 'trivy_scan', 'active_context', 'ui_control']);
   const hostRunTool = tools.find((t) => t.name === 'host_run');
   assert.equal(hostRunTool.inputSchema.properties.description.type, 'string');
   assert.deepEqual(hostRunTool.inputSchema.required, ['host', 'command', 'description']);
