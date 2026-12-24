@@ -32,11 +32,16 @@ function transitions(prev, tabs, now) {
   const t = now || Date.now(); const next = {}; const events = [];
   for (const tab of tabs || []) {
     const st = WT.sessionState(tab, t).id; const old = (prev || {})[tab.id] || {};
+    if (tab.claudeOverview) {
+      next[tab.id] = { state: 'overview', busySince: 0 };
+      continue;
+    }
     const inputAt = Number(tab.lastInput) || 0;
     const newTurn = old.notifiedInputAt !== undefined && inputAt > old.notifiedInputAt;
     let notifiedDone = newTurn ? false : !!old.notifiedDone;
     let notifiedAsk = newTurn ? false : !!old.notifiedAsk;
     let notifiedInputAt = newTurn ? undefined : old.notifiedInputAt;
+    let doneSubmitAt = old.doneSubmitAt;
     let busySince = old.busySince || 0;
     if (st === 'busy') busySince = busySince || t; else if (st !== 'idle') busySince = 0;
     if (tab.kind === 'claude') {
@@ -45,16 +50,18 @@ function transitions(prev, tabs, now) {
         notifiedAsk = true;
         notifiedDone = true;
         notifiedInputAt = inputAt;
-      } else if (st === 'idle' && old.state === 'busy' && old.busySince && t - old.busySince >= 8000 && !notifiedDone) {
+      } else if (st === 'idle' && old.state === 'busy' && old.busySince && t - old.busySince >= 8000 && !notifiedDone
+        && (tab.claudeSubmitAt === undefined || tab.claudeSubmitAt > (old.doneSubmitAt || 0))) {
         events.push({ id: tab.id, title: tab.title, kind: 'done', text: 'закончил и ждёт ввода' });
         notifiedDone = true;
         notifiedInputAt = inputAt;
+        doneSubmitAt = tab.claudeSubmitAt;
       } else if (st === 'done' && old.state && old.state !== 'done') {
         events.push({ id: tab.id, title: tab.title, kind: 'exit', text: 'сессия завершилась' });
       }
     }
     if (st === 'idle' && old.state === 'busy') busySince = 0;
-    next[tab.id] = { state: st, busySince, notifiedDone, notifiedAsk, notifiedInputAt };
+    next[tab.id] = { state: st, busySince, notifiedDone, notifiedAsk, notifiedInputAt, doneSubmitAt };
   }
   return { events, next };
 }

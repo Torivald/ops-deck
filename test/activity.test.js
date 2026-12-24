@@ -211,3 +211,41 @@ test('isVisibleOutput and isUserInput filter ANSI noise and terminal query repli
   assert.strictEqual(A.isUserInput('\x1b[?1;2c'), false);
   assert.strictEqual(A.isUserInput('y\r'), true);
 });
+
+test('Claude session list with only completed conversations does not warn or notify', () => {
+  const W = require('../src/core/worktree');
+  const banner = ['     Claude Code v2.1.348', '     New sessions: model · ~/project',
+    '     78 completed', '', 'Your session moved to the background · enter to open · esc to return · ctrl+c twice to exit',
+    '', 'Completed', '  A saved conversation mentions Esc to cancel'];
+  assert.strictEqual(W.claudeOverview(banner), 'completed');
+  assert.strictEqual(W.claudeOverview(banner.map(line => line.replace('78 completed', '1 running · 78 completed'))), 'active');
+  assert.strictEqual(W.claudeOverview(banner.slice(6)), null);
+  const tab = {
+    id: 'manager', kind: 'claude', cli: 'claude', title: 'Claude', pty: {}, alive: true, got: true,
+    lastOut: 20000, statusScreen: '✻ Worked for 20s\n❯', claudeOverview: 'completed', claudeSubmitAt: 0,
+  };
+  assert.strictEqual(W.sessionState(tab, 20001).id, 'overview');
+  assert.strictEqual(W.tabNeedsCloseWarning(tab, 20001), false);
+  assert.strictEqual(W.tabNeedsCloseWarning({ ...tab, claudeOverview: 'active' }, 20001), true);
+  const result = A.transitions({ manager: { state: 'busy', busySince: 1000 } }, [tab], 26000);
+  assert.deepStrictEqual(result.events, []);
+  const redrawn = { ...tab, claudeOverview: null, lastOut: 30000 };
+  const busy = A.transitions(result.next, [redrawn], 30100);
+  assert.deepStrictEqual(A.transitions(busy.next, [redrawn], 40000).events, []);
+});
+
+test('Claude completion needs a current footer and one submitted turn per notification', () => {
+  const tab = {
+    id: 'claude', kind: 'claude', cli: 'claude', alive: true, got: true,
+    lastInput: 2000, claudeSubmitAt: 2000, lastOut: 11500,
+    tail: '✻ Worked for 9s\n❯', statusScreen: 'An old transcript without a prompt',
+  };
+  const busy = { claude: { state: 'busy', busySince: 2500 } };
+  assert.deepStrictEqual(A.transitions(busy, [tab], 17000).events, []);
+  const ready = { ...tab, statusScreen: '✻ Worked for 9s\n─────────────────\n❯\n─────────────────' };
+  const first = A.transitions(busy, [ready], 17000);
+  assert.equal(first.events[0].kind, 'done');
+  const redraw = { ...ready, lastInput: 17500, lastOut: 18000 };
+  const again = A.transitions(first.next, [redraw], 18100);
+  assert.deepStrictEqual(A.transitions(again.next, [redraw], 30000).events, []);
+});

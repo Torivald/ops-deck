@@ -730,6 +730,15 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
     if (cmdTracker) cmdTracker.feed(d);
     if (tab.kind === 'claude' && ACT.isUserInput(d)) {
       tab.lastInput = Date.now();
+      if (tab.cli === 'claude') {
+        const pasted = d.startsWith('\x1b[200~');
+        if (pasted || /^[^\x00-\x1f\x7f]/.test(d)) tab.claudeDraft = true;
+        if (!pasted && d.includes('\r')) {
+          refreshClaudeStatus(tab);
+          if (!tab.claudeOverview && tab.claudeDraft) tab.claudeSubmitAt = tab.lastInput;
+          tab.claudeDraft = false;
+        }
+      }
       if (/[\r\n]/.test(d)) tab.tail = '';
       closeTabNotification(tab.id);
     }
@@ -4540,17 +4549,25 @@ function closeTabNotification(tabId) {
 window.addEventListener('focus', () => {
   if (activeTab && activeTab.kind === 'claude') closeTabNotification(activeTab.id);
 });
+function refreshClaudeStatus(tab) {
+  if (!tab.alive || tab.kind !== 'claude' || tab.cli !== 'claude') return;
+  const buffer = tab.term?.buffer?.active;
+  if (!buffer) return;
+  const first = buffer.baseY;
+  const end = first + tab.term.rows;
+  const read = (from, to) => Array.from({ length: to - from }, (_, index) =>
+    buffer.getLine(from + index)?.translateToString(true) || '');
+  tab.claudeOverview = WT.claudeOverview(read(first, Math.min(first + 12, end)));
+  tab.statusScreen = read(Math.max(first, end - 12), end).join('\n').trim();
+  if (tab.claudeOverview) {
+    tab.claudeSubmitAt = 0;
+    tab.claudeDraft = false;
+    closeTabNotification(tab.id);
+  }
+}
 function notifyTick() {
   const live = tabs.filter((t) => t.kind !== 'web');
-  for (const t of live) {
-    if (!t.alive || t.kind !== 'claude' || t.cli !== 'claude') continue;
-    const buf = t.term?.buffer?.active;
-    if (!buf) continue;
-    const end = buf.baseY + t.term.rows;
-    const lines = [];
-    for (let i = Math.max(buf.baseY, end - 8); i < end; i++) lines.push(buf.getLine(i)?.translateToString(true) || '');
-    t.statusScreen = lines.join('\n').trim();
-  }
+  for (const t of live) refreshClaudeStatus(t);
   const r = ACT.transitions(notifyMem.m, live); notifyMem.m = r.next;
   updateAttention();
   try { const bg = ACT.badge(live); document.title = bg + 'Ops Deck'; setSessCount(Number((/\d+/.exec(bg) || [0])[0])); } catch (e) { /* ignore */ }
@@ -10180,6 +10197,7 @@ function markAiTab(tab, providerId, sessionId, model, agyKnown) {
   const prov = providers()[pid] || providers().claude;
   tab.provider = pid;
   tab.cli = PV.cliOf(prov);
+  if (tab.cli === 'claude') tab.claudeSubmitAt = 0;
   tab.sessionId = sessionId || '';
   tab.model = model || prov.model || '';
   if (agyKnown) tab.agyKnown = agyKnown;
@@ -13178,7 +13196,8 @@ async function checkUpdates(manual) {
   return res;
 }
 /* ---------- in-app update: download (only the changed blocks where the format allows), then restart into the new version ---------- */
-let updState = null; // { phase: 'download' | 'ready' | 'error', percent, version, message }
+let updState = null; // { phase: 'download' | 'ready' | 'install' | 'error', percent, version, message }
+let updateConfirming = false;
 const updPainters = new Set();
 const paintUpd = () => { for (const f of [...updPainters]) { try { f(); } catch (e) { updPainters.delete(f); } } };
 function onUpdateEvent(ev) {
@@ -13194,7 +13213,7 @@ async function runUpdate() {
   const sup = await desktop.update.support().catch((e) => ({ ok: false, why: e.message }));
   if (!sup.ok) { note(sup.why + ' Открываю страницу релиза.', 15000); return openUrl(releasePage()); }
   if (updState && updState.phase === 'ready') return installUpdate();
-  if (updState && updState.phase === 'download') return;
+  if (updState && ['download', 'install'].includes(updState.phase)) return;
   updState = { phase: 'download', percent: 0 }; paintUpd();
   try {
     const r = await desktop.update.check();
@@ -13208,8 +13227,17 @@ async function runUpdate() {
   }
 }
 async function installUpdate() {
-  if (!(await closeGuard('update'))) { note('Обновление скачано и будет предложено снова: «Настройки → Обновления».', 8000); return; }
-  await desktop.update.install();
+  if (updateConfirming || updState?.phase === 'install') return;
+  updateConfirming = true;
+  try {
+    const { packageKind } = await desktop.update.support().catch(() => ({}));
+    if (!(await closeGuard('update', packageKind))) { note('Обновление скачано и будет предложено снова: «Настройки → Обновления».', 8000); return; }
+    updState = { phase: 'install' }; paintUpd();
+    await desktop.update.install();
+  } catch (e) {
+    updState = { phase: 'error', message: e.message }; paintUpd();
+    note('Обновление не удалось. Можно повторить попытку или открыть страницу релиза.', 12000);
+  } finally { updateConfirming = false; }
 }
 async function toolChecks() {
   const out = [];
@@ -13369,11 +13397,15 @@ async function settingsDialog(startSection) {
         const ub = btnRow([['Проверить обновления', async () => { um.textContent = 'Проверяю…'; const r = await checkUpdates(true); um.textContent = r.text + (r.url ? ' ' + r.url : ''); paintBtn(); }]]);
         // «Обновить» installs over the current version (Windows installer and AppImage download only what changed), restarts and offers to restore the tabs.
         const upd = el('button', 'btn primary'); ub.appendChild(upd); upd.onclick = () => runUpdate();
+        const manualUpdate = el('button', 'btn', 'Открыть страницу релиза');
+        manualUpdate.onclick = () => openUrl(releasePage());
+        ub.appendChild(manualUpdate);
         const paintBtn = () => {
           if (upd.isConnected) upd.__seen = true; else if (upd.__seen) { updPainters.delete(paintBtn); return; }
           const st = updState; const avail = state.ui.updateInfo;
-          upd.style.display = avail || st ? '' : 'none'; upd.disabled = !!(st && st.phase === 'download');
-          upd.textContent = st && st.phase === 'download' ? 'Скачиваю обновление… ' + (st.percent || 0) + '%' : st && st.phase === 'ready' ? 'Перезапустить и обновить' : 'Обновить' + (avail && avail.tag ? ' до ' + avail.tag : '');
+          upd.style.display = avail || st ? '' : 'none'; upd.disabled = !!(st && ['download', 'install'].includes(st.phase));
+          upd.textContent = st && st.phase === 'install' ? 'Устанавливаю обновление…' : st && st.phase === 'download' ? 'Скачиваю обновление… ' + (st.percent || 0) + '%' : st && st.phase === 'ready' ? 'Перезапустить и обновить' : 'Обновить' + (avail && avail.tag ? ' до ' + avail.tag : '');
+          manualUpdate.style.display = st?.phase === 'error' ? '' : 'none';
           if (st && st.phase === 'error') um.textContent = 'Обновление не удалось: ' + st.message;
         };
         updPainters.add(paintBtn); paintBtn();
@@ -13505,7 +13537,7 @@ function sessionSnapshot() {
   const claude = [], ssh = [];
   for (const t of tabs) {
     if (!t.alive) continue;
-    if (t.kind === 'claude') claude.push({ title: t.title, name: tabName(t), dir: t.projDir || '', sessionId: t.sessionId || '', provider: t.provider || 'claude', model: t.model || '', docked: !!t.docked });
+    if (t.kind === 'claude' && !t.claudeOverview) claude.push({ title: t.title, name: tabName(t), dir: t.projDir || '', sessionId: t.sessionId || '', provider: t.provider || 'claude', model: t.model || '', docked: !!t.docked });
     else if (t.kind === 'ssh' && t.sshAlias) ssh.push({ alias: t.sshAlias, title: t.title });
   }
   let files = []; try { files = repoFilesNow ? repoFilesNow() : []; } catch (e) { files = []; }
@@ -13516,17 +13548,20 @@ async function saveNow() {
   try { await desktop.fs.mkdir('~/.ops-deck', { recursive: true }); await desktop.fs.writeFile(STATE_PATH, JSON.stringify(state, null, 1), 'utf8'); } catch (e) { /* closing anyway */ }
 }
 // Remembers what is open and asks when something would be lost. why: 'close' | 'update'. Returns true to go on.
-async function closeGuard(why) {
+async function closeGuard(why, packageKind) {
+  for (const tab of tabs) refreshClaudeStatus(tab);
   const snap = sessionSnapshot();
   state.ui.lastSession = snap.claude.length || snap.ssh.length || snap.files.length ? snap : null;
   await saveNow();
-  const live = tabs.filter((t) => t.alive && t.pty && t.kind !== 'web');
+  const live = tabs.filter((t) => WT.tabNeedsCloseWarning(t));
   const dirty = snap.files.filter((f) => f.dirty);
   if (!live.length && !dirty.length && why === 'close') return true;
   const lines = [];
-  if (why === 'update') lines.push('Ops Deck закроется, установит новую версию поверх текущей (настройки и хосты сохранятся) и запустится снова.', '');
+  if (why === 'update') lines.push(packageKind
+    ? 'Ops Deck запросит права администратора и перезапустится после успешной установки пакета.'
+    : 'Ops Deck закроется, установит новую версию поверх текущей (настройки и хосты сохранятся) и запустится снова.', '');
   if (live.length) {
-    lines.push('Открыто вкладок с запущенными процессами: ' + live.length + '. Они будут остановлены: ответ, который Claude пишет сейчас, и команды в терминалах прервутся.');
+    lines.push('Вкладок, в которых может быть незавершённая работа: ' + live.length + '. При закрытии команды и ответы в этих вкладках могут прерваться.');
     for (const t of live.slice(0, 12)) lines.push('• ' + (LIVE_KIND[t.kind] || t.kind) + ': ' + tabName(t));
     if (live.length > 12) lines.push('• … ещё ' + (live.length - 12));
   }

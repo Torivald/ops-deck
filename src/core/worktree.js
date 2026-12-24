@@ -75,23 +75,43 @@ function removalRisk(statusPorcelain, ahead) {
 
 // Session status from what the app knows about a terminal tab.
 const ATTENTION = /(\(y\/n\)|\[y\/n\]|Do you want to (?:proceed|make this edit|create)|Allow (?:this|once|always)|Esc to cancel|❯\s*1\.\s*Yes|Press Enter to continue|password[^\n]*:\s*$)/i;
-// A quiet terminal can still be waiting for a model or a tool. Require Claude's
-// elapsed-time footer followed by its input prompt to infer a finished turn.
-function claudeFinished(tab) {
-  const text = String(tab.tail || '');
-  return /[✻✶✳✽✢·*]\s*[a-z]+\s+for\s+\d+[hms]\b[^❯]{0,240}❯/i.test(text);
+// The Claude Code session list still holds an open PTY even when every chat
+// is completed. Identify its chrome before interpreting any transcript text.
+function claudeOverview(lines) {
+  const banner = lines.slice(0, 12).map(line => line.trim());
+  if (!banner.some(line => /\bClaude Code v\d+\.\d+/i.test(line))) return null;
+  const hint = banner.findIndex(line => /enter to open.*esc to return.*(?:ctrl\+c|control\+c).*exit/i.test(line));
+  if (hint < 0) return null;
+  const counts = banner.slice(0, hint).find(line => /^(?:\d+\s+[\p{L} ]+\s*[·|,]?\s*)+$/u.test(line));
+  if (!counts) return 'unknown';
+  const states = [...counts.matchAll(/(\d+)\s+([a-z][a-z ]*)/gi)].filter((match) => Number(match[1]) > 0);
+  if (!states.every((match) => /^(?:completed|done|stopped)$/i.test(match[2].trim()))) return 'active';
+  return 'completed';
+}
+// Require the elapsed-time footer and an empty native input prompt on the
+// current screen. Raw PTY chunks can contain erased text from another view.
+function claudeFinished(screen) {
+  return /(?:^|\n)\s*[✻✶✳✽✢·*]\s*[a-z]+\s+for\s+\d+[hms]\b[^❯]{0,240}(?:^|\n)\s*❯\s*(?=\n|$)/im.test(screen);
 }
 function sessionState(tab, now) {
   const t = now || Date.now();
   if (!tab.alive) return { id: 'done', label: 'завершена', rank: 3 };
   if (!tab.got) return { id: 'start', label: 'запускается', rank: 2 };
   const claude = tab.kind === 'claude' && (!tab.cli || tab.cli === 'claude');
-  const screen = tab.statusScreen || String(tab.tail || '').slice(-400);
+  if (claude && tab.claudeOverview === 'completed') return { id: 'overview', label: 'все диалоги завершены', rank: 2 };
+  if (claude && tab.claudeOverview === 'unknown') return { id: 'quiet', label: 'список диалогов', rank: 2 };
+  if (claude && tab.claudeOverview === 'active') return { id: 'busy', label: 'есть фоновые диалоги', rank: 1 };
+  const screen = tab.statusScreen ?? String(tab.tail || '').slice(-400);
   if (claude && /esc\s+to\s+interrupt|ctrl\+c\s+to\s+interrupt/i.test(screen)) return { id: 'busy', label: 'работает', rank: 1 };
   if (ATTENTION.test(screen) && t - (tab.lastOut || 0) > 1500) return { id: 'ask', label: 'ждёт вашего ответа', rank: 0 };
   if (t - (tab.lastOut || 0) < 4000) return { id: 'busy', label: 'работает', rank: 1 };
-  if (claude && !claudeFinished(tab)) return { id: 'quiet', label: 'нет нового вывода', rank: 2 };
+  if (claude && !claudeFinished(screen)) return { id: 'quiet', label: 'нет нового вывода', rank: 2 };
   return { id: 'idle', label: 'ждёт ввода', rank: 2 };
+}
+function tabNeedsCloseWarning(tab, now) {
+  if (!tab.alive || !tab.pty || tab.kind === 'web') return false;
+  if (tab.kind !== 'claude' || (tab.cli && tab.cli !== 'claude')) return true;
+  return !['overview', 'idle'].includes(sessionState(tab, now).id);
 }
 
 function overview(tabs, now) {
@@ -170,4 +190,4 @@ function repoNameFromUrl(u) {
 const cloneArgs = (url, dest) => ['clone', '-c', 'core.autocrlf=input', '--', String(url).trim(), dest];
 const joinRepoPath = (root, name) => String(root || '').replace(/[\\/]+$/, '') + '/' + name;
 
-module.exports = { isSafeCloneUrl, repoNameFromUrl, cloneArgs, joinRepoPath, BRANCH_FORMAT, parseBranches, isWinInvalidPath, parseStatus, statusSummary, slug, suggestBranch, isSafeBranch, worktreePath, addArgs, removeArgs, branchDeleteArgs, parseWorktreeList, ownWorktrees, isOurs, removalRisk, sessionState, overview, ATTENTION };
+module.exports = { isSafeCloneUrl, repoNameFromUrl, cloneArgs, joinRepoPath, BRANCH_FORMAT, parseBranches, isWinInvalidPath, parseStatus, statusSummary, slug, suggestBranch, isSafeBranch, worktreePath, addArgs, removeArgs, branchDeleteArgs, parseWorktreeList, ownWorktrees, isOurs, removalRisk, claudeOverview, sessionState, tabNeedsCloseWarning, overview, ATTENTION };

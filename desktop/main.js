@@ -120,22 +120,27 @@ ipcMain.handle('app:close-confirmed', () => wrap(async () => {
    Windows installer and AppImage download only the changed blocks (blockmap) and install over the current version, settings stay.
    Linux: AppImage the same way; .deb and .rpm download the whole package and install it with pkexec (the system asks for the password).
    Portable, unsigned macOS and the debug build cannot replace themselves. */
-const hasCmd = (c) => { try { require('child_process').execFileSync('sh', ['-c', 'command -v ' + c], { stdio: 'ignore' }); return true; } catch (e) { return false; } };
+const { installPlan, installLinuxPackage } = require('./linux-update');
 let updater = null;
+let linuxUpdateFile = '';
+let linuxInstallBusy = false;
+function linuxPackageKind() {
+  if (process.platform !== 'linux' || process.env.APPIMAGE) return '';
+  try { return require('fs').readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim(); } catch { return ''; }
+}
 function updateSupport() {
   if (!app.isPackaged) return { ok: false, why: 'Запуск из исходников: обновлять нечего.' };
   if (process.env.PORTABLE_EXECUTABLE_DIR) return { ok: false, why: 'Переносная версия (Portable) не обновляет себя: скачайте новый файл со страницы релиза.' };
   if (process.platform === 'darwin') return { ok: false, why: 'На macOS приложение без подписи Apple не может обновить себя: скачайте новый .dmg со страницы релиза.' };
   if (require('fs').existsSync(path.join(__dirname, 'debug.flag'))) return { ok: false, why: 'Отладочная сборка обновляется установщиком Ops Deck Debug.' };
   if (process.platform === 'linux' && !process.env.APPIMAGE) {
-    let kind = ''; try { kind = require('fs').readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim(); } catch (e) { /* not a package */ }
+    const kind = linuxPackageKind();
     if (kind === 'deb' || kind === 'rpm') {
-      // electron-updater asks for the password through a graphical sudo; plain sudo would wait for a terminal that is not there.
-      if (!['pkexec', 'kdesudo', 'gksudo', 'beesu'].some(hasCmd)) return { ok: false, why: 'Для установки пакета нужен pkexec (polkit), его нет в системе. Скачайте новый .' + kind + ' со страницы релиза и поставьте: ' + (kind === 'deb' ? 'sudo apt install ./OpsDeck-Debian-Ubuntu-…deb' : 'sudo dnf install ./OpsDeck-Fedora-RHEL-openSUSE-…rpm (openSUSE: sudo zypper install …)') + '.' };
+      try { installPlan(kind, '/update.' + kind); } catch (e) { return { ok: false, why: e.message }; }
     } else return { ok: false, why: 'Эта установка не из пакета и не из AppImage: скачайте .deb, .rpm или AppImage со страницы релиза.' };
   }
   if (!process.env.OPSDECK_UPDATE_URL && !require('fs').existsSync(path.join(process.resourcesPath, 'app-update.yml'))) return { ok: false, why: 'В этой сборке нет данных для обновления: поставьте новую версию со страницы релиза один раз, дальше кнопка будет работать.' };
-  return { ok: true };
+  return { ok: true, packageKind: linuxPackageKind() };
 }
 function getUpdater() {
   if (updater) return updater;
@@ -158,8 +163,29 @@ ipcMain.handle('update:check', () => wrap(async () => {
   const v = r && r.updateInfo && r.updateInfo.version;
   return { version: v || '', available: !!(r && (r.isUpdateAvailable !== undefined ? r.isUpdateAvailable : v && v !== app.getVersion())) };
 }));
-ipcMain.handle('update:download', () => wrap(async () => { await getUpdater().downloadUpdate(); return true; }));
+ipcMain.handle('update:download', () => wrap(async () => {
+  linuxUpdateFile = '';
+  const downloaded = await getUpdater().downloadUpdate();
+  const kind = linuxPackageKind();
+  if (kind === 'deb' || kind === 'rpm') {
+    linuxUpdateFile = downloaded.find(file => path.isAbsolute(file) && path.extname(file) === '.' + kind) || '';
+  }
+  return true;
+}));
 ipcMain.handle('update:install', () => wrap(async () => {
+  const kind = linuxPackageKind();
+  if (kind === 'deb' || kind === 'rpm') {
+    if (linuxInstallBusy) throw new Error('Пакет уже устанавливается.');
+    linuxInstallBusy = true;
+    try {
+      await installLinuxPackage(kind, linuxUpdateFile);
+      require('fs').accessSync(process.execPath, require('fs').constants.X_OK);
+      closeOk = true; clearTimeout(closeTimer);
+      app.relaunch();
+      setImmediate(() => app.quit());
+    } finally { linuxInstallBusy = false; }
+    return;
+  }
   closeOk = true; clearTimeout(closeTimer);
   setImmediate(() => getUpdater().quitAndInstall(true, true)); // silent install over the current version, then start it again
 }));
