@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.1.1 (25.12)
+
+### Добавлено
+- В окно «Расход токенов» добавлен сбор статистики по локальной истории Antigravity (`~/.gemini/antigravity-cli/brain/*/.system_generated/logs/transcript.jsonl`), переключатель «Все / Claude CLI / Antigravity» и разбивка «По провайдерам».
+
 ## 4.1.0 (25.12)
 
 ### Добавлено

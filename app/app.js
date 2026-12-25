@@ -14148,12 +14148,20 @@ async function installLocalMcpAgy() {
 async function usageDialog() {
   return modal((box, close) => {
     let days = 30;
+    let srcFilter = 'all';
+    const srcLabels = { claude: 'Claude CLI', agy: 'Antigravity' };
     const draw = async () => {
       box.textContent = '';
-      box.appendChild(el('div', 'od-title', 'Расход токенов (по локальной истории Claude)'));
+      box.appendChild(el('div', 'od-title', 'Расход токенов (Claude CLI и Antigravity)'));
       const st = el('div'); st.style.cssText = 'font-size:12px;color:var(--muted);line-height:1.5;margin:4px 0 8px'; st.textContent = 'Читаю историю…'; box.appendChild(st);
-      const bar = el('div'); bar.style.cssText = 'display:flex;gap:6px;margin-bottom:8px';
+      const bar = el('div'); bar.style.cssText = 'display:flex;gap:6px;margin-bottom:8px;flex-wrap:wrap;align-items:center';
       for (const d of [7, 30, 90]) { const b = el('button', 'btn' + (d === days ? ' on' : ''), d + ' дн'); b.onclick = () => { days = d; draw(); }; bar.appendChild(b); }
+      const sepEl = el('span', '', '·'); sepEl.style.cssText = 'color:var(--faint);padding:0 2px'; bar.appendChild(sepEl);
+      for (const [id, lbl] of [['all', 'Все'], ['claude', 'Claude CLI'], ['agy', 'Antigravity']]) {
+        const b = el('button', 'btn' + (id === srcFilter ? ' on' : ''), lbl);
+        b.onclick = () => { srcFilter = id; draw(); };
+        bar.appendChild(b);
+      }
       const cl = el('button', 'btn', 'Закрыть'); cl.style.marginLeft = 'auto'; cl.onclick = () => close(); bar.appendChild(cl); box.appendChild(bar);
       state.ui.usageCache = state.ui.usageCache || {};
       const items = []; let fresh = 0;
@@ -14169,20 +14177,42 @@ async function usageDialog() {
           let u;
           if (c && c.mtime === (s.mtimeMs || 0) && c.size === (s.size || 0) && c.cwd !== undefined) u = c.days;
           else { if ((s.size || 0) > 200e6) continue; const txt = await desktop.fs.readFile(p, 'utf8').catch(() => ''); u = US.parseUsage(txt); state.ui.usageCache[key] = { mtime: s.mtimeMs || 0, size: s.size || 0, days: u, cwd: US.cwdOf(txt) }; fresh++; }
-          items.push({ project: baseOf(state.ui.usageCache[key].cwd) !== '~' ? baseOf(state.ui.usageCache[key].cwd) : d.name, days: u });
+          items.push({ source: 'claude', project: baseOf(state.ui.usageCache[key].cwd) !== '~' ? baseOf(state.ui.usageCache[key].cwd) : d.name, days: u });
         }
       }
+      const brainDirs = await desktop.fs.readdir(AGY_DIR + '/brain').catch(() => []);
+      for (const d of brainDirs) {
+        if (d.isDirectory === false || !/^[0-9a-f-]{32,40}$/i.test(d.name)) continue;
+        const p = AGY_DIR + '/brain/' + d.name + '/.system_generated/logs/transcript.jsonl';
+        const s = await desktop.fs.stat(p).catch(() => null);
+        if (!s || (s.size || 0) > 200e6) continue;
+        const key = 'agy:' + d.name; const c = state.ui.usageCache[key];
+        const knownCwd = (state.ui.agyCwd && state.ui.agyCwd[d.name]) || (state.ui.sessCache && state.ui.sessCache[key] && state.ui.sessCache[key].cwd) || '';
+        let u;
+        if (c && c.mtime === (s.mtimeMs || 0) && c.size === (s.size || 0)) u = c.days;
+        else {
+          const txt = await desktop.fs.readFile(p, 'utf8').catch(() => '');
+          u = US.parseAgyUsage(txt);
+          const inferredCwd = knownCwd || (S.parseAgySession ? ((S.parseAgySession(txt, { id: d.name }) || {}).cwd || '') : '');
+          state.ui.usageCache[key] = { mtime: s.mtimeMs || 0, size: s.size || 0, days: u, cwd: inferredCwd };
+          fresh++;
+        }
+        const cwdVal = knownCwd || (state.ui.usageCache[key] && state.ui.usageCache[key].cwd) || '';
+        const projName = cwdVal && baseOf(cwdVal) !== '~' ? baseOf(cwdVal) : 'Antigravity';
+        items.push({ source: 'agy', project: projName, days: u });
+      }
       if (fresh) save();
+      const filtered = srcFilter === 'all' ? items : items.filter((it) => it.source === srcFilter);
       const since = new Date(Date.now() - days * 864e5).toISOString().slice(0, 10);
-      const r = US.aggregate(items, since);
+      const r = US.aggregate(filtered, since);
       const t = r.total;
       st.textContent = 'За ' + days + ' дн: ответов ' + t.messages + ' · вход ' + US.fmt(t.input) + ' · выход ' + US.fmt(t.output) + ' · кэш: чтение ' + US.fmt(t.cacheRead) + ', запись ' + US.fmt(t.cacheWrite) + '. Деньги не считаются: подписка и провайдеры считают по-разному.';
-      const max = Math.max(1, ...r.byDay.map((x) => x.input + x.output + x.cacheWrite));
       const sec = (title, rows, label) => {
         if (!rows.length) return;
+        const secMax = Math.max(1, ...rows.map((x) => x.input + x.output + x.cacheWrite));
         box.appendChild(el('div', '', title)).style.cssText = 'font-weight:600;margin:10px 0 4px;font-size:12px';
         for (const x of rows) {
-          const row = el('div', 'row'); const w = Math.round(100 * (x.input + x.output + x.cacheWrite) / max);
+          const row = el('div', 'row'); const w = Math.round(100 * (x.input + x.output + x.cacheWrite) / secMax);
           const name = el('span', 'name', label(x)); name.style.cssText = 'flex:0 0 190px;overflow:hidden;text-overflow:ellipsis';
           const track = el('span'); track.style.cssText = 'flex:1;height:8px;background:var(--panel2,var(--raise));border-radius:4px;overflow:hidden';
           const fill = el('span'); fill.style.cssText = 'display:block;height:100%;width:' + Math.min(100, w) + '%;background:var(--accent,var(--accent))'; track.appendChild(fill);
@@ -14192,6 +14222,7 @@ async function usageDialog() {
       };
       const wrap = el('div'); wrap.style.cssText = 'max-height:52vh;overflow:auto'; box.appendChild(wrap);
       const keep = box; box = wrap; // sections go into the scroll area
+      if (srcFilter === 'all' && r.bySource.length > 1) sec('По провайдерам', r.bySource, (x) => srcLabels[x.source] || x.source);
       sec('По дням', r.byDay.slice(-days), (x) => x.day);
       sec('По проектам', r.byProject.slice(0, 12), (x) => x.project);
       sec('По моделям', r.byModel, (x) => x.model);
