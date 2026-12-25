@@ -6,6 +6,8 @@ from pathlib import Path
 import runpy
 import subprocess
 import sys
+import tempfile
+import types
 import wave
 
 base = Path(sys.executable).resolve().parent
@@ -41,6 +43,39 @@ assert sr == 16000 and isinstance(data, numpy.ndarray) and len(data) == 16000
 server = runpy.run_path(str(root / "voice-server.py"))
 assert server["BUNDLED"] and not server["_missing_stt"]()
 
+# Check _patch_torchaudio_load reads WAV via soundfile even when TorchCodec is unavailable
+_orig_torch = sys.modules.get("torch")
+_orig_ta = sys.modules.get("torchaudio")
+try:
+    fake_torch = types.ModuleType("torch")
+    fake_torch.from_numpy = lambda arr: arr
+    fake_ta = types.ModuleType("torchaudio")
+
+    def _broken_load(*_a, **_kw):
+        raise RuntimeError("Could not load libtorchcodec")
+
+    fake_ta.load = _broken_load
+    sys.modules["torch"] = fake_torch
+    sys.modules["torchaudio"] = fake_ta
+    server["_patch_torchaudio_load"]()
+    with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
+        tf.write(wav.getvalue())
+        tmp_wav = tf.name
+    try:
+        arr, sr_out = fake_ta.load(tmp_wav)
+        assert sr_out == 16000 and arr.shape == (1, 16000), (sr_out, getattr(arr, "shape", None))
+    finally:
+        Path(tmp_wav).unlink(missing_ok=True)
+finally:
+    if _orig_torch is None:
+        sys.modules.pop("torch", None)
+    else:
+        sys.modules["torch"] = _orig_torch
+    if _orig_ta is None:
+        sys.modules.pop("torchaudio", None)
+    else:
+        sys.modules["torchaudio"] = _orig_ta
+
 
 class Probe:
     path = "/health"
@@ -74,4 +109,4 @@ f5_data = json.loads(f5.stdout.strip())
 assert "installed" in f5_data and "gpu" in f5_data
 assert expected_refs.issubset(set(f5_data.get("refs", []))), f"F5 helper missing bundled refs: {f5_data.get('refs')}"
 
-print("OK: isolated Python 3.12, STT/Edge-TTS imports, WAV decode, health, components & F5 helper")
+print("OK: isolated Python 3.12, STT/Edge-TTS imports, WAV decode, torchaudio patch, health, components & F5 helper")

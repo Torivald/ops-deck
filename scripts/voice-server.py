@@ -259,6 +259,57 @@ def _whisper_progress():
         return unknown
 
 
+def _patch_torchaudio_load():
+    """TorchAudio >= 2.9 routes torchaudio.load() through TorchCodec, which needs
+    FFmpeg shared DLLs on Windows. Prefer soundfile (bundled in f5-venv) so F5-TTS
+    can read WAV/FLAC reference clips without libtorchcodec."""
+    import numpy as np
+    import soundfile as sf
+    import torch
+    import torchaudio
+
+    if getattr(torchaudio.load, "_opsdeck_sf_patched", False):
+        return
+
+    orig_load = torchaudio.load
+
+    def _sf_load(
+        uri,
+        frame_offset=0,
+        num_frames=-1,
+        normalize=True,
+        channels_first=True,
+        format=None,
+        buffer_size=4096,
+        backend=None,
+    ):
+        try:
+            start = int(frame_offset or 0)
+            stop = None if num_frames is None or int(num_frames) < 0 else start + int(num_frames)
+            data, sr = sf.read(uri, start=start, stop=stop, dtype="float32", always_2d=True)
+            arr = np.ascontiguousarray(data.T if channels_first else data, dtype=np.float32)
+            return torch.from_numpy(arr), int(sr)
+        except Exception:
+            if hasattr(uri, "seek"):
+                try:
+                    uri.seek(0)
+                except Exception:
+                    pass
+            return orig_load(
+                uri,
+                frame_offset=frame_offset,
+                num_frames=num_frames,
+                normalize=normalize,
+                channels_first=channels_first,
+                format=format,
+                buffer_size=buffer_size,
+                backend=backend,
+            )
+
+    _sf_load._opsdeck_sf_patched = True
+    torchaudio.load = _sf_load
+
+
 def _get_f5():
     global _f5_model, _f5_status, _f5_error
     with _f5_lock:
@@ -271,6 +322,7 @@ def _get_f5():
             import torch
             # Avoid cuDNN DLL symbol clashes when faster-whisper (ctranslate2) runs in the same process on Windows.
             torch.backends.cudnn.enabled = False
+            _patch_torchaudio_load()
             from huggingface_hub import hf_hub_download
             from f5_tts.api import F5TTS
             device = "cuda" if torch.cuda.is_available() else "cpu"
@@ -519,9 +571,13 @@ class Handler(BaseHTTPRequestHandler):
                 if audio is None:
                     refs = _available_refs()
                     if voice in refs and _has_module("f5_tts"):
-                        audio = _synth_f5(text, voice, speed=speed)
-                        ctype = "audio/wav"
-                    else:
+                        try:
+                            audio = _synth_f5(text, voice, speed=speed)
+                            ctype = "audio/wav"
+                        except Exception as e:
+                            print(f"[voice-server] F5-TTS fallback to edge-tts: {e}", flush=True)
+                            fallback = "edge-tts"
+                    if audio is None:
                         edge_voice = voice if "Neural" in voice else (
                             "ru-RU-DmitryNeural" if voice == "male" else "ru-RU-SvetlanaNeural"
                         )

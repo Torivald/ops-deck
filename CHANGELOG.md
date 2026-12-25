@@ -1,5 +1,10 @@
 # Changelog
 
+## 4.1.2 (26.12)
+
+### Исправлено
+- Исправлена ошибка HTTP 500 при озвучке голосами персонажей Anime через F5-TTS на Windows с TorchAudio >= 2.9 (`Could not load libtorchcodec`): `voice-server.py` переводит `torchaudio.load()` на `soundfile` без требования системных DLL FFmpeg и добавляет автоматический откат на Edge TTS при сбое F5-TTS.
+
 ## 4.1.1 (25.12)
 
 ### Добавлено
