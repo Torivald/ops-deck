@@ -19,8 +19,8 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
-      - run: npm test
       - run: npm --prefix desktop install --no-audit --no-fund
+      - run: npm test
       - run: npm --prefix desktop test
       - run: npm --prefix desktop run prepare-app
       - run: sudo apt-get update && sudo apt-get install -y xvfb
