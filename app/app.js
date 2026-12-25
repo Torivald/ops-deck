@@ -5061,10 +5061,8 @@ async function syncWakeListener() {
                 : (activeTab && activeTab.alive && isAssistantTab(activeTab)
                   ? activeTab
                   : (dockTab && dockTab.alive ? dockTab : (tabs.find((t) => t.alive && isAssistantTab(t)) || null)));
-              if (!target && curVc.ttsAssistantOnly === false && activeTab && activeTab.kind === 'claude') target = activeTab;
               const charId = (target && target.character) || animeCharacter() || 'default';
               const deliverWake = (cmd) => {
-                if (!target) { note('Откройте окно Ассистента, чтобы передать команду голосом.', 5000); return false; }
                 if (target === dockTab && !state.ui.dockOn) { state.ui.dockOn = true; syncDock(); }
                 return sendVoiceText(target, cmd, curVc);
               };

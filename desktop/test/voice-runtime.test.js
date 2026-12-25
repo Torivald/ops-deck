@@ -115,5 +115,5 @@ test('component IPC handles Whisper models (incl. small), remove, F5-TTS install
     ['install-f5-tts.py', '--install', 'cuda'],
     ['install-f5-tts.py', '--remove'],
   ]);
-  assert.deepEqual(await createComponents(undefined)(), { bundled: false, f5Active: false });
+  assert.deepEqual(await createComponents(undefined, { homeDir: root })(), { bundled: false, f5Active: false });
 });
