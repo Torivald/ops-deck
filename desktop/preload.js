@@ -115,6 +115,12 @@ const desktop = {
     status: (o) => call('voice:status', o),
     start: (o) => call('voice:start', o),
     stop: () => call('voice:stop'),
+    components: (req) => call('voice:components', req),
+    onProgress: (fn) => {
+      const h = (_e, ev) => fn(ev);
+      ipcRenderer.on('voice:progress', h);
+      return () => ipcRenderer.removeListener('voice:progress', h);
+    },
   },
   // OS integration (desktop/shell.js): tray, hotkey, badge, progress, jump list, links, notifications with buttons, keep-awake, secrets.
   shell: {

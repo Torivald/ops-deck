@@ -10,6 +10,7 @@ import asyncio
 import io
 import json
 import os
+import sys
 import tempfile
 import threading
 import time
@@ -45,26 +46,197 @@ _whisper_status = "idle"
 _whisper_error = ""
 _f5_status = "idle"
 _f5_error = ""
-WHISPER_SIZE_MB = {"tiny": 75, "base": 145, "small": 470, "medium": 1500, "large-v3": 3000}
 
 
-def _whisper_cache_mb():
+def _missing_stt():
+    return [pkg for module, pkg in (("numpy", "numpy"), ("soundfile", "soundfile"),
+                                    ("faster_whisper", "faster-whisper")) if not _has_module(module)]
+
+
+# Windows and Linux packages contain an isolated interpreter alongside this script.
+RUNTIME = Path(__file__).resolve().parent
+try:
+    _EXE_IN_RUNTIME = Path(sys.executable).resolve().is_relative_to(RUNTIME)
+except ValueError:
+    _EXE_IN_RUNTIME = False
+BUNDLED = _EXE_IN_RUNTIME and (
+    (RUNTIME / "python312._pth").is_file() or (RUNTIME / "python" / "bin" / "python3.12").is_file()
+)
+MODEL_NAMES = ("tiny", "base", "small", "medium", "large-v3")
+MODEL_CACHE = Path.home() / ".ops-deck" / "voice" / "hub"
+
+
+def _model_source(name):
+    if name not in MODEL_NAMES:
+        raise ValueError("Unsupported Whisper model")
+    builtin = RUNTIME / "models" / name
+    if all((builtin / f).is_file() for f in ("model.bin", "config.json", "tokenizer.json")):
+        return builtin, False
+    # Check Ops Deck managed cache first (deletable), then reuse Hugging Face cache read-only.
+    home = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
+    old = Path(os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE") or home / "hub")
+    for hub, owned in ((MODEL_CACHE, True), (old, False)):
+        repo = hub / f"models--Systran--faster-whisper-{name}"
+        try:
+            rev = (repo / "refs" / "main").read_text().strip()
+            folder = repo / "snapshots" / rev
+            if all((folder / f).is_file() for f in ("model.bin", "config.json", "tokenizer.json")):
+                return folder, owned
+        except OSError:
+            continue
+    return None, False
+
+
+def _model_dir(name):
+    folder, _owned = _model_source(name)
+    return folder
+
+
+def _dir_size_mb(path):
     try:
-        hf_home = Path(os.environ.get("HF_HOME") or (Path.home() / ".cache" / "huggingface"))
-        hub = hf_home / "hub"
-        target = hub / f"models--Systran--faster-whisper-{WHISPER_MODEL}"
-        if not target.exists():
-            return 0
         total = 0
-        for p in target.rglob("*"):
+        seen = set()
+        for p in Path(path).rglob("*"):
             if p.is_file():
                 try:
-                    total += p.stat().st_size
+                    st = p.stat()
+                    key = (st.st_dev, st.st_ino)
+                    if key in seen and st.st_ino:
+                        continue
+                    seen.add(key)
+                    total += st.st_size
                 except OSError:
                     pass
-        return round(total / (1024 * 1024))
-    except Exception:
+        return max(1, round(total / (1024 * 1024)))
+    except OSError:
         return 0
+
+
+def _download_whisper_with_progress(name):
+    import huggingface_hub
+    from tqdm.auto import tqdm
+
+    repo_id = f"Systran/faster-whisper-{name}"
+    allow_patterns = [
+        "config.json",
+        "preprocessor_config.json",
+        "model.bin",
+        "tokenizer.json",
+        "vocabulary.*",
+    ]
+    last_emit = [0.0]
+
+    class ProgressTqdm(tqdm):
+        def __init__(self, *args, **kwargs):
+            kwargs["disable"] = False
+            kwargs["file"] = io.StringIO()
+            super().__init__(*args, **kwargs)
+
+        def update(self, n=1):
+            res = super().update(n)
+            now = time.monotonic()
+            total = self.total or 0
+            if total > 1024 * 1024 and (now - last_emit[0] >= 0.35 or self.n >= total):
+                last_emit[0] = now
+                pct = min(99, int(self.n * 100 // total))
+                payload = {
+                    "model": name,
+                    "pct": pct,
+                    "done_mb": round(self.n / (1024 * 1024)),
+                    "total_mb": round(total / (1024 * 1024)),
+                }
+                print("PROGRESS " + json.dumps(payload, ensure_ascii=False), file=sys.stderr, flush=True)
+            return res
+
+        def display(self, msg=None, pos=None):
+            return
+
+    huggingface_hub.snapshot_download(
+        repo_id,
+        cache_dir=str(MODEL_CACHE),
+        allow_patterns=allow_patterns,
+        tqdm_class=ProgressTqdm,
+    )
+
+
+def _remove_model(name):
+    if name not in MODEL_NAMES:
+        raise ValueError("Unsupported Whisper model")
+    import shutil
+    repo = (MODEL_CACHE / f"models--Systran--faster-whisper-{name}").resolve()
+    base = MODEL_CACHE.resolve()
+    if not repo.is_relative_to(base) or repo == base:
+        raise RuntimeError("Refusing to remove unexpected model path")
+    if repo.exists():
+        shutil.rmtree(repo)
+
+
+def _components(install=None, remove=None):
+    if install is not None:
+        if install not in MODEL_NAMES:
+            raise ValueError("Unsupported Whisper model")
+        if not _model_dir(install):
+            MODEL_CACHE.mkdir(parents=True, exist_ok=True)
+            _download_whisper_with_progress(install)
+            if not _model_dir(install):
+                raise RuntimeError("Whisper download incomplete")
+    if remove is not None:
+        _remove_model(remove)
+    models = []
+    owned_models = []
+    models_mb = {}
+    for m in MODEL_NAMES:
+        folder, owned = _model_source(m)
+        if folder is not None:
+            models.append(m)
+            if owned:
+                owned_models.append(m)
+            models_mb[m] = _dir_size_mb(folder)
+    print(json.dumps({
+        "python": sys.version.split()[0],
+        "missing": _missing_stt(),
+        "edge": _has_module("edge_tts"),
+        "f5": _has_module("f5_tts"),
+        "models": models,
+        "owned_models": owned_models,
+        "models_mb": models_mb,
+        "refs": _available_refs(),
+    }, ensure_ascii=False))
+
+
+def _whisper_progress():
+    # Only the current revision's model.bin counts. Never sum old attempts or
+    # snapshots: a snapshot may itself be a link into blobs/.
+    if _whisper_model is not None:
+        return 100, None, None, "ready"
+    if _whisper_status != "loading":
+        return None, None, None, _whisper_status
+    if BUNDLED:
+        return None, None, None, "initializing"
+    unknown = (None, None, None, "loading")
+    try:
+        home = Path(os.environ.get("HF_HOME") or Path.home() / ".cache" / "huggingface")
+        hub = Path(os.environ.get("HF_HUB_CACHE") or os.environ.get("HUGGINGFACE_HUB_CACHE") or home / "hub")
+        repo = hub / f"models--Systran--faster-whisper-{WHISPER_MODEL}"
+        rev = (repo / "refs" / "main").read_text().strip()
+        model = repo / "snapshots" / rev / "model.bin"
+        if model.is_file():
+            return None, None, None, "initializing"
+        info = json.loads((repo / "trees" / f"{rev}.json").read_text())["files"]["model.bin"]
+        size, digest = info["size"], info["lfs_sha256"]
+        if not isinstance(size, int) or size <= 0 or not digest:
+            return unknown
+        # The same blob can have several abandoned partial downloads.
+        partial = max((repo / "blobs").glob(f"{digest}*.incomplete"),
+                      key=lambda p: p.stat().st_mtime_ns, default=None)
+        if partial is None:
+            return unknown
+        done = partial.stat().st_size
+        if done >= size:
+            return unknown
+        return done * 100 // size, round(done / 1e6), round(size / 1e6), "downloading"
+    except (OSError, ValueError, KeyError, TypeError):
+        return unknown
 
 
 def _get_f5():
@@ -103,7 +275,11 @@ def _get_whisper():
         _whisper_error = ""
         try:
             from faster_whisper import WhisperModel
-            _whisper_model = WhisperModel(WHISPER_MODEL, device="cpu", compute_type="int8")
+            local = _model_dir(WHISPER_MODEL)
+            if BUNDLED and not local:
+                raise RuntimeError(f"Модель Whisper {WHISPER_MODEL} не установлена. Откройте Настройки -> Компоненты и скачайте модель.")
+            source = str(local) if local else WHISPER_MODEL
+            _whisper_model = WhisperModel(source, device="cpu", compute_type="int8", local_files_only=bool(local))
             _whisper_status = "ready"
             return _whisper_model
         except Exception as e:
@@ -261,9 +437,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def do_GET(self):
         if self.path.split("?")[0] == "/health":
-            total_mb = WHISPER_SIZE_MB.get(WHISPER_MODEL, 500)
-            cur_mb = _whisper_cache_mb() if _whisper_status == "loading" else (total_mb if _whisper_model is not None else _whisper_cache_mb())
-            pct = 100 if _whisper_model is not None else min(99, int(round(cur_mb * 100 / max(1, total_mb))))
+            missing = _missing_stt()
+            pct, cur_mb, total_mb, phase = _whisper_progress()
             return self._json(200, {
                 "ok": True,
                 "f5_tts": _has_module("f5_tts"),
@@ -275,11 +450,13 @@ class Handler(BaseHTTPRequestHandler):
                 "refs_dir": str(REFS_DIR),
                 "whisper_model": WHISPER_MODEL,
                 "whisper_ready": _whisper_model is not None,
-                "whisper_status": _whisper_status,
+                "stt_missing": missing,
+                "whisper_status": "error" if missing else _whisper_status,
+                "whisper_phase": phase,
                 "whisper_pct": pct,
                 "whisper_mb": cur_mb,
                 "whisper_total_mb": total_mb,
-                "whisper_error": _whisper_error,
+                "whisper_error": ("Missing Python packages: " + ", ".join(missing)) if missing else _whisper_error,
                 "f5_ready": _f5_model is not None,
                 "f5_status": _f5_status,
                 "f5_error": _f5_error,
@@ -343,6 +520,9 @@ class Handler(BaseHTTPRequestHandler):
                 return self._json(500, {"error": str(e)})
 
         if path == "/v1/audio/transcriptions":
+            missing = _missing_stt()
+            if missing:
+                return self._json(503, {"error": "Missing Python packages: " + ", ".join(missing)})
             try:
                 import numpy as np
                 import soundfile as sf
@@ -357,10 +537,7 @@ class Handler(BaseHTTPRequestHandler):
                     audio = np.interp(np.linspace(0, len(audio) - 1, n16), np.arange(len(audio)), audio).astype("float32")
                 m = _get_whisper()
                 lang = os.environ.get("OPSDECK_WHISPER_LANG", "ru") or None
-                hotwords = os.environ.get(
-                    "OPSDECK_WHISPER_HOTWORDS",
-                    "Макима Резе Фам Ехидна Рам Рем Торивальд Torivald SSH nginx docker ansible kubectl Ops Deck",
-                )
+                hotwords = os.environ.get("OPSDECK_WHISPER_HOTWORDS", "").strip()
                 with _whisper_lock:
                     segs, _ = m.transcribe(
                         audio,
@@ -373,14 +550,23 @@ class Handler(BaseHTTPRequestHandler):
                     )
                     kept = [s.text.strip() for s in segs if s.text.strip() and getattr(s, "no_speech_prob", 0.0) < 0.6]
                     txt = " ".join(kept).strip()
-                if txt and hotwords:
+                if txt:
                     import re
-                    hw_set = set(re.findall(r"[a-zа-яё0-9]+", hotwords.lower()))
                     toks = re.findall(r"[a-zа-яё0-9]+", txt.lower())
-                    hits = sum(1 for t in toks if t in hw_set)
-                    if len(toks) >= 2 and hits >= 2 and (hits / len(toks)) >= 0.7:
-                        print(f"[voice-server] STT dropped hotword hallucination: {txt!r}", flush=True)
+                    char_set = {"макима", "резе", "фам", "ехидна", "рам", "рем"}
+                    distinct_chars = {t for t in toks if t in char_set}
+                    if len(distinct_chars) >= 2 and len(toks) <= 12:
+                        print(f"[voice-server] STT dropped multi-character hallucination: {txt!r}", flush=True)
                         txt = ""
+                    elif re.search(r"(?:субтитры\s+(?:сделал|создавал|подготовил)|редактор\s+субтитров|продолжение\s+следует|спасибо\s+за\s+просмотр|подписывайтесь\s+на\s+канал)", txt.lower()):
+                        print(f"[voice-server] STT dropped silence hallucination: {txt!r}", flush=True)
+                        txt = ""
+                    elif hotwords:
+                        hw_set = set(re.findall(r"[a-zа-яё0-9]+", hotwords.lower()))
+                        hits = sum(1 for t in toks if t in hw_set)
+                        if hits >= 3 or (len(toks) >= 2 and hits >= 2 and (hits / len(toks)) >= 0.5):
+                            print(f"[voice-server] STT dropped hotword hallucination: {txt!r}", flush=True)
+                            txt = ""
                 print(f"[voice-server] STT ({len(raw)} bytes): {txt!r}", flush=True)
                 return self._json(200, {"text": txt})
             except Exception as e:
@@ -391,9 +577,18 @@ class Handler(BaseHTTPRequestHandler):
 
 
 if __name__ == "__main__":
+    if sys.argv[1:] == ["--components"]:
+        _components()
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--install-model":
+        _components(install=sys.argv[2])
+        raise SystemExit(0)
+    if len(sys.argv) == 3 and sys.argv[1] == "--remove-model":
+        _components(remove=sys.argv[2])
+        raise SystemExit(0)
     print(f"[voice-server] http://{HOST}:{PORT} refs={_available_refs()} whisper={WHISPER_MODEL}", flush=True)
     if os.environ.get("OPSDECK_VOICE_PREWARM", "1") != "0":
-        if _has_module("faster_whisper"):
+        if not _missing_stt():
             def _warm_whisper():
                 try:
                     t0 = time.time()

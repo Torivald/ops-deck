@@ -72,6 +72,7 @@ function defaultVoiceConfig() {
     ttsBin: '',
     ttsUrl: DEFAULT_VOICE_URL + '/v1/audio/speech',
     ttsAutoSpeak: false,
+    ttsAssistantOnly: true,
     ttsRate: 1,
     ttsVolume: 0.9,
     ttsMaxChars: 800,
@@ -117,6 +118,7 @@ function normalizeVoiceConfig(raw) {
     ttsBin: String(s.ttsBin || '').trim().slice(0, 300),
     ttsUrl: String(s.ttsUrl ?? d.ttsUrl).trim().slice(0, 300),
     ttsAutoSpeak: !!s.ttsAutoSpeak,
+    ttsAssistantOnly: s.ttsAssistantOnly !== false,
     ttsRate: clamp(s.ttsRate, 0.5, 2.0, d.ttsRate),
     ttsVolume: clamp(s.ttsVolume, 0, 1, d.ttsVolume),
     ttsMaxChars: Math.round(clamp(s.ttsMaxChars, 120, 2000, d.ttsMaxChars)),
@@ -200,6 +202,27 @@ function cleanForSpeech(text, maxChars = 600, { phonetic = false } = {}) {
   return (cut > limit * 0.5 ? slice.slice(0, cut + 1) : slice.replace(/\s+\S*$/, '')).trim() + ' Подробнее в терминале.';
 }
 
+// Lines that are console noise, commands, stack traces, JSON or raw errors must never be spoken aloud.
+function isNonSpeechLine(line) {
+  const t = String(line || '').trim();
+  if (!t) return true;
+  if (/^[─━═\-_+~|]{3,}$/.test(t)) return true;
+  if (/[▄▀█▓▒░]{2,}/.test(t)) return true;
+  if (/^(?:Microsoft Windows|(?:\(c\)|©)\s*(?:Корпорация|Microsoft)|Antigravity CLI|Claude Code v|agy\s+--agent|[A-Za-z]:\\[^>]*>|PS\s+[A-Za-z]:\\[^>]*>|.*@.*:\s*~)/i.test(t)) return true;
+  if (/opsdeck-anime-|\/agents\s*$/i.test(t)) return true;
+  if (/^(?:[•●◦○▸]\s*)?(?:Thought for|Thinking|Explored|Called|Ran command|Edited|Updating\s+\S+\s+via\s+)/i.test(t)) return true;
+  if (/^(?:Error|TypeError|ReferenceError|SyntaxError|RuntimeError|ValueError|Traceback|Exception|Uncaught|FATAL|ERROR|WARN|npm ERR!|pip ERROR|CategoryInfo\s*:|FullyQualifiedErrorId\s*:|строка:\d+\s+знак:\d+|\+\s+~+)/i.test(t)) return true;
+  if (/^at\s+[\w.<>$/\\:@-]+\s*\(/i.test(t)) return true;
+  if (/^(?:diff --git|@@\s+[+-]\d|\+\+\+\s+[ab]\/|---\s+[ab]\/)/.test(t)) return true;
+  if (/^(?:\[\d{4}-\d{2}-\d{2}|\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2})/.test(t)) return true;
+  if (/^[{\[]\s*"[^"]+"\s*:/.test(t)) return true;
+  if (/^(?:\$|#|\+\s+\.\.\.)\s+\S/.test(t)) return true;
+  if (/^(?:powershell(?:\.exe)?|pwsh|cmd(?:\.exe)?|bash|sh|irm|iex|curl|wget|git|npm|npx|node|python3?|pip3?|uv|docker|kubectl|ansible(?:-playbook)?|ssh|scp|systemctl|sudo|apt(?:-get)?|dnf|pacman|zypper)\s+\S/i.test(t)) return true;
+  if (/\b(?:status exit code:\s*\d+|exit code\s*\d+|code\s*-?\d{4,}|HTTP\s+[45]\d\d|EACCES|ENOENT|ECONNREFUSED|WebException|InvalidOperation)\b/i.test(t)) return true;
+  if (/(?:^|\s)--[a-z][a-z0-9-]{2,}\b|\b-[A-Z][a-zA-Z]{3,}\s+\S|\|\s*(?:iex|bash|sh)\b/.test(t)) return true;
+  return false;
+}
+
 // Extract the latest assistant prose reply from visible terminal lines (Claude / Antigravity / Codex).
 function extractLastReply(lines) {
   const arr = (lines || []).map((l) => String(l || '').trimEnd());
@@ -237,16 +260,15 @@ function extractLastReply(lines) {
     while (start < end && arr[start].trim() === '') start++;
     if (start >= end) return '';
   }
-  const body = arr.slice(start, end)
-    .map((l) => l.trim())
-    .filter((t) =>
-      t
-      && !/^[─━═\-_]{3,}$/.test(t)
-      && !/[▄▀█▓▒░]{2,}/.test(t)
-      && !/^(?:Microsoft Windows|(?:\(c\)|©)\s*(?:Корпорация|Microsoft)|Antigravity CLI|Claude Code v|agy\s+--agent|[A-Za-z]:\\[^>]*>|.*@.*:\s*~)/i.test(t)
-      && !/opsdeck-anime-|\/agents\s*$/i.test(t)
-      && !/^(?:[•●◦○▸]\s*)?(?:Thought for|Explored|Called)\b/i.test(t)
-    );
+  const body = [];
+  let inFence = false;
+  for (let i = start; i < end; i++) {
+    const t = arr[i].trim();
+    if (/^```/.test(t)) { inFence = !inFence; continue; }
+    if (inFence) continue;
+    if (isNonSpeechLine(t)) continue;
+    body.push(t);
+  }
   return body.join(' ').trim();
 }
 
@@ -258,6 +280,23 @@ const WAKE_ALIASES = {
   ram: ['рам', 'рама', 'раму', 'ram'],
   rem: ['рем', 'рэм', 'рема', 'рему', 'rem'],
 };
+
+// Older servers report ready:false even when no engine is installed.
+function whisperState(h) {
+  const name = h.whisper_model || '?';
+  const missing = (h.stt_missing || []).join(', ') || (h.faster_whisper === false ? 'faster-whisper' : '');
+  if (missing) return { error: true, label: 'нет ' + missing + ': проверьте путь к Python' };
+  if (h.whisper_status === 'error' || h.whisper_error) return { error: true, label: h.whisper_error || 'ошибка загрузки Whisper' };
+  if (h.whisper_ready === true || h.whisper_status === 'ready') return { label: name + ' готов' };
+  if (h.whisper_status !== 'loading') return { label: name + ' · ожидание речи' };
+  const { whisper_pct: pct, whisper_mb: done, whisper_total_mb: total } = h;
+  if (h.whisper_phase === 'downloading' && Number.isFinite(pct) && pct >= 0 && pct < 100 &&
+      Number.isFinite(done) && done >= 0 && Number.isFinite(total) && done <= total && total > 0) {
+    return { loading: true, label: name + ' (' + pct + '%)', pct,
+      progress: 'Скачивание Whisper ' + name + ': ' + pct + '% (' + done + ' / ' + total + ' МБ)' };
+  }
+  return { loading: true, label: name, progress: (h.whisper_phase === 'initializing' ? 'Инициализация Whisper ' : 'Подготовка Whisper ') + name + '…' };
+}
 
 function matchWakeWord(transcript, character, customWord = '') {
   const raw = String(transcript || '').trim();
@@ -314,16 +353,20 @@ const TECH_CUE = {
 
 // Choose what to actually speak:
 // 1. Explicit "🔊 ..." or "[голос] ..." summary line from the assistant -> speak only that.
-// 2. Technical/long output without an explicit summary -> speak opening sentence + short in-character cue.
-// 3. Short casual reply -> speak in full.
+// 2. Pure errors / shell commands / stack traces -> stay silent (return '').
+// 3. Technical/long output without an explicit summary -> speak opening sentence + short in-character cue.
+// 4. Short casual reply -> speak in full.
 function selectSpeechSummary(reply, character = 'default') {
   const raw = String(reply || '').trim();
   if (!raw) return '';
   const explicit = /(?:^|\n|\s)(?:🔊|\[голос\])\s*([^\n]+)$/i.exec(raw);
   if (explicit && explicit[1].trim()) return explicit[1].trim();
-  const isTech = /```|\b[A-Z][A-Z0-9_]{3,}=\S+|(?:[\w.-]+[\\/]){2,}[\w.-]+|\b[A-Z]{2,}-\d+\b|(?:^|\n)\s*[•●*-]\s+/m.test(raw);
-  if (!isTech && raw.length <= 750) return raw;
-  const cleaned = cleanForSpeech(raw, 180, { phonetic: true }).replace(/\s*Подробнее в терминале\.$/, '').trim();
+  const keptLines = raw.split(/\r?\n/).map((l) => l.trim()).filter((l) => !isNonSpeechLine(l));
+  if (!keptLines.length) return '';
+  const filtered = keptLines.join('\n');
+  const isTech = /```|\b[A-Z][A-Z0-9_]{3,}=\S+|(?:[\w.-]+[\\/]){2,}[\w.-]+|\b[A-Z]{2,}-\d+\b|(?:^|\n)\s*[•●*-]\s+/m.test(filtered);
+  if (!isTech && filtered.length <= 750) return filtered;
+  const cleaned = cleanForSpeech(filtered, 180, { phonetic: true }).replace(/\s*Подробнее в терминале\.$/, '').trim();
   const firstSent = (cleaned.match(/^[^.!?…]+[.!?…]/) || [cleaned])[0].trim();
   const cue = TECH_CUE[character] || TECH_CUE.default;
   if (!firstSent || firstSent.length < 12) return cue;
@@ -338,6 +381,7 @@ module.exports = {
   DEFAULT_VOICE_URL,
   PROFILES,
   WAKE_ALIASES,
+  whisperState,
   matchWakeWord,
   applyProfile,
   resolveTtsBackend,

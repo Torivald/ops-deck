@@ -6,6 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const http = require('http');
+const { privateRuntime, f5VenvPython, createComponents, FLAGS } = require('./voice-runtime');
 const { spawn, execFileSync } = require('child_process');
 
 const DEFAULT_HOST = '127.0.0.1';
@@ -44,10 +45,13 @@ function probeHealth(baseUrl, timeoutMs = 1500) {
   });
 }
 
-function resolvePython(customPath, homeDir = os.homedir(), platform = process.platform) {
+function resolvePython(customPath, homeDir = os.homedir(), platform = process.platform, bundled = null) {
   const candidates = [];
   if (customPath && String(customPath).trim()) candidates.push(String(customPath).trim());
   if (process.env.OPSDECK_VOICE_PYTHON) candidates.push(process.env.OPSDECK_VOICE_PYTHON.trim());
+  const f5Py = f5VenvPython(homeDir, platform);
+  if (f5Py) candidates.push(f5Py);
+  if (bundled) candidates.push(bundled.python);
   const voiceDir = path.join(homeDir, '.ops-deck', 'voice');
   if (platform === 'win32') {
     candidates.push(
@@ -90,7 +94,11 @@ function resolveScript(baseDir = __dirname, homeDir = os.homedir()) {
   return source;
 }
 
-function createVoiceManager({ baseDir = __dirname, homeDir = os.homedir(), log = () => {} } = {}) {
+function createVoiceManager({ baseDir = __dirname, resources = process.resourcesPath, homeDir = os.homedir(), log = () => {}, onProgress = () => {} } = {}) {
+  const bundled = privateRuntime(resources);
+  const components = createComponents(resources, { homeDir, onProgress });
+  const pythonFor = (opts) => resolvePython(opts.pythonPath, homeDir, process.platform, bundled);
+  const scriptFor = () => bundled ? bundled.script : resolveScript(baseDir, homeDir);
   let proc = null;
   let activeBase = `http://${DEFAULT_HOST}:${DEFAULT_PORT}`;
   let activePython = '';
@@ -128,8 +136,8 @@ function createVoiceManager({ baseDir = __dirname, homeDir = os.homedir(), log =
       pid: managedAlive ? proc.pid : null,
       url: base,
       health: h.ok ? h.data : null,
-      python: activePython || resolvePython(opts.pythonPath, homeDir),
-      script: activeScript || resolveScript(baseDir, homeDir),
+      python: activePython || pythonFor(opts),
+      script: activeScript || scriptFor(),
       lastError,
       recentLog: recentLog.slice(-12),
     };
@@ -159,12 +167,13 @@ function createVoiceManager({ baseDir = __dirname, homeDir = os.homedir(), log =
       proc = null;
     }
 
-    const script = resolveScript(baseDir, homeDir);
+    const script = scriptFor();
     if (!script) {
       lastError = 'Не найден scripts/voice-server.py';
       return { ok: false, error: lastError };
     }
-    const py = resolvePython(opts.pythonPath, homeDir);
+    const py = pythonFor(opts);
+    const embedded = !!bundled && py === bundled.python;
     activePython = py;
     activeScript = script;
     lastError = '';
@@ -181,7 +190,7 @@ function createVoiceManager({ baseDir = __dirname, homeDir = os.homedir(), log =
 
     let child;
     try {
-      child = spawn(py, [script], { env, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+      child = spawn(py, embedded ? [...FLAGS, script] : [script], { env, ...(embedded ? { cwd: bundled.dir } : {}), windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (e) {
       lastError = 'Не удалось запустить Python (' + py + '): ' + ((e && e.message) || e);
       return { ok: false, error: lastError };
@@ -245,7 +254,7 @@ function createVoiceManager({ baseDir = __dirname, homeDir = os.homedir(), log =
     }
   }
 
-  return { status, start, stop, stopSync };
+  return { components, status, start, stop, stopSync };
 }
 
 module.exports = { parseUrlParts, isLocalHost, resolvePython, resolveScript, createVoiceManager };

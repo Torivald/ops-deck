@@ -164,3 +164,50 @@ test('selectSpeechSummary prefers explicit voice line, summarizes technical repl
   const casual = 'Я люблю Егермейстер со льдом, но только после успешного деплоя.';
   assert.strictEqual(V.selectSpeechSummary(casual, 'pukey'), casual);
 });
+
+test('voice: wake command and STT status distinguish errors, initialization and progress', () => {
+  assert.deepEqual(V.matchWakeWord('Резе, как у тебя дела?', 'reze'), { matched: true, command: 'как у тебя дела?' });
+  const h = { whisper_ready: false, whisper_status: 'loading', whisper_model: 'medium' };
+  const old = V.whisperState({ ...h, whisper_pct: 99, whisper_mb: 2564, whisper_total_mb: 1500 });
+  assert.equal(old.pct, undefined);
+  assert.doesNotMatch(old.progress, /%|2564/);
+  assert.match(V.whisperState({ ...h, whisper_phase: 'initializing' }).progress, /Инициализация/);
+  assert.equal(V.whisperState({ ...h, whisper_phase: 'downloading', whisper_pct: 25, whisper_mb: 1, whisper_total_mb: 4 }).pct, 25);
+  const fail = V.whisperState({ ...h, stt_missing: ['numpy', 'soundfile'] });
+  assert.ok(fail.error && !fail.loading);
+  assert.match(fail.label, /numpy, soundfile/);
+  assert.equal(V.whisperState({ ...h, whisper_status: 'error', whisper_error: 'test' }).label, 'test');
+  assert.equal(V.whisperState({ ...h, whisper_status: 'idle' }).loading, undefined);
+  assert.equal(V.defaultVoiceConfig().ttsAssistantOnly, true);
+  assert.equal(V.normalizeVoiceConfig({ ttsAssistantOnly: false }).ttsAssistantOnly, false);
+  assert.equal(V.normalizeVoiceConfig({}).ttsAssistantOnly, true);
+});
+
+test('extractLastReply and selectSpeechSummary skip errors, stack traces, JSON and CLI commands', () => {
+  assert.strictEqual(
+    V.extractLastReply([
+      '> проверь codex',
+      '',
+      'Updating Codex via powershell -ExecutionPolicy Bypass -c irm https://chatgpt.com/codex/install.ps1 | iex',
+      'Error: powershell -ExecutionPolicy Bypass -c failed with status exit code: 1',
+      'CategoryInfo          : InvalidOperation: (System.Net.HttpWebRequest:HttpWebRequest)',
+      'FullyQualifiedErrorId : WebCmdletWebResponseException',
+      'Error: account/read failed: workspace routing discovery failed (code -32603)',
+      '{"error": "No module named numpy"}',
+      '  at Module._resolveFilename (node:internal/modules/cjs/loader:1408:15)',
+    ]),
+    ''
+  );
+  assert.strictEqual(
+    V.extractLastReply([
+      '> перезапусти сервис',
+      '• Ran command',
+      'sudo systemctl restart nginx',
+      'docker ps --format "{{.Names}}"',
+      'Готово, nginx перезапущен и отвечает нормально.',
+    ]),
+    'Готово, nginx перезапущен и отвечает нормально.'
+  );
+  assert.strictEqual(V.selectSpeechSummary('Error: account/read failed (code -32603)', 'reze'), '');
+  assert.strictEqual(V.selectSpeechSummary('powershell.exe -NoProfile -ExecutionPolicy Bypass -File test.ps1', 'reze'), '');
+});

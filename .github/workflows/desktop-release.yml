@@ -19,6 +19,7 @@ jobs:
           node-version: 22
           cache: npm
           cache-dependency-path: desktop/package-lock.json
+      - run: npm test
       - run: npm --prefix desktop install --no-audit --no-fund
       - run: npm --prefix desktop test
       - run: npm --prefix desktop run prepare-app
@@ -44,9 +45,29 @@ jobs:
           cache-dependency-path: desktop/package-lock.json
       - run: npm --prefix desktop install --no-audit --no-fund
       - run: npm --prefix desktop run prepare-app
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          architecture: x64
       - run: npm --prefix desktop run dist -- ${{ matrix.targets }} --publish never
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+      - name: Smoke test packaged Windows app before uploading installers
+        if: runner.os == 'Windows'
+        timeout-minutes: 3
+        shell: pwsh
+        run: |
+          & ./desktop/release/win-unpacked/resources/voice/python.exe -I -B -X utf8 scripts/test-voice-runtime.py
+          if ($LASTEXITCODE) { throw "Packaged voice runtime failed" }
+          $env:OPSDECK_SMOKE = "1"
+          $env:OPSDECK_TEST_HOME = Join-Path $env:RUNNER_TEMP "ops-deck-smoke"
+          New-Item -ItemType Directory -Force "$env:OPSDECK_TEST_HOME/electron" | Out-Null
+          $log = Join-Path $env:RUNNER_TEMP "ops-deck-smoke.log"
+          $app = Start-Process ./desktop/release/win-unpacked/ops-deck.exe -PassThru -Wait -RedirectStandardOutput $log
+          Get-Content $log
+          if ($app.ExitCode -ne 0 -or !(Select-String -Quiet -Path $log -Pattern '^SMOKE .*"page":true')) {
+            throw "Packaged Ops Deck failed to start or load the page (exit $($app.ExitCode))"
+          }
       - uses: actions/upload-artifact@v4
         with:
           name: installers-${{ runner.os }}
@@ -102,7 +123,7 @@ jobs:
         # a release (tag) checks the most popular systems; a manual run (Actions -> Run workflow) checks all 16
         image: ${{ fromJSON(github.event_name == 'workflow_dispatch'
           && '["debian:10","debian:11","debian:12","debian:13","ubuntu:22.04","ubuntu:24.04","ubuntu:25.10","almalinux:8","almalinux:9","almalinux:10","rockylinux/rockylinux:9","fedora:42","fedora:43","opensuse/leap:15.6","opensuse/tumbleweed","archlinux:latest"]'
-          || '["ubuntu:22.04","ubuntu:24.04","debian:12","debian:13","almalinux:9","fedora:43"]') }}
+          || '["ubuntu:22.04","ubuntu:24.04","debian:12","debian:13","almalinux:9","fedora:43","archlinux:latest"]') }}
     steps:
       # the openSUSE Leap image has no tar, which checkout needs
       - if: startsWith(matrix.image, 'opensuse/')

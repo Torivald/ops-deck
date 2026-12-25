@@ -49,7 +49,6 @@ case "$kind" in
     pacman -Sy --noconfirm --needed gtk3 nss alsa-lib libxtst mesa libsecret xdg-utils xorg-server-xvfb xorg-xauth ttf-dejavu >/dev/null
     pkg=$(ls "$DIR"/OpsDeck-Linux-*.AppImage)
     chmod +x "$pkg"
-    export APPIMAGE_EXTRACT_AND_RUN=1
     ;;
 esac
 
@@ -63,6 +62,17 @@ else
   [ -f "$RES/app-update.yml" ] || fail "no resources/app-update.yml: the update button would have nothing to read"
   echo "installed: $BIN -> $(readlink -f "$BIN"), package-type $kind"
 fi
+
+# Test the files the user actually receives, including executable permissions
+# and native libraries. AppImage resources are only mounted while the app runs.
+if [ "$kind" = appimage ]; then
+  tmp=$(mktemp -d)
+  (cd "$tmp" && "$pkg" --appimage-extract >/dev/null)
+  RES="$tmp/squashfs-root/resources"
+  export APPIMAGE_EXTRACT_AND_RUN=1
+fi
+"$RES/voice/python/bin/python3.12" -I -B -X utf8 scripts/test-voice-runtime.py
+if [ "$kind" = appimage ]; then rm -rf -- "$tmp/squashfs-root"; rmdir "$tmp"; fi
 
 # Smoke run. Electron as root needs --no-sandbox; RHEL 10 has no Xvfb, there the app runs on a headless Wayland compositor.
 export OPSDECK_SMOKE=1

@@ -6,12 +6,13 @@
 #   docker run --rm -v "<repo>:/src" -w /src almalinux:8 bash scripts/build-linux.sh
 set -e
 NODE=v22.21.1
-dnf install -y -q gcc-c++ make python3.11 xz tar binutils git rpm-build >/dev/null
+dnf install -y -q gcc-c++ make python3.11 python3.11-pip xz tar binutils git rpm-build >/dev/null
 if ! command -v node >/dev/null || [ "$(node -v | cut -d. -f1)" != v22 ]; then
   curl -fsSL "https://nodejs.org/dist/$NODE/node-$NODE-linux-x64.tar.xz" | tar -xJ -C /opt
   export PATH="/opt/node-$NODE-linux-x64/bin:$PATH"
 fi
 export PYTHON=/usr/bin/python3.11
+export OPSDECK_BUILD_PYTHON="$PYTHON"
 # The fpm bundle electron-builder uses sets LD_LIBRARY_PATH to its own OpenSSL, and the system rpmbuild then fails
 # ("librpmio.so.8: undefined symbol: EVP_md2"). This wrapper comes first on PATH and runs rpmbuild with the system libraries.
 printf '#!/bin/sh
@@ -22,6 +23,8 @@ echo "node $(node -v), $(ldd --version | head -1)"
 npm --prefix desktop install --no-audit --no-fund 2>&1 | tail -1
 npm --prefix desktop run prepare-app >/dev/null
 npm --prefix desktop run dist -- --linux deb rpm AppImage --publish never
+# Check relocation after electron-builder has copied and filtered the resources.
+"$PWD/desktop/release/linux-unpacked/resources/voice/python/bin/python3.12" -I -B -X utf8 scripts/test-voice-runtime.py
 # the terminal module must not need anything newer than glibc 2.28, and it must load
 P="$PWD/desktop/release/linux-unpacked/resources/app.asar.unpacked/node_modules/node-pty/build/Release/pty.node"
 need=$(objdump -T "$P" | grep -o 'GLIBC_[0-9.]*' | sort -uV | tail -1)

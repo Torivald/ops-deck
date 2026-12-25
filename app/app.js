@@ -5047,18 +5047,32 @@ async function syncWakeListener() {
           const ac = new AbortController();
           const sttTimeout = setTimeout(() => ac.abort(), 20000);
           fetch(url, { method: 'POST', headers: { 'Content-Type': 'audio/wav' }, body: wav, signal: ac.signal })
-            .then((r) => (r.ok ? r.json() : null))
+            .then(async (r) => {
+              if (r.ok) return r.json();
+              const body = await r.json().catch(() => null);
+              throw new Error('HTTP ' + r.status + (body && body.error ? ' · ' + String(body.error).slice(0, 220) : ''));
+            })
             .then((j) => {
               const txt = String((j && j.text) || '').trim();
               if (desktop.debug && desktop.debug.log) desktop.debug.log('voice', 'wake heard', { txt, armed: st.armed });
               if (!txt) return;
-              const target = (dockTab && state.ui.dockOn) ? dockTab : (activeTab && activeTab.kind === 'claude' ? activeTab : null);
+              let target = (dockTab && dockTab.alive && state.ui.dockOn)
+                ? dockTab
+                : (activeTab && activeTab.alive && isAssistantTab(activeTab)
+                  ? activeTab
+                  : (dockTab && dockTab.alive ? dockTab : (tabs.find((t) => t.alive && isAssistantTab(t)) || null)));
+              if (!target && curVc.ttsAssistantOnly === false && activeTab && activeTab.kind === 'claude') target = activeTab;
               const charId = (target && target.character) || animeCharacter() || 'default';
+              const deliverWake = (cmd) => {
+                if (!target) { note('Откройте окно Ассистента, чтобы передать команду голосом.', 5000); return false; }
+                if (target === dockTab && !state.ui.dockOn) { state.ui.dockOn = true; syncDock(); }
+                return sendVoiceText(target, cmd, curVc);
+              };
               if (st.armed) {
                 st.armed = false;
                 paintMicState('wake');
                 stopSpeaking();
-                if (sendVoiceText(target, txt, curVc)) note('Отправлено: ' + txt.slice(0, 60), 3000);
+                if (deliverWake(txt)) note('Отправлено: ' + txt.slice(0, 60), 3000);
                 return;
               }
               const hit = VO.matchWakeWord(txt, charId, curVc.wakeWord);
@@ -5066,7 +5080,7 @@ async function syncWakeListener() {
               if (hit.command) {
                 stopSpeaking();
                 playDesignCue('select');
-                if (sendVoiceText(target, hit.command, curVc)) note('Команда: ' + hit.command.slice(0, 60), 3000);
+                if (deliverWake(hit.command)) note('Команда: ' + hit.command.slice(0, 60), 3000);
               } else {
                 stopSpeaking();
                 st.armed = true;
@@ -5075,7 +5089,12 @@ async function syncWakeListener() {
                 note('Активирована · говорите команду…', 4000);
               }
             })
-            .catch(() => {})
+            .catch((err) => {
+              if (wakeState !== st || Date.now() - (st.lastErrorAt || 0) < 15000) return;
+              st.lastErrorAt = Date.now();
+              const reason = err.name === 'AbortError' ? 'сервер не ответил за 20 с' : err.message;
+              note('Ошибка распознавания при голосовой активации: ' + reason, 8000);
+            })
             .finally(() => { clearTimeout(sttTimeout); st.busy = false; });
         }
       } else {
@@ -5186,23 +5205,33 @@ async function speakForTab(tab, rawText) {
   if (!sample) return;
   const mySeq = ++voiceSpeakSeq;
   if (voiceAudio) { try { voiceAudio.pause(); } catch { /* ignore */ } voiceAudio = null; }
-  const speakSys = () => {
+  const liveVolume = () => VO.normalizeVoiceConfig(cfg().voice).ttsVolume;
+  const speakSys = async () => {
     if (!window.speechSynthesis) return;
     window.speechSynthesis.cancel();
-    const u = new SpeechSynthesisUtterance(sample);
-    u.lang = vc.sttLang === 'en' ? 'en-US' : 'ru-RU';
-    u.rate = vc.ttsRate; u.volume = vc.ttsVolume;
+    const parts = VO.splitSentencesForSpeech(sample, 130, 210);
     const vs = window.speechSynthesis.getVoices();
     const m = vs.find((x) => picked && (x.name.toLowerCase().includes(picked.toLowerCase()) || x.voiceURI.toLowerCase().includes(picked.toLowerCase())));
-    if (m) u.voice = m; else { const ru = vs.find((x) => /^ru/i.test(x.lang)); if (ru) u.voice = ru; }
-    window.speechSynthesis.speak(u);
+    const ru = m || vs.find((x) => /^ru/i.test(x.lang));
+    for (const part of parts) {
+      if (mySeq !== voiceSpeakSeq) return;
+      await new Promise((resolve) => {
+        const u = new SpeechSynthesisUtterance(part);
+        u.lang = vc.sttLang === 'en' ? 'en-US' : 'ru-RU';
+        u.rate = VO.normalizeVoiceConfig(cfg().voice).ttsRate;
+        u.volume = liveVolume();
+        if (ru) u.voice = ru;
+        u.onend = resolve; u.onerror = resolve;
+        window.speechSynthesis.speak(u);
+      });
+    }
   };
   if (vc.ttsEngine === 'system') return speakSys();
   if (vc.ttsEngine === 'http' && vc.ttsUrl) {
     const apiKey = backend === 'gemini' ? vc.geminiApiKey : backend === 'openai' ? vc.openaiApiKey : '';
     const sendKey = apiKey && /^https?:\/\/(?:127\.0\.0\.1|localhost)(?::\d+)?\//i.test(vc.ttsUrl);
     const fetchChunk = async (chunk) => {
-      const payload = { input: chunk, voice: picked, speed: vc.ttsRate, backend };
+      const payload = { input: chunk, voice: picked, speed: VO.normalizeVoiceConfig(cfg().voice).ttsRate, backend };
       if (sendKey) payload.apiKey = apiKey;
       const res = await fetch(vc.ttsUrl, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload) });
       if (!res.ok) throw new Error('HTTP ' + res.status);
@@ -5220,7 +5249,7 @@ async function speakForTab(tab, rawText) {
         await new Promise((resolve) => {
           const a = new Audio(url);
           voiceAudio = a;
-          a.volume = vc.ttsVolume;
+          a.volume = liveVolume();
           const done = () => {
             if (voiceAudio === a) { voiceAudio = null; voiceAudioEndedAt = Date.now(); }
             URL.revokeObjectURL(url);
@@ -5231,8 +5260,20 @@ async function speakForTab(tab, rawText) {
         });
         if (mySeq !== voiceSpeakSeq) return;
       }
-    } catch { if (mySeq === voiceSpeakSeq) speakSys(); }
+    } catch (err) {
+      if (mySeq === voiceSpeakSeq) {
+        note('Ошибка HTTP TTS: ' + ((err && err.message) || err) + '. Проверьте голосовой сервер.', 6000);
+      }
+    }
   }
+}
+function isAssistantTab(t) {
+  return !!(t && (t.character || t.docked));
+}
+function canAutoSpeakTab(t, vc) {
+  if (!t || !t.alive || t.kind !== 'claude') return false;
+  if (vc.ttsAssistantOnly !== false && !isAssistantTab(t)) return false;
+  return true;
 }
 function readTabReply(t) {
   if (!t || !t.term || !t.term.buffer || !t.term.buffer.active) return '';
@@ -5261,7 +5302,7 @@ function notifyTick() {
     if (vc.enabled && vc.ttsAutoSpeak) {
       const now = Date.now();
       for (const t of live) {
-        if (!t.alive || t.kind !== 'claude') continue;
+        if (!canAutoSpeakTab(t, vc)) continue;
         if (t._lastSpokenReply === undefined) { t._lastSpokenReply = readTabReply(t); continue; }
         if (now - (t.lastOut || 0) < 1200) continue;
         if (t._awaitReplyAfterOut !== undefined && (t.lastOut || 0) <= t._awaitReplyAfterOut) continue;
@@ -5290,7 +5331,7 @@ function notifyTick() {
     const t = tabs.find((x) => x.id === ev.id); if (!t) continue;
     if (ev.kind === 'done') {
       const vc = VO.normalizeVoiceConfig(cfg().voice);
-      if (vc.enabled && vc.ttsAutoSpeak) speakLatestReply(t, false);
+      if (vc.enabled && vc.ttsAutoSpeak && canAutoSpeakTab(t, vc)) speakLatestReply(t, false);
     }
     if (ev.kind === 'done' && cfg().notifyCompletion === false) continue;
     const here = document.hasFocus() && activeTab === t;
@@ -14713,6 +14754,237 @@ async function settingsDialog(startSection) {
       pane.appendChild(g);
     };
     const monoSample = () => { const t = termTheme(); const box = el('div', 'mono'); box.style.cssText = 'background:' + t.background + ';color:' + t.foreground + ';border:1px solid var(--line2);border-radius:var(--r);padding:10px 12px;line-height:1.5;font-size:' + DZ.clampSize(D().term.size) + 'px;font-family:' + DZ.monoCss(D().term.family); const line = (parts) => { const d = el('div'); for (const [c, tx] of parts) { const sp = el('span', '', tx); if (c) sp.style.color = t[c]; d.appendChild(sp); } box.appendChild(d); }; line([['green', 'user@prod-web-01'], ['', ':'], ['blue', '~/deploy'], ['', '$ systemctl status nginx']]); line([['green', '● active (running)'], ['brightBlack', '  since Mon 2026-12-07 09:12']]); line([['red', 'error: '], ['yellow', 'worker 3 exited (code 1)'], ['', '  0123456789 {}[]()  O0 l1I']]); return box; };
+    async function restartManagedVoiceServer(nextCfg) {
+      const api = desktop && desktop.voiceServer;
+      if (!api) return;
+      const opts = voiceServerOpts(nextCfg || VO.normalizeVoiceConfig(cfg().voice));
+      const st = await api.status(opts).catch(() => null);
+      if (!st || !st.managed) return;
+      try {
+        await api.stop();
+        const r = await api.start(opts);
+        if (!r.ok) note(r.error || 'Сервер не запустился.', 8000);
+      } catch (e) { note(e.message, 8000); }
+    }
+
+    async function selectWhisper(model, useBuiltin = false) {
+      const current = VO.normalizeVoiceConfig(cfg().voice);
+      const next = VO.normalizeVoiceConfig({ ...current, sttModel: model, pythonPath: useBuiltin ? '' : current.pythonPath });
+      cfg().voice = next; save();
+      const api = desktop && desktop.voiceServer;
+      if (!api) return;
+      const st = await api.status(voiceServerOpts(next)).catch(() => null);
+      if (!st || !st.managed) return;
+      note('Перезапускаю сервер с моделью ' + model + '…', 4000);
+      await restartManagedVoiceServer(next);
+    }
+
+    async function drawVoiceComponents(box) {
+      if (box.__unsubProgress) { try { box.__unsubProgress(); } catch { /* ignore */ } box.__unsubProgress = null; }
+      const api = desktop && desktop.voiceServer;
+      if (!api || !api.components) return;
+      box.textContent = 'Проверяю голосовой модуль…';
+      let info;
+      try { info = await api.components(); }
+      catch (e) { box.textContent = e.message; return; }
+      box.textContent = '';
+      if (!info.bundled) {
+        box.appendChild(el('div', '', 'Голосовой модуль')).style.fontWeight = '600';
+        box.appendChild(el('div', 'sub', 'Запуск из исходников: встроенный Python и установка моделей доступны в установленной версии Ops Deck.'));
+        return;
+      }
+      const current = VO.normalizeVoiceConfig(cfg().voice);
+      const local = /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(voiceServerOpts(current).url);
+      const builtin = !current.pythonPath && !info.override && local;
+      const ready = !(info.missing && info.missing.length);
+      const installedModels = info.models || [];
+      const ownedModels = info.owned_models || [];
+      const modelsMb = info.models_mb || {};
+      const activeOp = info.installingOp || null;
+
+      const wrap = el('div', 'panel');
+      wrap.style.cssText = 'padding:12px 14px;margin-bottom:14px;display:flex;flex-direction:column;gap:8px';
+      wrap.appendChild(el('div', '', 'Голосовой модуль (STT и озвучка)')).style.fontWeight = '600';
+      wrap.appendChild(el('div', 'sub', 'Python ' + info.python + ' только для Ops Deck · ' +
+        (info.edge ? 'Edge TTS готов (нужен интернет)' : 'Edge TTS недоступен') +
+        (info.f5Active ? ' · активен F5-TTS' : '')));
+      if (!ready) wrap.appendChild(el('div', 'sub', 'Повреждён комплект: ' + info.missing.join(', ') + '. Переустановите Ops Deck.'));
+      if (!builtin) wrap.appendChild(el('div', 'sub', !local ? 'Для внешнего сервера модели выбираются на сервере.' :
+        info.override ? 'Python задан через OPSDECK_VOICE_PYTHON.' : 'При выборе модели будет включён встроенный Python вместо указанного вручную.'));
+
+      const opWrap = el('div');
+      opWrap.style.cssText = (activeOp ? 'display:flex' : 'display:none') + ';flex-direction:column;gap:6px;padding:8px 10px;border:1px solid var(--line2);border-radius:var(--r)';
+      const opTop = el('div', 'bar');
+      const opLbl = el('span', 'n', ''); opLbl.style.flex = '1';
+      const cancelBtn = el('button', 'btn small', 'Отмена');
+      cancelBtn.onclick = async () => {
+        cancelBtn.disabled = true;
+        await api.components({ action: 'cancel' }).catch(() => {});
+      };
+      opTop.append(opLbl, cancelBtn);
+      const opTrack = el('div'); opTrack.style.cssText = 'height:7px;border-radius:99px;background:var(--line);overflow:hidden';
+      const opFill = el('div'); opFill.style.cssText = 'height:100%;width:0%;background:var(--accent);transition:width .25s ease';
+      opTrack.appendChild(opFill);
+      opWrap.append(opTop, opTrack);
+      wrap.appendChild(opWrap);
+
+      const paintOp = (ev) => {
+        if (!ev) { opWrap.style.display = 'none'; return; }
+        opWrap.style.display = 'flex';
+        cancelBtn.disabled = false;
+        const pct = Number.isFinite(ev.pct) ? Math.max(0, Math.min(100, ev.pct)) : null;
+        if (ev.label) {
+          opLbl.textContent = ev.label + (pct != null ? ' (' + pct + '%)' : '');
+        } else if (ev.model || ev.target) {
+          const mb = ev.total_mb ? (' · ' + (ev.done_mb || 0) + ' / ' + ev.total_mb + ' МБ') : '';
+          opLbl.textContent = 'Загрузка Whisper ' + (ev.model || ev.target) + (pct != null ? ': ' + pct + '%' : '…') + mb;
+        }
+        opTrack.style.display = pct != null ? 'block' : 'none';
+        if (pct != null) opFill.style.width = pct + '%';
+      };
+      if (activeOp) paintOp({ target: activeOp.target, ...(activeOp.progress || {}) });
+      if (api.onProgress) {
+        box.__unsubProgress = api.onProgress((ev) => {
+          if (!box.isConnected) { if (box.__unsubProgress) { box.__unsubProgress(); box.__unsubProgress = null; } return; }
+          paintOp(ev);
+        });
+      }
+
+      wrap.appendChild(el('div', '', 'Модели Whisper (распознавание речи офлайн)')).style.cssText = 'font-weight:600;font-size:13px;margin-top:4px';
+      if (!installedModels.length) {
+        wrap.appendChild(el('div', 'sub', 'Пока не скачана ни одна модель. Для русского языка рекомендуется Whisper small (464 МБ) или medium (1,5 ГБ).'));
+      }
+      const modelRows = [
+        ['tiny', '75 МБ', 'самая быстрая'],
+        ['base', '145 МБ', 'лёгкая'],
+        ['small', '464 МБ', 'рекомендуется'],
+        ['medium', '1,5 ГБ', 'высокая точность'],
+        ['large-v3', '3,1 ГБ', 'максимум точности'],
+      ];
+      for (const [model, size, hint] of modelRows) {
+        const installed = installedModels.includes(model);
+        const owned = ownedModels.includes(model);
+        const row = el('div', 'bar');
+        row.style.cssText = 'display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid var(--line)';
+        const title = el('span', '', 'Whisper ' + model);
+        title.style.flex = '1';
+        row.appendChild(title);
+        const mbTxt = modelsMb[model] ? (modelsMb[model] + ' МБ') : size;
+        const tagText = (activeOp && activeOp.kind === 'model' && activeOp.target === model)
+          ? 'Загрузка…'
+          : installed ? (owned ? 'Установлена · ' + mbTxt : 'Кэш HF · ' + mbTxt) : ('≈ ' + size + ' · ' + hint);
+        const tag = el('span', 'tag', tagText);
+        row.appendChild(tag);
+        const active = builtin && installed && current.sttModel === model;
+        const b = el('button', 'btn small' + (!installed && model === 'small' && !installedModels.length ? ' primary' : ''), active ? 'Выбрана' : installed ? 'Выбрать' : 'Скачать…');
+        b.disabled = active || !ready || !!activeOp || (installed && (!local || info.override));
+        b.onclick = async () => {
+          if (!installed) {
+            if (!(await confirmBox('Скачать Whisper ' + model + '?', ['Источник: Hugging Face · около ' + size, 'Модель сохранится в ~/.ops-deck/voice/hub и останется после обновления.'], 'Скачать'))) return;
+            b.disabled = true; tag.textContent = 'Загрузка…';
+            paintOp({ model, pct: 0 });
+            try {
+              await api.components({ action: 'install-model', model });
+              if (current.sttModel === model || !installedModels.length) {
+                await selectWhisper(model, !current.pythonPath);
+              }
+              note('Модель Whisper ' + model + ' готова.', 5000);
+            } catch (e) { note(e.message, 10000); }
+          } else {
+            if (current.pythonPath && !(await confirmBox('Перейти на встроенный Python?', ['Ручной путь в настройках голоса будет сброшен.'], 'Перейти'))) return;
+            b.disabled = true;
+            await selectWhisper(model, true);
+          }
+          if (box.isConnected) drawVoiceComponents(box);
+        };
+        row.appendChild(b);
+        if (installed && owned) {
+          const del = el('button', 'btn small ghost', 'Удалить');
+          del.disabled = !!activeOp;
+          del.onclick = async () => {
+            if (!(await confirmBox('Удалить Whisper ' + model + '?', ['Будет удалена папка модели в ~/.ops-deck/voice/hub (' + mbTxt + ').'], 'Удалить'))) return;
+            del.disabled = true;
+            try {
+              if (active) await api.stop().catch(() => {});
+              await api.components({ action: 'remove-model', model });
+              note('Модель Whisper ' + model + ' удалена.', 4000);
+            } catch (e) { note(e.message, 8000); }
+            if (box.isConnected) drawVoiceComponents(box);
+          };
+          row.appendChild(del);
+        }
+        wrap.appendChild(row);
+      }
+
+      const f5 = info.f5Info;
+      if (f5) {
+        wrap.appendChild(el('div', '', 'F5-TTS (голоса персонажей Anime)')).style.cssText = 'font-weight:600;font-size:13px;margin-top:8px';
+        const gpu = f5.gpu || {};
+        const refs = f5.refs || info.refs || [];
+        const f5Sub = f5.installed
+          ? ('Установлен (' + (f5.cuda ? 'CUDA · GPU' : (f5.mode === 'cuda' ? 'CUDA' : 'CPU')) +
+              (f5.f5 ? ', f5-tts ' + f5.f5 : '') + (f5.torch ? ', torch ' + f5.torch : '') + ')' +
+              ' · референсы: ' + (refs.length ? refs.join(', ') : 'нет (положите .wav и .txt в ~/.ops-deck/voice/refs)'))
+          : ((gpu.available ? 'Найдена видеокарта: ' + gpu.name : 'Видеокарта NVIDIA не обнаружена (доступен режим CPU)') +
+              ' · ставится в изолированное окружение ~/.ops-deck/voice/f5-venv, системный Python не затрагивается.');
+        wrap.appendChild(el('div', 'sub', f5Sub));
+        const f5Row = el('div', 'bar');
+        f5Row.style.flexWrap = 'wrap';
+        if (!f5.installed) {
+          const runF5Install = async (mode) => {
+            const isCuda = mode === 'cuda';
+            const sizeHint = isCuda ? 'около 3 ГБ (PyTorch CUDA + F5-TTS)' : 'около 1,5 ГБ (PyTorch CPU + F5-TTS)';
+            if (!(await confirmBox('Установить F5-TTS (' + (isCuda ? 'GPU · CUDA' : 'CPU') + ')?', [
+              'Размер загрузки: ' + sizeHint + '.',
+              'Установка пройдёт в ~/.ops-deck/voice/f5-venv и переживёт обновления Ops Deck.',
+            ], 'Установить'))) return;
+            paintOp({ target: 'f5-tts', label: 'Подготовка установки F5-TTS…', pct: 2 });
+            try {
+              await api.components({ action: 'install-f5', mode });
+              note('F5-TTS установлен. Перезапускаю голосовой сервер…', 6000);
+              await restartManagedVoiceServer();
+            } catch (e) { note(e.message, 12000); }
+            if (box.isConnected) drawVoiceComponents(box);
+          };
+          if (gpu.available) {
+            const bGpu = el('button', 'btn small primary', 'Установить F5-TTS (GPU · CUDA)');
+            bGpu.disabled = !ready || !!activeOp;
+            bGpu.onclick = () => runF5Install('cuda');
+            const bCpu = el('button', 'btn small', 'Установить (CPU)');
+            bCpu.disabled = !ready || !!activeOp;
+            bCpu.onclick = () => runF5Install('cpu');
+            f5Row.append(bGpu, bCpu);
+          } else {
+            const bCpu = el('button', 'btn small', 'Установить F5-TTS (CPU)');
+            bCpu.disabled = !ready || !!activeOp;
+            bCpu.onclick = () => runF5Install('cpu');
+            f5Row.append(bCpu);
+          }
+        } else {
+          const tag = el('span', 'tag', f5.cuda ? 'Готов · GPU' : 'Готов · CPU');
+          const delF5 = el('button', 'btn small ghost', 'Удалить F5-TTS');
+          delF5.disabled = !!activeOp;
+          delF5.onclick = async () => {
+            if (!(await confirmBox('Удалить окружение F5-TTS?', ['Папка ~/.ops-deck/voice/f5-venv будет удалена. Референсы голосов и модели Whisper сохранятся.'], 'Удалить'))) return;
+            delF5.disabled = true;
+            try {
+              const st = await api.status(voiceServerOpts(current)).catch(() => null);
+              const wasManaged = !!(st && st.managed);
+              if (wasManaged) await api.stop().catch(() => {});
+              await api.components({ action: 'remove-f5' });
+              note('Окружение F5-TTS удалено.', 5000);
+              if (wasManaged) await api.start(voiceServerOpts(VO.normalizeVoiceConfig(cfg().voice))).catch(() => {});
+            } catch (e) { note(e.message, 8000); }
+            if (box.isConnected) drawVoiceComponents(box);
+          };
+          f5Row.append(tag, delF5);
+        }
+        wrap.appendChild(f5Row);
+      }
+
+      box.appendChild(wrap);
+    }
+
     function show(key) {
       cur = key; state.ui.settingsSection = key; for (const [k, b] of Object.entries(items)) b.classList.toggle('on', k === key);
       pane.textContent = ''; pane.__reopen = null;
@@ -14815,26 +15087,66 @@ async function settingsDialog(startSection) {
         const vc = VO.normalizeVoiceConfig(cfg().voice);
         const saveVoice = (next) => { cfg().voice = VO.normalizeVoiceConfig(next); save(); };
         head('Голос и озвучка', 'Локальный ввод и озвучка ответов на Windows, Linux и macOS без расхода токенов LLM.');
-        toggleRow(pane, 'Включить голосовой режим', 'Позволяет диктовать команды и озвучивать ответы локальными движками.', () => vc.enabled, (v) => { saveVoice({ ...vc, enabled: v }); if (v) ensureVoiceServerRunning(false); show(cur); });
+        toggleRow(pane, 'Включить голосовой режим', 'Позволяет диктовать команды и озвучивать ответы локальными движками.', () => vc.enabled, async (v) => {
+          const next = VO.normalizeVoiceConfig({ ...VO.normalizeVoiceConfig(cfg().voice), enabled: v });
+          saveVoice(next);
+          if (v) {
+            const api = desktop && desktop.voiceServer;
+            if (!next.pythonPath && api && api.components) {
+              const info = await api.components().catch(() => null);
+              if (info && info.bundled && !info.override && !(info.models || []).includes(next.sttModel)) {
+                note('Модель Whisper ' + next.sttModel + ' ещё не скачана. Откройте «Компоненты», чтобы загрузить её.', 7000);
+                if (await confirmBox('Скачать модель распознавания речи?', ['Для работы микрофона нужна модель Whisper ' + next.sttModel + '.', 'Открыть раздел «Компоненты» для загрузки?'], 'Открыть компоненты')) {
+                  syncWakeListener();
+                  return show('components');
+                }
+              }
+            }
+            ensureVoiceServerRunning(false);
+          }
+          syncWakeListener();
+          show(cur);
+        });
         toggleRow(pane, 'Автозапуск локального голосового сервера', 'Запускает voice-server.py автоматически при старте Ops Deck и останавливает при выходе из приложения.', () => vc.autoStartServer !== false, (v) => { saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), autoStartServer: v }); });
         toggleRow(pane, 'Автоматически озвучивать готовые ответы', 'Только чистый текст без ANSI-кодов, блоков кода и длинных логов.', () => vc.ttsAutoSpeak, (v) => { saveVoice({ ...vc, ttsAutoSpeak: v }); });
-        choice('Профиль производительности', VO.PROFILES.map((p) => [p.id, p.name, p.hint]), '', (id) => { saveVoice(VO.applyProfile(vc, id)); note('Применён профиль: ' + (VO.PROFILES.find((x) => x.id === id) || {}).name, 3000); }, 'Выберите готовый набор под офисный ноутбук без видеокарты или под GPU.');
+        toggleRow(pane, 'Озвучивать только Ассистента', 'Обычные AI-чаты не озвучиваются вслух: говорит только боковой Ассистент или вкладка персонажа.', () => vc.ttsAssistantOnly !== false, (v) => { saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), ttsAssistantOnly: v }); });
+        choice('Профиль производительности', VO.PROFILES.map((p) => [p.id, p.name, p.hint]), '', async (id) => {
+          const next = VO.applyProfile(VO.normalizeVoiceConfig(cfg().voice), id);
+          saveVoice(next);
+          const profName = (VO.PROFILES.find((x) => x.id === id) || {}).name || id;
+          const api = desktop && desktop.voiceServer;
+          if (!next.pythonPath && api && api.components) {
+            const info = await api.components().catch(() => null);
+            if (info && info.bundled && !info.override) {
+              const needModel = !(info.models || []).includes(next.sttModel);
+              const needF5 = id === 'studio' && !(info.f5Info && info.f5Info.installed);
+              if (needModel || needF5) {
+                const miss = [needModel ? ('Whisper ' + next.sttModel) : '', needF5 ? 'F5-TTS' : ''].filter(Boolean).join(' и ');
+                note('Применён профиль «' + profName + '». Установите ' + miss + ' в «Компонентах».', 7000);
+                return;
+              }
+            }
+          }
+          note('Применён профиль: ' + profName, 3000);
+          await restartManagedVoiceServer(next);
+        }, 'Выберите готовый набор под офисный ноутбук без видеокарты или под GPU.');
         choice('Обычные скины: голос по умолчанию', [['female', 'Женский', 'SvetlanaNeural / системный'], ['male', 'Мужской', 'DmitryNeural / системный']], vc.defaultGender, (v) => { saveVoice({ ...vc, defaultGender: v }); });
         choice('Распознавание речи (STT)', [['http', 'Локальный HTTP', 'voice-server.py / faster-whisper'], ['whisper', 'whisper.cpp', 'один бинарник, работает на CPU'], ['faster-whisper', 'faster-whisper', 'Python, быстро на CPU int8 и GPU']], vc.sttEngine, (v) => { saveVoice({ ...vc, sttEngine: v }); });
         const sttRow = el('div', 'bar'); sttRow.style.flexWrap = 'wrap';
         const mSel = el('select'); for (const m of ['tiny', 'base', 'small', 'medium', 'large-v3']) { const o = el('option', '', m); o.value = m; mSel.appendChild(o); } mSel.value = vc.sttModel;
         mSel.onchange = async () => {
-          const next = VO.normalizeVoiceConfig({ ...VO.normalizeVoiceConfig(cfg().voice), sttModel: mSel.value });
-          saveVoice(next);
-          if (desktop && desktop.voiceServer) {
-            const st = await desktop.voiceServer.status(voiceServerOpts(next)).catch(() => null);
-            if (st && st.managed) {
-              note('Перезапускаю сервер с моделью ' + mSel.value + '…', 4000);
-              await desktop.voiceServer.stop().catch(() => {});
-              await desktop.voiceServer.start(voiceServerOpts(next)).catch(() => {});
-              if (typeof paintSrv === 'function') paintSrv(false);
+          const model = mSel.value;
+          const current = VO.normalizeVoiceConfig(cfg().voice);
+          if (!current.pythonPath && desktop && desktop.voiceServer && desktop.voiceServer.components && /^https?:\/\/(?:127\.0\.0\.1|localhost|\[::1\])(?=[:/]|$)/i.test(voiceServerOpts(current).url)) {
+            const info = await desktop.voiceServer.components().catch(() => null);
+            if (info && info.bundled && !info.override && !info.models.includes(model)) {
+              mSel.value = current.sttModel;
+              note('Сначала скачайте Whisper ' + model + ' в «Компонентах».', 5000);
+              return show('components');
             }
           }
+          await selectWhisper(model);
+          if (typeof paintSrv === 'function') paintSrv(false);
         };
         const lSel = el('select'); for (const [lv, lt] of [['ru', 'Русский'], ['en', 'English'], ['auto', 'Авто']]) { const o = el('option', '', lt); o.value = lv; lSel.appendChild(o); } lSel.value = vc.sttLang; lSel.onchange = () => saveVoice({ ...vc, sttLang: lSel.value });
         const sttIn = el('input'); sttIn.style.flex = '1'; sttIn.placeholder = vc.sttEngine === 'http' ? VO.DEFAULT_VOICE_URL + '/v1/audio/transcriptions' : 'Путь к бинарнику (необязательно)'; sttIn.value = vc.sttEngine === 'http' ? vc.sttUrl : vc.sttBin;
@@ -14927,30 +15239,23 @@ async function settingsDialog(startSection) {
           srvPollTimer = null;
           if (active && srvBox.isConnected) srvPollTimer = setTimeout(() => paintSrv(false), 1500);
         };
-        const renderProgress = (h) => {
-          const wLoad = h && (h.whisper_status === 'loading' || h.whisper_ready === false);
-          const fLoad = h && h.f5_tts && (h.f5_status === 'loading' || (h.f5_ready === false && (h.refs || []).length > 0));
-          if (!wLoad && !fLoad) {
-            progWrap.style.display = 'none';
-            schedulePoll(false);
-            return;
-          }
-          progWrap.style.display = 'flex';
-          const parts = [];
-          let pct = 15;
-          if (wLoad) {
-            const wp = Number.isFinite(h.whisper_pct) ? Math.max(5, Math.min(99, h.whisper_pct)) : 20;
-            pct = wp;
-            const mbInfo = h.whisper_total_mb ? (' (' + (h.whisper_mb || 0) + ' / ' + h.whisper_total_mb + ' МБ)') : '';
-            parts.push('Загрузка Whisper ' + (h.whisper_model || '') + ': ' + wp + '%' + mbInfo);
-          }
-          if (fLoad) {
-            parts.push('Прогрев F5-TTS на GPU…');
-            if (!wLoad) pct = 70;
-          }
-          progLbl.textContent = parts.join(' · ');
-          progFill.style.width = pct + '%';
-          schedulePoll(true);
+        const renderProgress = (h, managed) => {
+          if (!h) { progWrap.style.display = 'none'; schedulePoll(false); return; }
+          const w = VO.whisperState(h);
+          const fLoad = h.f5_status === 'loading';
+          const loading = w.loading || fLoad;
+          srvState.textContent = w.error ? 'Ошибка STT' : loading ? '◌ загрузка моделей…'
+            : managed == null ? '● запущен' : managed ? '● запущен (Ops Deck)' : '● запущен вручную';
+          srvState.style.color = w.error ? 'var(--err)' : loading ? 'var(--warn)' : 'var(--accent)';
+          const detail = 'STT: ' + w.label + ' · F5: ' + (fLoad ? 'прогрев…' : h.f5_tts ? 'да' : 'нет') +
+            ' · edge-tts: ' + (h.edge_tts ? 'да' : 'нет') + ' · референсы: ' + ((h.refs || []).join(', ') || 'нет');
+          srvInfo.textContent = detail;
+          progWrap.style.display = loading ? 'flex' : 'none';
+          progLbl.textContent = [w.progress, fLoad && 'Прогрев F5-TTS…'].filter(Boolean).join(' · ');
+          progTrack.style.display = Number.isFinite(w.pct) ? 'block' : 'none';
+          if (Number.isFinite(w.pct)) progFill.style.width = w.pct + '%';
+          schedulePoll(loading);
+          return detail;
         };
         const paintSrv = async (showNote) => {
           if (!srvBox.isConnected) { schedulePoll(false); return; }
@@ -14961,16 +15266,11 @@ async function settingsDialog(startSection) {
               const st = await desktop.voiceServer.status(voiceServerOpts(curVc));
               if (st && st.running) {
                 const h = st.health || {};
-                const loading = h.whisper_status === 'loading' || h.whisper_ready === false || h.f5_status === 'loading';
-                srvState.textContent = loading ? '◌ загрузка моделей…' : (st.managed ? '● запущен (Ops Deck)' : '● запущен вручную');
-                srvState.style.color = loading ? 'var(--warn)' : 'var(--accent)';
-                const detail = 'STT: ' + (h.whisper_model || '?') + (h.whisper_ready === false ? ' (' + (h.whisper_pct || 0) + '%)' : ' готов') + ' · F5: ' + (h.f5_tts ? (h.f5_ready === false ? 'прогрев…' : 'да') : 'нет') + ' · edge-tts: ' + (h.edge_tts ? 'да' : 'нет') + ' · референсы: ' + ((h.refs || []).join(', ') || 'нет');
-                srvInfo.textContent = detail;
-                renderProgress(h);
+                const detail = renderProgress(h, st.managed);
                 startSrvBtn.disabled = true;
                 stopSrvBtn.disabled = !st.managed;
                 stopSrvBtn.title = st.managed ? 'Остановить сервер voice-server.py' : 'Запущен вручную вне Ops Deck';
-                if (showNote) note('Голосовой сервер ОК · ' + detail, 7000);
+                if (showNote) note('Голосовой сервер · ' + detail, 7000);
               } else {
                 srvState.textContent = '○ остановлен';
                 srvState.style.color = 'var(--muted)';
@@ -14986,13 +15286,9 @@ async function settingsDialog(startSection) {
           try {
             const r = await fetch(base + '/health');
             const j = await r.json();
-            srvState.textContent = j.whisper_ready === false ? '◌ загрузка моделей…' : '● запущен';
-            srvState.style.color = j.whisper_ready === false ? 'var(--warn)' : 'var(--accent)';
-            const detail = 'STT: ' + (j.whisper_model || '?') + ' · F5: ' + (j.f5_tts ? 'да' : 'нет') + ' · edge-tts: ' + (j.edge_tts ? 'да' : 'нет') + ' · референсы: ' + ((j.refs || []).join(', ') || 'нет');
-            srvInfo.textContent = detail;
-            renderProgress(j);
+            const detail = renderProgress(j);
             startSrvBtn.disabled = true; stopSrvBtn.disabled = true;
-            if (showNote) note('Голосовой сервер ОК · ' + detail, 7000);
+            if (showNote) note('Голосовой сервер · ' + detail, 7000);
           } catch {
             srvState.textContent = '○ остановлен';
             srvState.style.color = 'var(--muted)';
@@ -15024,7 +15320,7 @@ async function settingsDialog(startSection) {
         srvTop.append(srvState, srvInfo, startSrvBtn, stopSrvBtn, checkSrvBtn);
         const pyRow = el('div', 'bar'); pyRow.style.flexWrap = 'wrap';
         const pyIn = el('input'); pyIn.style.flex = '1'; pyIn.style.minWidth = '200px';
-        pyIn.placeholder = 'Python / venv (пусто = ~/.ops-deck/voice/venv или python в PATH)';
+        pyIn.placeholder = 'Автоматически: встроенный Python, если есть';
         pyIn.value = vc.pythonPath || '';
         pyIn.onchange = () => saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), pythonPath: pyIn.value.trim() });
         const pyPick = el('button', 'btn small', 'Выбрать…');
@@ -15037,6 +15333,7 @@ async function settingsDialog(startSection) {
         pyRow.append(el('span', 'n', 'Python'), pyIn, pyPick);
         srvBox.append(srvTop, progWrap, pyRow);
         pane.appendChild(srvBox);
+        if (desktop && desktop.voiceServer && desktop.voiceServer.components) btnRow([['Модели Whisper и компоненты', () => show('components')]]);
         paintSrv(false);
         pane.appendChild(el('div', '', 'Голоса персонажей Anime')).style.cssText = 'font-weight:600;margin-top:10px';
         pane.appendChild(el('div', 'sub', 'Для обычных скинов используется выбор «Женский / Мужской» выше. Для персонажей ниже в режиме HTTP автоматически берутся референсы из ~/.ops-deck/voice/refs (F5-TTS).'));
@@ -15079,7 +15376,12 @@ async function settingsDialog(startSection) {
                 if (!res.ok) throw new Error('HTTP ' + res.status);
                 const blob = await res.blob();
                 const url = URL.createObjectURL(blob);
-                const audio = new Audio(url); audio.volume = curVc.ttsVolume; audio.onended = () => URL.revokeObjectURL(url);
+                stopSpeaking();
+                const audio = new Audio(url);
+                voiceAudio = audio;
+                audio.volume = VO.normalizeVoiceConfig(cfg().voice).ttsVolume;
+                const cleanAudio = () => { if (voiceAudio === audio) voiceAudio = null; URL.revokeObjectURL(url); };
+                audio.onended = cleanAudio; audio.onerror = cleanAudio; audio.onpause = cleanAudio;
                 await audio.play();
               } catch (e) {
                 note('HTTP TTS недоступен (' + e.message + '), переключаюсь на системный голос.', 6000);
@@ -15129,8 +15431,10 @@ async function settingsDialog(startSection) {
         btnRow([['Запросить / управлять', () => embedded(() => permissionsPanel(false))]]);
       } else if (key === 'components') {
         head('Компоненты', 'Программы, которыми пользуется приложение. Версии не зафиксированы: если чего-то не хватает или версия слишком старая, приложение предложит установку и покажет точную команду. Выполняется только после вашего подтверждения.');
+        const voiceList = el('div'); pane.appendChild(voiceList);
         const list = el('div'); list.style.cssText = 'display:flex;flex-direction:column'; pane.appendChild(list);
         const draw = async () => {
+          drawVoiceComponents(voiceList);
           list.textContent = 'Проверяю…';
           const rows = await Promise.all(Object.keys(CMP.CATALOG).map(async (id) => [id, await checkComponent(id)]));
           list.textContent = '';

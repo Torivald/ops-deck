@@ -261,10 +261,15 @@ ipcMain.handle('secrets:oidcWait', (_e, o) => wrap(() => KH.oidcWait({
     }
   },
 })));
-const voiceMgr = createVoiceManager({ baseDir: __dirname, log: (k, m) => dlog(k, m) });
+const voiceMgr = createVoiceManager({
+  baseDir: __dirname,
+  log: (k, m) => dlog(k, m),
+  onProgress: (ev) => { try { if (win && !win.isDestroyed()) win.webContents.send('voice:progress', ev); } catch { /* ignore */ } },
+});
 ipcMain.handle('voice:status', (_e, o) => wrap(() => voiceMgr.status(o || {})));
 ipcMain.handle('voice:start', (_e, o) => wrap(() => voiceMgr.start(o || {})));
 ipcMain.handle('voice:stop', () => wrap(() => voiceMgr.stop()));
+ipcMain.handle('voice:components', (_e, req) => wrap(() => voiceMgr.components(req)));
 app.on('will-quit', () => {
   try { voiceMgr.stopSync(); } catch (e) { /* ignore */ }
   try { KH.lockAll(); } catch (e) { /* ignore */ }
