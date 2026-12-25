@@ -60,6 +60,8 @@ comp = subprocess.run(
 )
 comp_data = json.loads(comp.stdout.strip())
 assert comp_data["missing"] == [] and comp_data["edge"] is True
+expected_refs = {"echidna", "makima", "pukey", "ram", "rem", "reze"}
+assert expected_refs.issubset(set(comp_data.get("refs", []))), f"missing bundled voice refs: {comp_data.get('refs')}"
 
 # Check F5-TTS helper script status command works offline
 f5_script = root / "install-f5-tts.py"
@@ -70,5 +72,6 @@ f5 = subprocess.run(
 )
 f5_data = json.loads(f5.stdout.strip())
 assert "installed" in f5_data and "gpu" in f5_data
+assert expected_refs.issubset(set(f5_data.get("refs", []))), f"F5 helper missing bundled refs: {f5_data.get('refs')}"
 
 print("OK: isolated Python 3.12, STT/Edge-TTS imports, WAV decode, health, components & F5 helper")

@@ -15,7 +15,7 @@ const SECRET_ARG = /^(?:-{1,2}(?:password|passwd|pass|token|secret|api-?key|priv
 function maskText(s) {
   return String(s == null ? '' : s)
     .replace(/(authorization\s*:\s*)(bearer|basic|token)?\s*[^\s"',;]+/gi, (m, a, b) => a + (b ? b + ' ' : '') + '***')
-    .replace(/((?:private-token|x-api-key|api[_-]?key|access[_-]?token|token|password|passwd|secret|ansible_become_password|ansible_password)\s*[:=]\s*)("?)[^\s"',;&]+/gi, '$1$2***')
+    .replace(/((?:private-token|x-api-key|x-csrf-token|api[_-]?key|access[_-]?token|client[_-]?token|session[_-]?key|token|password|passwd|secret|cookie|ansible_become_password|ansible_password)["']?\s*[:=]\s*)(["']?)[^\s"',;&}]+/gi, '$1$2***')
     .replace(/(https?:\/\/[^\s:@\/]+:)[^\s@\/]+@/gi, '$1***@')
     .replace(/(-----BEGIN [A-Z ]*PRIVATE KEY-----)[\s\S]*?(-----END [A-Z ]*PRIVATE KEY-----)/g, '$1 *** $2');
 }
@@ -29,10 +29,10 @@ function maskArgs(args) {
   }
   return out;
 }
-// Commands whose output is a secret (Windows DPAPI decrypt of a stored password or token).
+// Commands whose output is a secret (Windows DPAPI decrypt of a stored password or token, Vault/DVLS secrets).
 function secretCommand(cmd, args) {
   const all = [cmd].concat(args || []).join(' ');
-  return /SecureStringToBSTR|ConvertFrom-SecureString|ConvertTo-SecureString|security\s+find-generic-password|secret-tool\s+lookup/i.test(all);
+  return /SecureStringToBSTR|ConvertFrom-SecureString|ConvertTo-SecureString|security\s+find-generic-password|secret-tool\s+lookup|\bvault(?:\.exe)?\s+login\b|\/v1\/database\/creds\/|\/v1\/[^/\s]+\/data\/|\/sensitive-data\b/i.test(all);
 }
 // Files whose content is a secret (passwords for vault/sudo, stored tokens, keys).
 function secretPath(p) { return /[\\/]secrets[\\/]|\.opsdeck-(vault|become)-|[\\/]\.ssh[\\/]id_|\.(pem|key|ppk|token)$|state\.json$/i.test(String(p || '')); }

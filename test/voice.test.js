@@ -54,13 +54,18 @@ test('applyProfile applies office, balanced and studio presets without dropping 
   assert.strictEqual(office.sttModel, 'base');
   assert.strictEqual(office.ttsEngine, 'system');
   assert.strictEqual(office.voices.makima, 'makima');
+  assert.strictEqual(V.detectProfile(office), 'office');
   const balanced = V.applyProfile(office, 'balanced');
   assert.strictEqual(balanced.sttModel, 'small');
   assert.strictEqual(balanced.ttsEngine, 'http');
+  assert.strictEqual(V.detectProfile(balanced), 'balanced');
   const studio = V.applyProfile(balanced, 'studio');
   assert.strictEqual(studio.sttModel, 'medium');
   assert.strictEqual(studio.ttsEngine, 'http');
   assert.strictEqual(studio.voices.makima, 'makima');
+  assert.strictEqual(V.detectProfile(studio), 'studio');
+  assert.strictEqual(V.detectProfile({ ...studio, sttModel: 'large-v3' }), '');
+  assert.strictEqual(V.detectProfile({ ...studio, ttsEngine: 'piper' }), '');
   assert.deepStrictEqual(V.applyProfile(studio, 'nope'), studio);
 });
 
@@ -210,4 +215,16 @@ test('extractLastReply and selectSpeechSummary skip errors, stack traces, JSON a
   );
   assert.strictEqual(V.selectSpeechSummary('Error: account/read failed (code -32603)', 'reze'), '');
   assert.strictEqual(V.selectSpeechSummary('powershell.exe -NoProfile -ExecutionPolicy Bypass -File test.ps1', 'reze'), '');
+});
+
+test('bundled anime voice refs exist for all non-default characters', () => {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const dir = path.join(__dirname, '..', 'scripts', 'voice-refs');
+  for (const id of V.CHARACTER_IDS.filter((c) => c !== 'default')) {
+    const wav = path.join(dir, id + '.wav');
+    const txt = path.join(dir, id + '.txt');
+    assert.ok(fs.existsSync(wav) && fs.statSync(wav).size > 1000, 'missing wav ref for ' + id);
+    assert.ok(fs.existsSync(txt) && fs.readFileSync(txt, 'utf8').trim().length > 0, 'missing txt ref for ' + id);
+  }
 });

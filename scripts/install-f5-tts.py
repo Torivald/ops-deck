@@ -12,6 +12,7 @@ import sys
 import urllib.request
 import zipfile
 
+RUNTIME = Path(__file__).resolve().parent
 VOICE_HOME = Path.home() / ".ops-deck" / "voice"
 F5_VENV = VOICE_HOME / "f5-venv"
 F5_MARKER = F5_VENV / "opsdeck-f5.json"
@@ -36,9 +37,14 @@ def venv_python():
 
 
 def available_refs():
-    if not REFS_DIR.is_dir():
-        return []
-    return sorted(p.stem for p in REFS_DIR.glob("*.wav") if (REFS_DIR / f"{p.stem}.txt").is_file())
+    found = set()
+    for d in (REFS_DIR, RUNTIME / "refs", RUNTIME / "voice-refs"):
+        if not d.is_dir():
+            continue
+        for p in d.glob("*.wav"):
+            if (d / f"{p.stem}.txt").is_file():
+                found.add(p.stem)
+    return sorted(found)
 
 
 def detect_gpu():

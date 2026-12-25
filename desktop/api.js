@@ -46,13 +46,47 @@ const result = (err, stdout, stderr) => ({
   code: err ? (typeof err.code === 'number' ? err.code : err.code === 'ENOENT' ? 127 : 1) : 0,
   error: err ? { message: String(err.message || err), code: err.code } : null,
 });
+function resolveDirectPathFile(cmd, env) {
+  if (!cmd || /[\\/]/.test(cmd)) return '';
+  const pathVal = (env && (env.PATH || env.Path || env.path)) || '';
+  if (!pathVal) return '';
+  const isWin = process.platform === 'win32';
+  const want = isWin ? [cmd.toLowerCase(), cmd.toLowerCase().endsWith('.exe') ? '' : (cmd.toLowerCase() + '.exe')].filter(Boolean) : [cmd];
+  for (const raw of String(pathVal).split(path.delimiter)) {
+    const entryPath = raw.trim().replace(/^"+|"+$/g, '');
+    if (!entryPath) continue;
+    const base = path.basename(entryPath);
+    const hit = isWin ? want.includes(base.toLowerCase()) : want.includes(base);
+    if (!hit) continue;
+    try {
+      if (fs.statSync(entryPath).isFile()) return entryPath;
+    } catch (e) { /* not a file */ }
+  }
+  return '';
+}
+
 const childProcess = {
   execFile: (cmd, args, opts) => new Promise((resolve) => {
-    cp.execFile(cmd, args || [], { maxBuffer: 64e6, windowsHide: true, encoding: 'utf8', ...(opts || {}) }, (err, stdout, stderr) => resolve(result(err, stdout, stderr)));
+    const o = opts || {};
+    const mergedEnv = o.env ? { ...process.env, ...o.env } : undefined;
+    const execOpts = { maxBuffer: 64e6, windowsHide: true, encoding: 'utf8', ...o, ...(mergedEnv ? { env: mergedEnv } : {}) };
+    cp.execFile(cmd, args || [], execOpts, (err, stdout, stderr) => {
+      if (err && err.code === 'ENOENT') {
+        const direct = resolveDirectPathFile(cmd, mergedEnv || process.env);
+        if (direct) {
+          cp.execFile(direct, args || [], execOpts, (err2, out2, serr2) => resolve(result(err2, out2, serr2)));
+          return;
+        }
+      }
+      resolve(result(err, stdout, stderr));
+    });
   }),
   exec: (cmd, opts) => new Promise((resolve) => {
-    cp.exec(cmd, { maxBuffer: 64e6, windowsHide: true, encoding: 'utf8', ...(opts || {}) }, (err, stdout, stderr) => resolve(result(err, stdout, stderr)));
+    const o = opts || {};
+    const mergedEnv = o.env ? { ...process.env, ...o.env } : undefined;
+    const execOpts = { maxBuffer: 64e6, windowsHide: true, encoding: 'utf8', ...o, ...(mergedEnv ? { env: mergedEnv } : {}) };
+    cp.exec(cmd, execOpts, (err, stdout, stderr) => resolve(result(err, stdout, stderr)));
   }),
 };
 
-module.exports = { expand, fsApi, osApi, childProcess };
+module.exports = { expand, fsApi, osApi, childProcess, resolveDirectPathFile };

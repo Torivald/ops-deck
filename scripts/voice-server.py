@@ -19,6 +19,7 @@ from pathlib import Path
 
 HOST = os.environ.get("OPSDECK_VOICE_HOST", "127.0.0.1")
 PORT = int(os.environ.get("OPSDECK_VOICE_PORT", "8880"))
+RUNTIME = Path(__file__).resolve().parent
 REFS_DIR = Path(os.environ.get("OPSDECK_VOICE_REFS", str(Path.home() / ".ops-deck" / "voice" / "refs")))
 WHISPER_MODEL = os.environ.get("OPSDECK_WHISPER_MODEL", "small")
 F5_REPO = os.environ.get("OPSDECK_F5_REPO", "Misha24-10/F5-TTS_RUSSIAN")
@@ -31,10 +32,30 @@ _whisper_lock = threading.Lock()
 _whisper_model = None
 
 
+def _ref_dirs():
+    dirs = []
+    for d in (REFS_DIR, RUNTIME / "refs", RUNTIME / "voice-refs"):
+        if d.is_dir() and d not in dirs:
+            dirs.append(d)
+    return dirs
+
+
+def _resolve_ref(ref_id):
+    for d in _ref_dirs():
+        wav = d / f"{ref_id}.wav"
+        txt = d / f"{ref_id}.txt"
+        if wav.is_file() and txt.is_file():
+            return wav, txt
+    return None, None
+
+
 def _available_refs():
-    if not REFS_DIR.exists():
-        return []
-    return sorted(p.stem for p in REFS_DIR.glob("*.wav") if (REFS_DIR / f"{p.stem}.txt").exists())
+    found = set()
+    for d in _ref_dirs():
+        for p in d.glob("*.wav"):
+            if (d / f"{p.stem}.txt").is_file():
+                found.add(p.stem)
+    return sorted(found)
 
 
 def _has_module(name):
@@ -54,7 +75,6 @@ def _missing_stt():
 
 
 # Windows and Linux packages contain an isolated interpreter alongside this script.
-RUNTIME = Path(__file__).resolve().parent
 try:
     _EXE_IN_RUNTIME = Path(sys.executable).resolve().is_relative_to(RUNTIME)
 except ValueError:
@@ -388,8 +408,10 @@ def _synth_gemini(text, voice, api_key=""):
 
 
 def _synth_f5(text, ref_id, speed=1.0):
-    ref_wav = REFS_DIR / f"{ref_id}.wav"
-    ref_txt = (REFS_DIR / f"{ref_id}.txt").read_text(encoding="utf-8-sig").strip()
+    ref_wav, ref_txt_path = _resolve_ref(ref_id)
+    if not ref_wav or not ref_txt_path:
+        raise FileNotFoundError(f"Voice reference not found: {ref_id}")
+    ref_txt = ref_txt_path.read_text(encoding="utf-8-sig").strip()
     f5 = _get_f5()
     with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tmp:
         out_path = tmp.name

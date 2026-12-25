@@ -256,13 +256,18 @@ function oidcWait(opts) {
   const o = opts || {};
   const port = Math.max(1024, Math.min(65535, Number(o.port) || 8250));
   const cbPath = String(o.callbackPath || '/oidc/callback');
+  const title = String(o.title || 'Vault');
   const timeoutMs = Math.max(10000, Math.min(300000, Number(o.timeoutMs) || 120000));
   return new Promise((resolve, reject) => {
     let settled = false;
     let timer = null;
-    const srv = http.createServer((req, res) => {
+    const servers = [];
+    const closeAll = () => {
+      for (const s of servers) { try { s.close(); } catch (e) { /* ignore */ } }
+    };
+    const handler = (req, res) => {
       try {
-        const u = new URL(req.url || '/', 'http://127.0.0.1:' + port);
+        const u = new URL(req.url || '/', 'http://localhost:' + port);
         if (u.pathname !== cbPath) {
           res.writeHead(404, { 'content-type': 'text/plain; charset=utf-8' });
           res.end('Not found');
@@ -271,28 +276,38 @@ function oidcWait(opts) {
         const code = u.searchParams.get('code') || '';
         const state = u.searchParams.get('state') || '';
         const err = u.searchParams.get('error') || '';
+        const errDesc = u.searchParams.get('error_description') || '';
+        const errText = err ? (err + (errDesc ? ': ' + errDesc : '')) : '';
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-        res.end('<!doctype html><meta charset="utf-8"><body style="font-family:system-ui,sans-serif;padding:32px;background:#111;color:#eee"><h3>' + (err ? 'Ошибка авторизации Vault' : 'Авторизация Vault завершена') + '</h3><p>Эту вкладку браузера можно закрыть и вернуться в Ops Deck.</p></body>');
+        res.end('<!doctype html><meta charset="utf-8"><body style="font-family:system-ui,sans-serif;padding:32px;background:#111;color:#eee"><h3>' + (err ? ('Ошибка авторизации ' + title) : ('Авторизация ' + title + ' завершена')) + '</h3><p>Эту вкладку браузера можно закрыть и вернуться в Ops Deck.</p></body>');
         if (!settled) {
           settled = true;
           clearTimeout(timer);
-          srv.close();
-          if (err) reject(new Error('OIDC: ' + err));
+          closeAll();
+          if (err) reject(new Error('OIDC: ' + errText));
           else resolve({ code, state });
         }
       } catch (e) {
-        if (!settled) { settled = true; clearTimeout(timer); srv.close(); reject(e); }
+        if (!settled) { settled = true; clearTimeout(timer); closeAll(); reject(e); }
       }
+    };
+    const srv4 = http.createServer(handler);
+    servers.push(srv4);
+    srv4.on('error', (e) => {
+      if (!settled) { settled = true; clearTimeout(timer); closeAll(); reject(e); }
     });
-    srv.on('error', (e) => {
-      if (!settled) { settled = true; clearTimeout(timer); reject(e); }
-    });
-    srv.listen(port, '127.0.0.1', () => {
+    srv4.listen(port, '127.0.0.1', () => {
+      // Also bind IPv6 loopback ::1 on the same port (Windows/macOS browsers often resolve localhost to ::1 first).
+      const srv6 = http.createServer(handler);
+      srv6.on('error', () => { /* IPv6 loopback optional */ });
+      try {
+        srv6.listen({ port, host: '::1', ipv6Only: true }, () => { servers.push(srv6); });
+      } catch (e) { /* ignore */ }
       timer = setTimeout(() => {
         if (!settled) {
           settled = true;
-          srv.close();
-          reject(new Error('Таймаут ожидания ответа OIDC (проверьте браузер)'));
+          closeAll();
+          reject(new Error('Таймаут ожидания ответа OIDC (проверьте браузер и порт ' + port + ')'));
         }
       }, timeoutMs);
       if (typeof o.onReady === 'function') {

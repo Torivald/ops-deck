@@ -341,7 +341,7 @@ function emptyMenu(loose) {
     { label: 'SSH-правила (маски, knock)…', click: sshRules },
     { label: 'Импорт из SecureCRT…', click: importSecureCrt },
     { type: 'separator' },
-    { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
+    { label: 'Доступ AI к хостам…', click: () => grantDialog('') },
   ]).catch(() => {});
 }
 function hostMenu(r) {
@@ -351,7 +351,7 @@ function hostMenu(r) {
     { label: 'Открыть SSH', click: () => openSsh(r.alias) },
     { label: 'Настройки подключения…', click: () => editHostDialog(r.alias) },
     { label: 'Открыть в VS Code (Remote-SSH)…', click: () => openHostInCode(r.alias) },
-    { label: 'Дать Claude доступ…', click: () => grantDialog(r.alias) },
+    { label: 'Дать AI доступ…', click: () => grantDialog(r.alias) },
     { label: 'Диагностика хоста…', click: () => diagnoseHost(r.alias) },
     { label: 'Мониторинг хоста…', click: () => openMonitoringPage({ tab: 'host', host: r.alias }) },
     { label: 'Сервисы (systemd) и логи…', click: () => openSystemdLogsPage({ host: r.alias, tab: 'logs' }) },
@@ -510,8 +510,8 @@ function sendSelection(from, to, what) {
   if (!to || !to.alive) return note('Нет открытого терминала: ' + what.to + '.');
   to.term.paste(t.replace(/\s+$/, '')); note('Отправлено: ' + what.to + ' (Enter не нажат).');
 }
-const toClaude = () => sendSelection(activeTab && !activeTab.docked ? activeTab : null, dockTab, { from: 'терминале хоста', to: 'Claude рядом' });
-const toConsole = () => sendSelection(dockTab, activeTab && !activeTab.docked ? activeTab : null, { from: 'окне Claude', to: 'терминал хоста' });
+const toClaude = () => sendSelection(activeTab && !activeTab.docked ? activeTab : null, dockTab, { from: 'терминале хоста', to: 'AI рядом' });
+const toConsole = () => sendSelection(dockTab, activeTab && !activeTab.docked ? activeTab : null, { from: 'окне AI', to: 'терминал хоста' });
 let homeDir = null;
 async function resolveHome() {
   if (homeDir !== null) return homeDir;
@@ -536,7 +536,7 @@ async function attachFiles(files, tab) {
   if (!tab || !tab.alive) return note('Откройте терминал, куда вставить путь к файлу.');
   const paths = [];
   for (const f of files) { try { paths.push(await materialize(f)); } catch (e) { permHint(e) || note('Не удалось сохранить файл ' + f.name + ': ' + e.message); } }
-  if (paths.length) { tab.term.paste(paths.map((p) => (/\s/.test(p) ? '"' + p + '"' : p)).join(' ') + ' '); focusTabTerm(tab); note('Вставлено путей: ' + paths.length + '. Claude прочитает файл по этому пути.'); }
+  if (paths.length) { tab.term.paste(paths.map((p) => (/\s/.test(p) ? '"' + p + '"' : p)).join(' ') + ' '); focusTabTerm(tab); note('Вставлено путей: ' + paths.length + '. AI прочитает файл по этому пути.'); }
 }
 async function pickFile(opts) {
   if (desktop && desktop.pickFile) {
@@ -700,7 +700,7 @@ function addTab(title, kind, candidates, cwd, lineFor, opts) {
       { label: 'Вставить (текст или скриншот)', click: () => pasteInto(tab) },
       { label: 'Вставить скриншот из буфера', click: () => pasteScreenshot(tab).then((ok) => { if (!ok) note('Картинку из буфера получить не удалось.' + shotErr, 15000); else focusTabTerm(tab); }) },
       { label: 'Прикрепить файл…', click: pickFiles },
-      ...(dockTab && state.ui.dockOn ? [{ label: tab.docked ? 'Выделенное → в терминал хоста  (Ctrl+Shift+L)' : 'Выделенное → в Claude рядом  (Ctrl+Shift+L)', enabled: term.hasSelection(), click: tab.docked ? toConsole : toClaude }] : []),
+      ...(dockTab && state.ui.dockOn ? [{ label: tab.docked ? 'Выделенное → в терминал хоста  (Ctrl+Shift+L)' : 'Выделенное → в AI рядом  (Ctrl+Shift+L)', enabled: term.hasSelection(), click: tab.docked ? toConsole : toClaude }] : []),
       { label: 'История команд…  (Ctrl+Shift+R)', icon: 'search', click: () => cmdHistoryDialog(tab) },
       { label: 'Очистить экран', click: () => { term.clear(); focusTabTerm(tab); } },
     ], at).catch(() => {});
@@ -1839,7 +1839,7 @@ async function ansibleDialog(pre) {
       const all = (await ansibleHistory()).reverse(); right.textContent = ''; const hd = el('div', 'bar'); hd.appendChild(el('b', '', 'История запусков (30 дней)')).style.fontSize = '15px'; const back = el('button', 'btn small ghost', '::left К плейбуку'); back.onclick = () => drawRight(); const sp3 = el('span'); sp3.style.flex = '1'; hd.append(sp3, back); right.appendChild(hd);
       const bar = el('div'); bar.classList.add('bar'); const q = el('input'); q.placeholder = 'Плейбук, хост, --limit'; q.style.flex = '1'; q.setAttribute('aria-label', 'Фильтр истории');
       const lbl = el('label'); lbl.style.cssText = 'display:inline-flex;align-items:center;font-size:13px'; const ef = el('input'); ef.type = 'checkbox'; lbl.append(ef, document.createTextNode('только с ошибками'));
-      const by = el('select'); for (const [v, l] of [['', 'кто: все'], ['вы', 'вы'], ['Claude', 'Claude']]) { const o = el('option', '', l); o.value = v; by.appendChild(o); }
+      const by = el('select'); for (const [v, l] of [['', 'кто: все'], ['вы', 'вы'], ['Claude', 'AI']]) { const o = el('option', '', l); o.value = v; by.appendChild(o); }
       bar.append(q, lbl, by); right.appendChild(bar); const list = el('div'); list.style.cssText = 'display:flex;flex-direction:column;gap:4px'; right.appendChild(list); const o = el('div'); o.id = 'an-out'; right.appendChild(o);
       const draw = () => {
         const h = AN.filterHistory(all, { q: q.value, onlyFailed: ef.checked, by: by.value }); list.textContent = '';
@@ -2053,7 +2053,7 @@ async function workspaceDialog(root) {
     mkb('История файла', 'Кто и когда менял файл; выбор коммита покажет его правку', async () => { if (!cur) return; const r = await git(['log', '--format=%h%x09%an%x09%at%x09%s', '-n', '60', '--follow', '--', cur.rel], cur.root); const L = ED.parseLog(r.out); if (!L.length) return note('Истории нет: файл не в git или не закоммичен.', 6000); const labels = L.map((x) => x.hash + '  ' + x.author + ', ' + relAge(x.time) + '  ' + x.subject.slice(0, 80)); const pick = await pickFrom('История: ' + cur.rel, labels); if (!pick) return; const c = L[labels.indexOf(pick)]; const d = await git(['show', '--no-color', '--format=%h %an, %ad%n%s%n', c.hash, '--', cur.rel], cur.root); await textModal('Коммит ' + c.hash + ' · ' + cur.rel, d.out); });
     mkb('Откатить блок', 'Вернуть изменённый блок под курсором как в HEAD (в редакторе, без commit; отмена Ctrl+Z)', async () => { if (!cur) return; if (cur.dirty) return note('Сначала сохраните файл (Ctrl+S): откат считается от сохранённой версии.', 7000); const d = await git(['diff', '-U0', 'HEAD', '--', cur.rel], cur.root); const hs = ED.parseHunksFull(d.out); const h = ED.hunkAt(hs, editor.getPosition().lineNumber); if (!h) return note('На этой строке нет изменений относительно HEAD.', 6000); if (!(await confirmBox('Вернуть блок как в HEAD?', h.oldLines.length ? ['Вернётся:', ...h.oldLines.slice(0, 8)] : ['Блока не было в HEAD: строки будут удалены.', 'Файл останется несохранённым, отмена: Ctrl+Z.'], 'Вернуть'))) return; const nt = ED.revertHunk(cur.model.getValue().replace(/\r\n/g, '\n'), h); editor.executeEdits('revert-hunk', [{ range: cur.model.getFullModelRange(), text: nt }]); editor.pushUndoStop(); });
     const maskSecrets = (t) => { const bad = new Set(ED.findSecrets(t).map((x) => x.line)); return t.split('\n').map((l, i) => (bad.has(i + 1) ? '<строка со значением секрета скрыта>' : l)).join('\n'); };
-    mkb('В Claude', 'Отправить выделение (или список ошибок файла) в новый чат AI: он только предложит правки', async () => { if (!cur) return; if (ED.isSecretFile(cur.rel, cur.model.getValue())) return note('Секретный файл не отправляется в AI.', 7000); const sel = editor.getSelection(); const hasSel = sel && !sel.isEmpty(); const code = hasSel ? cur.model.getValueInRange(sel) : ''; const q = await dialog({ title: 'Спросить AI', text: (hasSel ? 'Выделено строк: ' + (sel.endLineNumber - sel.startLineNumber + 1) + '. ' : 'Выделения нет: отправлю список ошибок файла. ') + 'AI только предложит правки текстом, применяете их вы. Строки с секретами скрываются.', value: hasSel ? 'Объясни фрагмент и найди проблемы' : 'Объясни ошибки и предложи исправления', ok: 'Отправить' }); if (!q) return; const probs = monaco.editor.getModelMarkers({ resource: cur.model.uri }).filter((m) => !hasSel || (m.startLineNumber >= sel.startLineNumber && m.startLineNumber <= sel.endLineNumber)).map((m) => ({ line: m.startLineNumber, msg: m.message, source: m.source })); const body = ED.claudeAsk({ file: cur.rel, root: cur.root, range: hasSel ? sel.startLineNumber + '-' + sel.endLineNumber : '', question: q, code: hasSel ? maskSecrets(code) : '', problems: probs }); await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {}); const fp = await opsPath('handoff/ask-' + Date.now() + '.md'); await desktop.fs.writeFile(fp, body, 'utf8'); const pid = defaultProviderId(); const prov = providers()[pid]; let spec; try { spec = await providerSpec(pid); } catch (e) { return note('Провайдер: ' + e.message, 12000); } minimize(); const tb = runClaude(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt: 'Прочитай файл ' + fp + ' и выполни запрос из него. Ничего не меняй в файлах.' })], cur.root, provShort(pid) + ' · ' + nameOf(cur.root) + ' (вопрос)'); markAiTab(tb, pid, ''); });
+    mkb('В AI', 'Отправить выделение (или список ошибок файла) в новый чат AI: он только предложит правки', async () => { if (!cur) return; if (ED.isSecretFile(cur.rel, cur.model.getValue())) return note('Секретный файл не отправляется в AI.', 7000); const sel = editor.getSelection(); const hasSel = sel && !sel.isEmpty(); const code = hasSel ? cur.model.getValueInRange(sel) : ''; const q = await dialog({ title: 'Спросить AI', text: (hasSel ? 'Выделено строк: ' + (sel.endLineNumber - sel.startLineNumber + 1) + '. ' : 'Выделения нет: отправлю список ошибок файла. ') + 'AI только предложит правки текстом, применяете их вы. Строки с секретами скрываются.', value: hasSel ? 'Объясни фрагмент и найди проблемы' : 'Объясни ошибки и предложи исправления', ok: 'Отправить' }); if (!q) return; const probs = monaco.editor.getModelMarkers({ resource: cur.model.uri }).filter((m) => !hasSel || (m.startLineNumber >= sel.startLineNumber && m.startLineNumber <= sel.endLineNumber)).map((m) => ({ line: m.startLineNumber, msg: m.message, source: m.source })); const body = ED.claudeAsk({ file: cur.rel, root: cur.root, range: hasSel ? sel.startLineNumber + '-' + sel.endLineNumber : '', question: q, code: hasSel ? maskSecrets(code) : '', problems: probs }); await desktop.fs.mkdir('~/.ops-deck/handoff', { recursive: true }).catch(() => {}); const fp = await opsPath('handoff/ask-' + Date.now() + '.md'); await desktop.fs.writeFile(fp, body, 'utf8'); const pid = defaultProviderId(); const prov = providers()[pid]; let spec; try { spec = await providerSpec(pid); } catch (e) { return note('Провайдер: ' + e.message, 12000); } minimize(); const tb = runClaude(spec.command, [...(spec.prefix || []), ...PV.cliArgs(prov, { prompt: 'Прочитай файл ' + fp + ' и выполни запрос из него. Ничего не меняй в файлах.' })], cur.root, provShort(pid) + ' · ' + nameOf(cur.root) + ' (вопрос)'); markAiTab(tb, pid, ''); });
     mkb('Проверить весь репозиторий', 'Те же проверки по всем yaml/json/ini/j2 файлам открытого репозитория: сводка по правилам и примеры строк (значения секретов не показываются)', async () => { if (!cur) return note('Откройте любой файл репозитория.', 5000); note('Проверяю файлы…', 4000); const out = []; const rr = cur.root; for (const rel of ((await repoInfo(rr)).files || []).filter((f) => ED.SCANNABLE.test(f))) { let t; try { const full = joinP(rr, ...rel.split('/')); const st = await desktop.fs.stat(full); if ((st.size || 0) > 1.5e6) continue; t = await desktop.fs.readFile(full, 'utf8'); } catch (e) { continue; } if (t.includes('\0')) continue; out.push({ rel, issues: ED.scanFile(rel, t, (x, o) => window.jsyaml.load(x, o), { strict: !!cfg().strictAnsible }) }); } const rep = ED.scanReport(out); try { await navigator.clipboard.writeText(rep); } catch (e) { /* ignore */ } await textModal('Проверка репозитория (отчёт скопирован в буфер)', rep); });
     const bar3 = el('div'); bar3.classList.add('bar'); bar3.style.display = 'none'; bar2.after(bar3); const igInfo = el('span', 'n', 'Читаю ветку…'); const gi = { branch: '', key: '', remote: null, gl: null, jira: null };
     const mk3 = (t, tip, f) => { const b = el('button', 'btn', t); b.title = tip; b.onclick = f; tools[t] = b; return b; };
@@ -2556,7 +2556,7 @@ async function workspaceDialog(root) {
           { type: 'separator' },
           { label: 'Поставить тег…', click: act(async () => { const n = await dialog({ title: 'Тег на ' + cm.short, value: '', ok: 'Создать' }); if (!n || !n.trim()) return; if (!GO.isTagName(n.trim())) return note('Недопустимое имя тега.', 6000); await execOp(g, 'Тег', GO.tagCreate(n.trim(), h), 'Тег создан.'); await afterOp(); }) },
           { label: 'Копировать хеш', click: () => { navigator.clipboard.writeText(h).then(() => note('Скопировано: ' + h, 3000)).catch(() => note(h, 8000)); } },
-          { label: 'Спросить Claude об этом коммите', click: act(async () => { await askClaude(g, 'commit', h); }) },
+          { label: 'Спросить AI об этом коммите', click: act(async () => { await askClaude(g, 'commit', h); }) },
         ]).catch(() => {}); };
         const showSide = async (cm) => {
           side.textContent = ''; side.appendChild(el('b', '', cm.subject)); side.appendChild(el('div', 'n', cm.short + ' · ' + cm.author + ' · ' + new Date(cm.time).toLocaleString('ru-RU')));
@@ -2721,7 +2721,7 @@ async function workspaceDialog(root) {
     const chg = { staged: [], unstaged: [], conflicts: [] };
     const chgHead = el('div'); chgHead.style.cssText = 'display:flex;flex-direction:column;gap:6px;padding:8px;border-bottom:1px solid var(--line2)';
     const msgWrap = el('div'); msgWrap.style.position = 'relative'; const msg = el('textarea'); msg.rows = 3; msg.placeholder = 'Сообщение коммита (Ctrl+Enter: закоммитить)'; msg.setAttribute('aria-label', 'Сообщение коммита'); msg.style.cssText = 'width:100%;box-sizing:border-box;resize:vertical;padding-bottom:28px';
-    const gen = el('button', 'btn small ghost', '✎ Claude'); gen.style.cssText = 'position:absolute;right:6px;bottom:6px'; gen.title = 'Claude предложит сообщение по diff (секретные файлы не отправляются)'; msgWrap.append(msg, gen);
+    const gen = el('button', 'btn small ghost', '✎ AI'); gen.style.cssText = 'position:absolute;right:6px;bottom:6px'; gen.title = 'AI предложит сообщение по diff (секретные файлы не отправляются)'; msgWrap.append(msg, gen);
     const crow = el('div'); crow.style.cssText = 'display:flex;gap:4px'; const cbtn = el('button', 'btn primary', 'Закоммитить'); cbtn.style.cssText = 'flex:1;padding:8px'; const cmore = el('button', 'btn', '▾'); cmore.title = 'Коммит и Push, изменить последний коммит'; crow.append(cbtn, cmore); chgHead.append(msgWrap, crow);
     const chgList = el('div'); chgList.style.cssText = 'flex:1;min-height:0;overflow:auto;padding:4px'; lps.changes.append(chgHead, chgList);
     const ntfsCache = new Map();
@@ -2773,7 +2773,7 @@ async function workspaceDialog(root) {
     let cbusy = false; const runCommit = async (o) => { if (cbusy) return; cbusy = true; try { await doCommit(o); } catch (e) { note('Коммит: ' + e.message, 9000); } finally { cbusy = false; } };
     cbtn.onclick = () => runCommit(); msg.onkeydown = (e) => { if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) { e.preventDefault(); runCommit(); } };
     cmore.onclick = () => desktop.Menu.popup([{ label: 'Закоммитить и отправить (Push)', click: () => runCommit({ push: true }) }, { type: 'separator' }, { label: 'Изменить последний коммит (amend)…', click: async () => { const g = await gitHere(); if (g) await opAmend(g); } }, { label: 'Коммит через окно выбора файлов…', click: () => commit() }]).catch(() => {});
-    gen.onclick = async () => { const g = await gitHere(); if (!g) return; const src = chg.staged.length ? chg.staged : chg.unstaged; if (!src.length) return note('Нет изменений.', 5000); gen.disabled = true; gen.textContent = '✎ думает…'; try { const t = await suggestMessage(g, src.map((e) => e.path)); if (t) { msg.value = t; msg.focus(); } } catch (e) { note('Claude: ' + e.message, 9000); } finally { gen.disabled = false; gen.textContent = '✎ Claude'; } };
+    gen.onclick = async () => { const g = await gitHere(); if (!g) return; const src = chg.staged.length ? chg.staged : chg.unstaged; if (!src.length) return note('Нет изменений.', 5000); gen.disabled = true; gen.textContent = '✎ думает…'; try { const t = await suggestMessage(g, src.map((e) => e.path)); if (t) { msg.value = t; msg.focus(); } } catch (e) { note('AI: ' + e.message, 9000); } finally { gen.disabled = false; gen.textContent = '✎ AI'; } };
 
     // ---- diff view in the work area: HEAD on the left, the file on the right
     const dov = el('div'); dov.style.cssText = 'position:absolute;inset:0;z-index:6;background:var(--bg);display:none;flex-direction:column;gap:8px;border:1px solid var(--line2);border-radius:8px;padding:8px'; hostWrap.appendChild(dov);
@@ -2786,7 +2786,7 @@ async function workspaceDialog(root) {
       const lang = ED.languageFor(rel); const om = monaco.editor.createModel(orig, lang); dOwn.push(om); let mm = f ? f.model : null; if (!mm) { mm = monaco.editor.createModel(modText, lang); dOwn.push(mm); }
       const hd0 = el('div'); hd0.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap'; const ttl = el('div'); ttl.style.cssText = 'display:flex;align-items:baseline;gap:8px;min-width:0'; const fnm = el('b', '', rel.split('/').pop()); const sub = el('span', 'n', rel.includes('/') ? rel.replace(/\/[^/]*$/, '') : ''); const tg = el('span', 'tag', staged ? 'индекс ↔ HEAD' : 'файл ↔ HEAD'); ttl.append(fnm, tg, sub);
       const ctl = el('div'); ctl.style.cssText = 'display:flex;align-items:center;gap:6px;flex-wrap:wrap'; const cnt = el('span', 'n', 'Блоков: …'); const up = el('button', 'btn small', '↑'); const dn = el('button', 'btn small', '↓'); up.title = 'Предыдущий блок'; dn.title = 'Следующий блок';
-      const rv = el('button', 'btn small', 'Откатить блок'); rv.title = 'Вернуть блок как в HEAD (до сохранения отменяется Ctrl+Z)'; const hs = el('button', 'btn small', 'История файла'); const ak = el('button', 'btn small', 'Спросить Claude'); const ed = el('button', 'btn small', 'Править файл'); const cl = el('button', 'btn small ghost', '✕'); cl.title = 'Закрыть diff';
+      const rv = el('button', 'btn small', 'Откатить блок'); rv.title = 'Вернуть блок как в HEAD (до сохранения отменяется Ctrl+Z)'; const hs = el('button', 'btn small', 'История файла'); const ak = el('button', 'btn small', 'Спросить AI'); const ed = el('button', 'btn small', 'Править файл'); const cl = el('button', 'btn small ghost', '✕'); cl.title = 'Закрыть diff';
       ctl.append(cnt, up, dn); if (!ro) ctl.append(rv); ctl.append(hs); if (f) ctl.append(ak); if (f) ctl.append(ed); ctl.append(cl); hd0.append(ttl, ctl); const host = el('div'); host.style.cssText = 'flex:1;min-height:0;border:1px solid var(--line2);border-radius:8px;overflow:hidden'; dov.append(hd0, host);
       dEd = monaco.editor.createDiffEditor(host, { theme: monacoTheme(), automaticLayout: true, fontSize: DZ.clampSize(D().edit.size), fontFamily: DZ.monoCss(D().edit.family), fontLigatures: false, renderSideBySide: true, originalEditable: false, readOnly: ro, minimap: { enabled: false }, scrollBeyondLastLine: false, renderWhitespace: 'boundary', ignoreTrimWhitespace: false }); dEd.setModel({ original: om, modified: mm }); dIdx = 0;
       const chs = () => dEd.getLineChanges() || []; const upd = () => { const c0 = chs(); cnt.textContent = c0.length ? 'Блок ' + (Math.min(dIdx, c0.length - 1) + 1) + ' из ' + c0.length : 'Отличий нет'; };
@@ -2798,7 +2798,7 @@ async function workspaceDialog(root) {
         else if (x.modifiedEndLineNumber < mm.getLineCount()) { range = new monaco.Range(x.modifiedStartLineNumber, 1, x.modifiedEndLineNumber + 1, 1); text = ''; } else if (x.modifiedStartLineNumber > 1) { range = new monaco.Range(x.modifiedStartLineNumber - 1, mm.getLineMaxColumn(x.modifiedStartLineNumber - 1), x.modifiedEndLineNumber, mm.getLineMaxColumn(x.modifiedEndLineNumber)); text = ''; } else { range = mm.getFullModelRange(); text = ''; }
         mm.pushEditOperations([], [{ range, text }], () => null); note('Блок возвращён. Сохраните файл (Ctrl+S), чтобы это попало на диск.', 6000); };
       hs.onclick = () => { if (f) { cur = f; } const b = tools['История файла']; if (f && b) b.click(); else (async () => { const l = ED.parseLog((await git(['log', '--format=%h%x09%an%x09%at%x09%s', '-n', '40', '--', rel], p)).out); textModal('История: ' + rel, l.map((x) => x.hash + '  ' + x.author + ', ' + relAge(x.time) + '  ' + x.subject).join('\n') || 'Пусто'); })(); };
-      ak.onclick = () => { const b = tools['В Claude']; if (b) b.click(); }; ed.onclick = () => { hideDiff(); if (f) show(f); };
+      ak.onclick = () => { const b = tools['В AI']; if (b) b.click(); }; ed.onclick = () => { hideDiff(); if (f) show(f); };
     }
 
     // ---- «Ветки»
@@ -2918,7 +2918,7 @@ async function workspaceDialog(root) {
     async function context(f) { const inf = await repoInfo(f.root); if (cur !== f) return; wsInfo = Object.assign({}, inf, { cur: f.rel }); refreshGi(); }
     function focusPane(p) {
       pane = p; editor = p.editor; cur = p.cur; if (cur && picked !== cur.root) { picked = cur.root; markPicked(); onPicked(); } window.__odEditor = editor; for (const q of panes) q.host.style.borderColor = panes.length > 1 && q === p ? 'var(--accent)' : '';
-      if (cur) { const sec = ED.isSecretFile(cur.rel, cur.model.getValue()); badge.style.display = sec ? '' : 'none'; badge.textContent = sec ? 'Секретный файл: Claude его не видит' : ''; drawProblems(cur); showBlame(); context(cur); if (leftMode === 'outline') paintOutline(); }
+      if (cur) { const sec = ED.isSecretFile(cur.rel, cur.model.getValue()); badge.style.display = sec ? '' : 'none'; badge.textContent = sec ? 'Секретный файл: AI его не видит' : ''; drawProblems(cur); showBlame(); context(cur); if (leftMode === 'outline') paintOutline(); }
       drawTabs();
     }
     pane = makePane(); editor = pane.editor; window.__odEditor = editor;
@@ -4046,10 +4046,14 @@ async function broadcastDialog(preset) {
 
 /* ---------- Claude docked next to a host terminal ---------- */
 function hostOfTab(t) { const m = t && t.kind === 'ssh' ? /^ssh · (.+)$/.exec(t.title) : null; return m ? m[1] : null; }
+function characterDisplayName(ch) {
+  if (!ch) return '';
+  return ch === 'pukey' ? 'Фам' : (DZ.CHARACTERS[ch] || ch);
+}
 function assistantBtnLabel() {
   const ch = (dockTab && dockTab.character) || animeCharacter();
   if (!ch) return 'ИИ Ассистент';
-  return 'Ассистент ' + (ch === 'pukey' ? 'Фам' : (DZ.CHARACTERS[ch] || ch));
+  return 'Ассистент ' + characterDisplayName(ch);
 }
 function syncDock() {
   const show = !!dockTab && state.ui.dockOn && (state.ui.mode !== 'claude' || !!dockTab.character) && !(activeTab && activeTab.docked);
@@ -4082,14 +4086,14 @@ function syncDock() {
       const b = el('button', 'btn', g ? 'Права…' : 'Дать доступ'); b.classList.add('small'); b.onclick = () => grantDialog(host); bar.appendChild(b);
     }
     if (dockTab.character) {
-      bar.appendChild(el('span', 'tag', DZ.CHARACTERS[dockTab.character]));
+      bar.appendChild(el('span', 'tag', characterDisplayName(dockTab.character)));
       if (dockTab.assistantSource && !dockTab.historyReceived) {
         const history = el('button', 'btn small', 'Передать историю…');
         history.onclick = () => transferAnimeHistory(dockTab).catch(e => note('История: ' + e.message, 9000));
         bar.appendChild(history);
       }
     } else if (animeCharacter()) {
-      const character = el('button', 'btn small', DZ.CHARACTERS[animeCharacter()] + ' рядом');
+      const character = el('button', 'btn small', characterDisplayName(animeCharacter()) + ' рядом');
       character.onclick = () => animeAssistantDialog({ dock: true });
       bar.appendChild(character);
     }
@@ -4125,7 +4129,7 @@ function toggleDock() {
   const names = Object.keys(byGroup).filter(Boolean).sort();
   const ps = Object.values(providers());
   desktop.Menu.popup([
-    ...(animeCharacter() ? [{ label: DZ.CHARACTERS[animeCharacter()] + ' рядом…', click: () => animeAssistantDialog({ dock: true }) }] : []),
+    ...(animeCharacter() ? [{ label: characterDisplayName(animeCharacter()) + ' рядом…', click: () => animeAssistantDialog({ dock: true }) }] : []),
     ...(curRepo ? [{ label: provShort(defP) + ' рядом · в репозитории ' + base(curRepo), click: () => start(inDir(curRepo)) }] : []),
     ...(allRepos.length ? [{ label: provShort(defP) + ' рядом · в другом репозитории', submenu: names.length ? [...names.map((g) => ({ label: g, submenu: repoItems(byGroup[g]) })), ...repoItems(byGroup[''] || [])] : repoItems(allRepos) }] : []),
     { label: provShort(defP) + ' рядом · в выбранной папке…', click: async () => { const r = await pickDirectory('Папка, в которой запустить AI'); if (r && r.path) start(inDir(r.path)); } },
@@ -4304,13 +4308,17 @@ async function prepareSshConfig() {
 async function sshF() { const p = await sshConfigFile(); return p ? ['-F', p] : []; }
 async function listSshKeys() {
   try {
-    const names = await desktop.fs.readdir('~/.ssh');
+    const entries = await desktop.fs.readdir('~/.ssh');
     const home = String((await resolveHome()) || '').replace(/[\\/]+$/, '');
     const sep = isWin ? '\\' : '/';
-    return (names || [])
-      .filter((n) => n && !/\.(pub|bak|old|tmp|ppk)$/i.test(n) && !/^(config|known_hosts|authorized_keys|environment|rc|knock-proxy)/i.test(n) && !n.startsWith('.'))
-      .sort()
-      .map((n) => ({ name: n, path: home ? home + sep + '.ssh' + sep + n : '~/.ssh/' + n }));
+    const files = (entries || [])
+      .filter((e) => typeof e === 'string' || (e && e.isFile))
+      .map((e) => (typeof e === 'string' ? e : e.name));
+    const pubSet = new Set(files.filter((n) => /\.pub$/i.test(n)).map((n) => n.slice(0, -4).toLowerCase()));
+    return files
+      .filter((n) => n && !/\.(pub|bak|old|tmp|ppk|gz|tar|zip|vbs|sh|txt|log)$/i.test(n) && !/^config(\.|$)/i.test(n) && !/^(known_hosts|authorized_keys|environment|rc|knock-proxy)/i.test(n) && !n.startsWith('.'))
+      .sort((a, b) => Number(pubSet.has(b.toLowerCase())) - Number(pubSet.has(a.toLowerCase())) || a.localeCompare(b))
+      .map((n) => ({ name: n, hasPub: pubSet.has(n.toLowerCase()), path: home ? home + sep + '.ssh' + sep + n : '~/.ssh/' + n }));
   } catch (e) { return []; }
 }
 function folderOptions() {
@@ -4707,7 +4715,7 @@ async function animeAssistantDialog({ dock = false } = {}) {
   const source = activeTab?.kind === 'claude' && activeTab.cli === 'claude' && !activeTab.character ? activeTab : null;
   const host = hostOfTab(activeTab) || activeTab?.assistantHost || '';
   const initialDir = activeTab?.projDir || window.__pickedRepo?.() || '';
-  const name = DZ.CHARACTERS[character];
+  const name = characterDisplayName(character);
   return modal((box, close) => {
     box.appendChild(el('div', 'od-title', 'ИИ-ассистент · ' + name));
     const setup = el('div', 'bar');
@@ -4818,8 +4826,8 @@ function claudeMoreMenu() {
   const assistant = activeTab?.character && activeTab.assistantSource && !activeTab.historyReceived ? activeTab : null;
   desktop.Menu.popup([
     ...(character ? [
-      { label: 'ИИ-ассистент · ' + DZ.CHARACTERS[character] + '…', click: () => animeAssistantDialog() },
-      { label: DZ.CHARACTERS[character] + ' рядом…', click: () => animeAssistantDialog({ dock: true }) },
+      { label: 'ИИ-ассистент · ' + characterDisplayName(character) + '…', click: () => animeAssistantDialog() },
+      { label: characterDisplayName(character) + ' рядом…', click: () => animeAssistantDialog({ dock: true }) },
       ...(character === 'pukey' ? [{ label: 'Запомнить итог забега…', click: saveFamRun }] : []),
       ...(assistant ? [{ label: 'Передать историю ассистенту…', click: () => transferAnimeHistory(assistant) }] : []),
       { type: 'separator' },
@@ -4875,7 +4883,13 @@ function paintMicState(mode) {
   else if (mode === 'wake') { b.textContent = '👂'; b.style.color = 'var(--ok)'; b.title = 'Постоянное прослушивание включено (по имени персонажа)'; }
   else { b.textContent = '🎤'; b.style.color = ''; b.title = 'Голосовой ввод (Ctrl+Shift+M)'; }
 }
+function resolveVoiceTargetTab() {
+  if (dockTab && dockTab.alive) return dockTab;
+  if (activeTab && activeTab.alive && isAssistantTab(activeTab)) return activeTab;
+  return tabs.find((t) => t.alive && isAssistantTab(t)) || null;
+}
 function sendVoiceText(target, text, vc) {
+  if (target && target === dockTab && !state.ui.dockOn) { state.ui.dockOn = true; syncDock(); }
   if (target && target.alive && target.term) {
     target._lastSpokenReply = readTabReply(target);
     target._awaitReplyAfterOut = target.lastOut || 0;
@@ -4912,7 +4926,7 @@ function sendVoiceText(target, text, vc) {
           host: '', userName: login, lastRun: state.ui.famLastRun || '',
         });
         const spec = await prepareAnimeLaunch(pid, prov, instructions, sid, files);
-        opened = runClaude(spec.command, spec.args, home, DZ.CHARACTERS[character] || provName(pid), openOpts);
+        opened = runClaude(spec.command, spec.args, home, characterDisplayName(character) || provName(pid), openOpts);
         if (opened) { opened.personaFiles = files; opened.character = character; launched = true; }
       } else {
         const spec = await providerSpec(pid);
@@ -5056,16 +5070,9 @@ async function syncWakeListener() {
               const txt = String((j && j.text) || '').trim();
               if (desktop.debug && desktop.debug.log) desktop.debug.log('voice', 'wake heard', { txt, armed: st.armed });
               if (!txt) return;
-              let target = (dockTab && dockTab.alive && state.ui.dockOn)
-                ? dockTab
-                : (activeTab && activeTab.alive && isAssistantTab(activeTab)
-                  ? activeTab
-                  : (dockTab && dockTab.alive ? dockTab : (tabs.find((t) => t.alive && isAssistantTab(t)) || null)));
+              const target = resolveVoiceTargetTab();
               const charId = (target && target.character) || animeCharacter() || 'default';
-              const deliverWake = (cmd) => {
-                if (target === dockTab && !state.ui.dockOn) { state.ui.dockOn = true; syncDock(); }
-                return sendVoiceText(target, cmd, curVc);
-              };
+              const deliverWake = (cmd) => sendVoiceText(target, cmd, curVc);
               if (st.armed) {
                 st.armed = false;
                 paintMicState('wake');
@@ -5154,9 +5161,9 @@ async function toggleVoiceInput() {
       const txt = String((j && j.text) || '').trim();
       if (!txt) return note('Речь не распознана.', 4000);
       stopSpeaking();
-      const target = (dockTab && state.ui.dockOn) ? dockTab : (activeTab && activeTab.kind === 'claude' ? activeTab : null);
+      const target = resolveVoiceTargetTab();
       if (!sendVoiceText(target, txt, vc)) { await copyText(txt); note('Скопировано: ' + txt.slice(0, 60), 4000); }
-      else if (target && target.alive) note((vc.autoSubmit !== false ? 'Отправлено: ' : 'Вставлено: ') + txt.slice(0, 60), 3000);
+      else if (target && target.alive) note((vc.autoSubmit !== false ? 'Отправлено ассистенту: ' : 'Вставлено ассистенту: ') + txt.slice(0, 60), 3000);
     } catch (e) {
       note('Ошибка STT (' + url + '): ' + e.message, 8000);
     }
@@ -6019,41 +6026,76 @@ function lockAllSecretMemory() {
   secretSessions.passwork.clear();
   secretSessions.dvls.clear();
 }
+const CERT_ERR_RE = /SSL certificate|self[- ]signed|unable to get local issuer|certificate verify|CERT_TRUST_|SEC_E_|CERT_E_|CRYPT_E_|schannel|CAfile/i;
+async function serverLeafFingerprint(fullUrl) {
+  const r = await runCmd('curl', ['-sk', ...(isWin ? ['--ssl-no-revoke'] : []), '-m', '15', '-o', isWin ? 'NUL' : '/dev/null', '-w', '%{certs}', fullUrl]);
+  const leaf = pemFirst(r.out);
+  return leaf ? fingerprintOf(leaf) : '';
+}
 async function secretHttp(st, method, fullUrl, opts = {}) {
   const dir = await opsPath('tmp'); await desktop.fs.mkdir(dir, { recursive: true }).catch(() => {});
   const stamp = Date.now() + '-' + (++tmpN);
   const hf = dir + (isWin ? '\\' : '/') + 'sh-' + stamp;
   const bf = dir + (isWin ? '\\' : '/') + 'sb-' + stamp;
   const headers = { Accept: 'application/json', ...(opts.headers || {}) };
-  if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
+  const hasForm = opts.formBody !== undefined;
+  const hasJson = !hasForm && opts.body !== undefined;
+  if (hasForm) headers['Content-Type'] = 'application/x-www-form-urlencoded';
+  else if (hasJson) headers['Content-Type'] = 'application/json';
+  const useCacert = !!(st && st.certPem && !opts._noCacert && !opts._pinnedInsecure);
   try {
     await desktop.fs.writeFile(hf, '', 'utf8'); if (!isWin) await runCmd('chmod', ['600', hf]);
     await desktop.fs.writeFile(hf, Object.entries(headers).map(([k, v]) => k + ': ' + v).join('\n') + '\n', 'utf8');
-    const args = ['-sS', '-m', String(opts.timeout || 25), '-X', method, '-H', '@' + hf, '-w', '#HTTP#%{http_code}'];
-    if (opts.body !== undefined) { await desktop.fs.writeFile(bf, JSON.stringify(opts.body), 'utf8'); args.push('--data-binary', '@' + bf); }
-    if (st && st.certPem) { const pf = dir + (isWin ? '\\' : '/') + 'sc-' + st.id + '.pem'; await desktop.fs.writeFile(pf, st.certPem, 'utf8'); args.push('--cacert', pf); }
+    const args = ['-sS', '--compressed', '-m', String(opts.timeout || 25), '-X', method, '-H', '@' + hf, '-w', '#HTTP#%{http_code}'];
+    if (isWin) args.push('--ssl-no-revoke');
+    if (hasForm) { await desktop.fs.writeFile(bf, String(opts.formBody), 'utf8'); args.push('--data-binary', '@' + bf); }
+    else if (hasJson) { await desktop.fs.writeFile(bf, JSON.stringify(opts.body), 'utf8'); args.push('--data-binary', '@' + bf); }
+    if (opts._pinnedInsecure) args.push('-k');
+    else if (useCacert) { const pf = dir + (isWin ? '\\' : '/') + 'sc-' + st.id + '.pem'; await desktop.fs.writeFile(pf, st.certPem, 'utf8'); args.push('--cacert', pf); }
     args.push(fullUrl);
     const r = await runCmd('curl', args);
     const m = /#HTTP#(\d{3})\s*$/.exec(r.out);
-    if (!m) return { ok: false, status: 0, error: firstLine(r.err) || 'нет ответа', certProblem: /SSL certificate|self[- ]signed|unable to get local issuer|certificate verify/i.test(r.err) };
-    const text = r.out.slice(0, m.index); const status = +m[1]; let json = null; try { json = JSON.parse(text); } catch (e) { /* raw */ }
-    const errMsg = status >= 400 ? ((json && (json.errors?.[0] || json.message || json.error || json.status)) || ('HTTP ' + status)) : undefined;
+    const status = m ? +m[1] : 0;
+    if (!m || status === 0) {
+      const certProblem = CERT_ERR_RE.test(r.err);
+      if (certProblem && useCacert) {
+        // Stale or leaf-only certPem breaks Schannel system trust; retry with OS CA store first.
+        const rSys = await secretHttp(st, method, fullUrl, { ...opts, _noCacert: true });
+        if (rSys.status > 0) {
+          SEC.updateStorage(state, st.id, { certPem: '', certFp: '' }); save();
+          st.certPem = ''; st.certFp = '';
+          return rSys;
+        }
+        // Self-signed/internal leaf cert pinned by user: verify live SHA-256 fingerprint before using -k.
+        if (st.certFp) {
+          const liveFp = await serverLeafFingerprint(fullUrl).catch(() => '');
+          if (liveFp && liveFp === st.certFp) {
+            return secretHttp(st, method, fullUrl, { ...opts, _pinnedInsecure: true, _noCacert: true });
+          }
+        }
+      }
+      return { ok: false, status: 0, error: firstLine(r.err) || 'нет ответа', certProblem };
+    }
+    const text = r.out.slice(0, m.index); let json = null; try { json = JSON.parse(text); } catch (e) { /* raw */ }
+    const errMsg = status >= 400 ? ((json && (json.errors?.[0] || json.error_description || json.message || json.error || json.status)) || ('HTTP ' + status)) : undefined;
     return { ok: status >= 200 && status < 300, status, json, text, error: errMsg };
   } finally {
     await desktop.fs.rm(hf, { force: true }).catch(() => {});
     await desktop.fs.rm(bf, { force: true }).catch(() => {});
   }
 }
+const pemAll = (t) => { const ms = String(t || '').match(/-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g); return ms && ms.length ? ms.join('\n') + '\n' : ''; };
 async function trustStorageCert(st) {
   if (!st || !st.url) return false;
-  const r = await runCmd('curl', ['-sk', '-m', '20', '-o', isWin ? 'NUL' : '/dev/null', '-w', '%{certs}', st.url]);
-  const pem = pemFirst(r.out);
-  if (!pem) { note('Не удалось получить сертификат сервера. ' + firstLine(r.err), 10000); return false; }
-  const fp = await fingerprintOf(pem);
+  const r = await runCmd('curl', ['-sk', ...(isWin ? ['--ssl-no-revoke'] : []), '-m', '20', '-o', isWin ? 'NUL' : '/dev/null', '-w', '%{certs}', st.url]);
+  const leaf = pemFirst(r.out);
+  const chain = pemAll(r.out) || leaf;
+  if (!leaf) { note('Не удалось получить сертификат сервера. ' + firstLine(r.err), 10000); return false; }
+  const fp = await fingerprintOf(leaf);
   const ok = await confirmBox('Доверять сертификату сервера?', ['Хранилище: ' + st.name, 'URL: ' + st.url, 'SHA-256: ' + fp, 'Сверьте отпечаток с администратором.'], 'Доверять');
   if (!ok) return false;
-  SEC.updateStorage(state, st.id, { certPem: pem, certFp: fp }); save();
-  st.certPem = pem; st.certFp = fp;
+  SEC.updateStorage(state, st.id, { certPem: chain, certFp: fp }); save();
+  st.certPem = chain; st.certFp = fp;
   return true;
 }
 async function secretHttpRetryCert(st, method, fullUrl, opts = {}) {
@@ -6168,7 +6210,7 @@ async function vaultOidcLogin(st) {
     note('Открываю вход Vault OIDC через vault CLI…', 5000);
     const args = ['login', '-method=oidc', '-path=' + (st.oidcMount || 'oidc'), '-format=json', '-no-store'];
     if (st.oidcRole) args.push('role=' + st.oidcRole);
-    const env = { VAULT_ADDR: st.url, ...(st.namespace ? { VAULT_NAMESPACE: st.namespace } : {}) };
+    const env = { VAULT_ADDR: VLT.normalizeUrl(st.url), ...(st.namespace ? { VAULT_NAMESPACE: st.namespace } : {}) };
     const r = await runCmd('vault', args, { timeout: 120000, env });
     if (r.code) throw new Error(firstLine(r.err || r.out) || 'vault login завершился с ошибкой');
     const j = JSON.parse(r.out || '{}');
@@ -6179,20 +6221,19 @@ async function vaultOidcLogin(st) {
   }
   const port = st.oidcPort || 8250;
   const redirectUri = 'http://localhost:' + port + '/oidc/callback';
-  const authReq = VLT.oidcAuthUrlReq({ mount: st.oidcMount, role: st.oidcRole, redirectUri });
+  const clientNonce = crypto.randomUUID().replace(/-/g, '') + crypto.randomUUID().replace(/-/g, '').slice(0, 8);
+  const authReq = VLT.oidcAuthUrlReq({ mount: st.oidcMount, role: st.oidcRole, redirectUri, clientNonce });
   const r1 = await vaultRequest(st, authReq, '');
   if (!r1.ok || !r1.json || !r1.json.data || !r1.json.data.auth_url) {
-    throw new Error(r1.error || 'Vault не вернул auth_url для OIDC');
+    throw new Error(r1.error || 'Vault не вернул auth_url для OIDC (HTTP ' + r1.status + ')');
   }
   const authUrl = r1.json.data.auth_url;
-  let nonce = '';
-  try { nonce = new URL(authUrl).searchParams.get('nonce') || ''; } catch (e) { /* ignore */ }
   note('Открываю браузер для входа в Vault (OIDC)…', 6000);
-  const cb = await desktop.secrets.oidcWait({ port, callbackPath: '/oidc/callback', authUrl, timeoutMs: 120000 });
-  const cbReq = VLT.oidcCallbackReq({ mount: st.oidcMount, state: cb.state, nonce, code: cb.code });
+  const cb = await desktop.secrets.oidcWait({ port, callbackPath: '/oidc/callback', authUrl, title: 'Vault', timeoutMs: 120000 });
+  const cbReq = VLT.oidcCallbackReq({ mount: st.oidcMount, state: cb.state, clientNonce, code: cb.code });
   const r2 = await vaultRequest(st, cbReq, '');
   if (!r2.ok || !r2.json || !r2.json.auth || !r2.json.auth.client_token) {
-    throw new Error(r2.error || 'Vault не выдал токен по OIDC callback');
+    throw new Error(r2.error || 'Vault не выдал токен по OIDC callback (HTTP ' + r2.status + ')');
   }
   const tok = r2.json.auth.client_token;
   await saveToken(SEC.secretTokenId(st.id), tok);
@@ -6300,15 +6341,118 @@ async function passworkCall(st, reqSpec) {
   return r;
 }
 
-/* ---- Devolutions Server (DVLS /api/v1) ---- */
-async function dvlsEnsureToken(st) {
-  if (st.authMode === 'pat') {
+/* ---- Devolutions Server (DVLS: Web SSO + Classic Web API 2021.x + REST API v1 / PAT / App) ---- */
+const dvlsTreeCache = new Map(); // storageId|vaultId -> { at, json }
+function b64Url(bytes) {
+  let s = '';
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+}
+async function pkcePair() {
+  const raw = new Uint8Array(32);
+  crypto.getRandomValues(raw);
+  const verifier = b64Url(raw);
+  const dig = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)));
+  return { verifier, challenge: b64Url(dig) };
+}
+async function dvlsOidcDiscovery(st) {
+  const r = await secretHttpRetryCert(st, 'GET', DVLS.openidConfigUrl(st));
+  if (!r.ok || !r.json || !r.json.authorization_endpoint || !r.json.token_endpoint) {
+    throw new Error('DVLS openid-configuration недоступен (' + (r.error || 'HTTP ' + r.status) + ').');
+  }
+  return r.json;
+}
+async function dvlsSsoLogin(st) {
+  const base = DVLS.normalizeUrl(st && st.url);
+  if (!base) throw new Error('не задан URL Devolutions Server');
+  if (desktop && desktop.secrets && desktop.secrets.dvlsWebLogin) {
+    note('Открываю окно входа Devolutions Server (SSO)…', 5000);
+    const res = await desktop.secrets.dvlsWebLogin({ url: base, storageId: st.id, title: 'Вход в Devolutions Server · ' + st.name });
+    if (!res || (!res.tokenId && !res.cookieHeader)) throw new Error('DVLS не вернул сессию после SSO-входа');
+    const sess = {
+      token: String(res.tokenId || ''),
+      cookieHeader: String(res.cookieHeader || ''),
+      csrfToken: String(res.csrfToken || ''),
+      sessionKey: String(res.sessionKey || ''),
+      apiStyle: 'web',
+      userName: String(res.userName || ''),
+      repositories: Array.isArray(res.repositories) ? res.repositories : [],
+      expiresAt: Date.now() + 12 * 3600 * 1000,
+    };
+    await saveToken(SEC.secretTokenId(st.id), DVLS.encodeSsoBundle(sess));
+    secretSessions.dvls.set(st.id, sess);
+    for (const k of [...dvlsTreeCache.keys()]) if (k.startsWith(st.id + '|')) dvlsTreeCache.delete(k);
+    return sess;
+  }
+  const doc = await dvlsOidcDiscovery(st);
+  const port = st.oidcPort || 8255;
+  const redirectUri = 'http://localhost:' + port + '/oidc/callback';
+  const clientId = st.oidcClientId || 'rdm';
+  const stateVal = crypto.randomUUID().replace(/-/g, '');
+  const { verifier, challenge } = await pkcePair();
+  const authUrl = DVLS.buildSsoAuthUrl({
+    authorizationEndpoint: doc.authorization_endpoint,
+    clientId,
+    redirectUri,
+    scope: st.oidcScope || 'openid profile email offline_access',
+    state: stateVal,
+    codeChallenge: challenge,
+  });
+  note('Открываю браузер для входа в Devolutions Server (SSO)…', 6000);
+  const cb = await desktop.secrets.oidcWait({ port, callbackPath: '/oidc/callback', authUrl, title: 'Devolutions Server', timeoutMs: 120000 });
+  if (cb.state && cb.state !== stateVal) throw new Error('несовпадение OIDC state');
+  if (!cb.code) throw new Error('DVLS не вернул authorization code');
+  const tr = await secretHttpRetryCert(st, 'POST', doc.token_endpoint, {
+    formBody: DVLS.tokenExchangeBody({ clientId, code: cb.code, redirectUri, codeVerifier: verifier }),
+  });
+  if (!tr.ok || !tr.json) throw new Error('DVLS обмен кода на токен: ' + (tr.error || 'HTTP ' + tr.status));
+  const parsed = DVLS.parseOidcToken(tr.json, Date.now());
+  if (!parsed.token) throw new Error('DVLS не вернул access_token');
+  const sess = { token: parsed.token, sessionKey: '', apiStyle: 'v1', userName: '', repositories: [], expiresAt: parsed.expiresAt };
+  await saveToken(SEC.secretTokenId(st.id), DVLS.encodeSsoBundle(sess));
+  if (parsed.refreshToken) await saveToken(SEC.secretTokenId(st.id, 'refresh'), parsed.refreshToken).catch(() => {});
+  secretSessions.dvls.set(st.id, sess);
+  return sess;
+}
+async function dvlsRefreshSso(st) {
+  const ref = await readToken(SEC.secretTokenId(st.id, 'refresh')).catch(() => null);
+  if (!ref) return null;
+  const doc = await dvlsOidcDiscovery(st);
+  const tr = await secretHttpRetryCert(st, 'POST', doc.token_endpoint, {
+    formBody: DVLS.refreshTokenBody({ clientId: st.oidcClientId || 'rdm', refreshToken: ref }),
+  });
+  if (!tr.ok || !tr.json) return null;
+  const parsed = DVLS.parseOidcToken(tr.json, Date.now());
+  if (!parsed.token) return null;
+  const sess = { token: parsed.token, sessionKey: '', apiStyle: 'v1', userName: '', repositories: [], expiresAt: parsed.expiresAt };
+  await saveToken(SEC.secretTokenId(st.id), DVLS.encodeSsoBundle(sess));
+  if (parsed.refreshToken) await saveToken(SEC.secretTokenId(st.id, 'refresh'), parsed.refreshToken).catch(() => {});
+  secretSessions.dvls.set(st.id, sess);
+  return sess;
+}
+async function dvlsEnsureSession(st) {
+  const mode = st.authMode || 'sso';
+  if (mode === 'sso') {
+    const cur = secretSessions.dvls.get(st.id);
+    if (cur && (cur.token || cur.cookieHeader) && (!cur.expiresAt || cur.expiresAt > Date.now() + 30000)) return cur;
+    const raw = await readToken(SEC.secretTokenId(st.id)).catch(() => null);
+    const decoded = DVLS.decodeSsoBundle(raw);
+    if (decoded && (decoded.token || decoded.cookieHeader)) {
+      const sess = { ...decoded, expiresAt: Date.now() + 1800000 };
+      secretSessions.dvls.set(st.id, sess);
+      return sess;
+    }
+    const refreshed = await dvlsRefreshSso(st).catch(() => null);
+    if (refreshed) return refreshed;
+    throw new Error('требуется вход через SSO для DVLS «' + st.name + '»');
+  }
+  if (mode === 'pat') {
     const pat = await readToken(SEC.secretTokenId(st.id)).catch(() => null);
     if (!pat) throw new Error('нет Personal API Key для DVLS «' + st.name + '»');
-    return pat;
+    return { token: pat, sessionKey: '', apiStyle: 'v1', headerMode: 'bearer', userName: '', repositories: [] };
   }
   const cur = secretSessions.dvls.get(st.id);
-  if (cur && cur.token && cur.expiresAt > Date.now() + 30000) return cur.token;
+  if (cur && cur.token && cur.expiresAt > Date.now() + 30000) return cur;
   const appSecret = await readToken(SEC.secretTokenId(st.id)).catch(() => null);
   if (!appSecret) throw new Error('нет App Secret для DVLS «' + st.name + '»');
   const req = DVLS.loginReq(st.appId, appSecret);
@@ -6316,18 +6460,101 @@ async function dvlsEnsureToken(st) {
   if (!r.ok) throw new Error('DVLS login: ' + (r.error || 'ошибка входа'));
   const parsed = DVLS.parseLogin(r.json, Date.now());
   if (!parsed.token) throw new Error('DVLS не вернул токен');
-  secretSessions.dvls.set(st.id, parsed);
-  return parsed.token;
+  const sess = { token: parsed.token, sessionKey: '', apiStyle: 'v1', headerMode: 'tokenId', userName: '', repositories: [], expiresAt: parsed.expiresAt };
+  secretSessions.dvls.set(st.id, sess);
+  return sess;
 }
-async function dvlsCall(st, reqSpec) {
-  const tok = await dvlsEnsureToken(st);
-  let r = await secretHttpRetryCert(st, reqSpec.method, DVLS.apiUrl(st, reqSpec.path), { headers: DVLS.headers(tok), body: reqSpec.body });
-  if (r.status === 401 && st.authMode === 'app') {
+async function dvlsCall(st, reqSpec, opts = {}) {
+  const sess = await dvlsEnsureSession(st);
+  const useWeb = opts.web || sess.apiStyle === 'web';
+  const hdrMode = useWeb ? 'web' : (sess.headerMode || ((st.authMode || 'sso') === 'pat' ? 'bearer' : 'tokenId'));
+  const url = useWeb ? DVLS.webUrl(st, reqSpec.path) : DVLS.apiUrl(st, reqSpec.path);
+  let r = await secretHttpRetryCert(st, reqSpec.method, url, { headers: DVLS.headers(sess, hdrMode), body: reqSpec.body });
+  if (r.status === 401) {
     secretSessions.dvls.delete(st.id);
-    const tok2 = await dvlsEnsureToken(st);
-    r = await secretHttpRetryCert(st, reqSpec.method, DVLS.apiUrl(st, reqSpec.path), { headers: DVLS.headers(tok2), body: reqSpec.body });
+    if ((st.authMode || 'sso') === 'app') {
+      const sess2 = await dvlsEnsureSession(st);
+      r = await secretHttpRetryCert(st, reqSpec.method, url, { headers: DVLS.headers(sess2, hdrMode), body: reqSpec.body });
+    } else if ((st.authMode || 'sso') === 'sso') {
+      const sess2 = await dvlsRefreshSso(st).catch(() => null);
+      if (sess2) r = await secretHttpRetryCert(st, reqSpec.method, url, { headers: DVLS.headers(sess2, hdrMode), body: reqSpec.body });
+    }
   }
-  return r;
+  return { ...r, _sess: sess };
+}
+async function dvlsListVaults(st) {
+  const sess = await dvlsEnsureSession(st);
+  if (sess.apiStyle === 'web') {
+    const r1 = await dvlsCall(st, DVLS.webVaultsReq(), { web: true });
+    if (r1.ok) {
+      const list = DVLS.parseWebVaults(r1.json);
+      if (list.length) return { vaults: list, style: 'web' };
+    }
+    const r2 = await dvlsCall(st, DVLS.webReposReq(), { web: true });
+    if (r2.ok) {
+      const list = DVLS.parseWebVaults(r2.json);
+      if (list.length) return { vaults: list, style: 'web' };
+    }
+    if (Array.isArray(sess.repositories) && sess.repositories.length) return { vaults: sess.repositories, style: 'web' };
+    if (r1.status === 401 || r2.status === 401) throw new Error('сессия DVLS истекла: нажмите «Войти (SSO)»');
+    throw new Error(r1.error || r2.error || 'не удалось получить список хранилищ DVLS');
+  }
+  const vr = await dvlsCall(st, DVLS.vaultsReq());
+  if (vr.ok) return { vaults: DVLS.parseVaults(vr.json), style: 'v1' };
+  if (vr.status === 404) {
+    const r1 = await dvlsCall(st, DVLS.webVaultsReq(), { web: true });
+    if (r1.ok) return { vaults: DVLS.parseWebVaults(r1.json), style: 'web' };
+  }
+  throw new Error(vr.error || ('HTTP ' + vr.status));
+}
+async function dvlsSearchEntries(st, query) {
+  const { vaults, style } = await dvlsListVaults(st);
+  const hits = [];
+  for (const v of vaults.slice(0, 8)) {
+    if (style === 'web') {
+      const ck = st.id + '|' + v.id;
+      let rawJson = null;
+      const cached = dvlsTreeCache.get(ck);
+      if (cached && Date.now() - cached.at < 60000) rawJson = cached.json;
+      else {
+        const er = await dvlsCall(st, DVLS.webTreeReq(v.id), { web: true });
+        if (!er.ok) continue;
+        rawJson = er.json;
+        dvlsTreeCache.set(ck, { at: Date.now(), json: rawJson });
+      }
+      for (const e of DVLS.flattenTreeEntries(rawJson, v.id, query).slice(0, 40)) {
+        hits.push({ ...e, vaultId: v.id, vaultName: v.name });
+      }
+    } else {
+      const er = await dvlsCall(st, DVLS.entriesReq(v.id, query));
+      if (!er.ok) continue;
+      for (const e of DVLS.parseEntries(er.json, v.id).slice(0, 30)) {
+        hits.push({ ...e, vaultId: v.id, vaultName: v.name });
+      }
+    }
+  }
+  return hits;
+}
+async function dvlsGetEntrySecret(st, ref) {
+  const sess = await dvlsEnsureSession(st);
+  if (sess.apiStyle === 'web') {
+    const [er, sr] = await Promise.all([
+      dvlsCall(st, DVLS.webEntryReq(ref.entryId), { web: true }).catch(() => ({ ok: false })),
+      dvlsCall(st, DVLS.webSensitiveReq(ref.entryId), { web: true }),
+    ]);
+    if (sr.status === 401 || er.status === 401) throw new Error('сессия DVLS истекла: нажмите «Войти (SSO)»');
+    if (!sr.ok && !er.ok) throw new Error('DVLS: ' + (sr.error || er.error || 'не удалось получить данные записи'));
+    const rawData = (sr.ok && sr.json && sr.json.data !== undefined) ? sr.json.data : (sr.ok ? sr.json : {});
+    let payload = rawData;
+    if (typeof rawData === 'string' && /^[0-9a-f]{34,}$/i.test(rawData.trim())) {
+      if (!sess.sessionKey) throw new Error('нет ключа сессии DVLS для расшифровки: нажмите «Войти (SSO)» ещё раз');
+      payload = await DVLS.decryptSessionHex(rawData, sess.sessionKey);
+    }
+    return DVLS.parseSensitivePayload(payload, ref, er.ok ? er.json : null);
+  }
+  const r = await dvlsCall(st, DVLS.entryReq(ref.vaultId, ref.entryId));
+  if (!r.ok) throw new Error('DVLS: ' + (r.error || 'запись не найдена'));
+  return DVLS.parseEntry(r.json);
 }
 
 /* ---- Unified Parallel Search across all active/unlocked storages ---- */
@@ -6360,22 +6587,12 @@ async function unifiedSecretsSearch(query) {
       if (st.kind === 'dvls') {
         const has = await hasToken(SEC.secretTokenId(st.id)).catch(() => false);
         if (!has) return [];
-        const vr = await dvlsCall(st, DVLS.vaultsReq());
-        if (!vr.ok) return [];
-        const vaults = DVLS.parseVaults(vr.json).slice(0, 6);
-        const hits = [];
-        for (const v of vaults) {
-          const er = await dvlsCall(st, DVLS.entriesReq(v.id, q));
-          if (!er.ok) continue;
-          for (const e of DVLS.parseEntries(er.json, v.id).slice(0, 30)) {
-            hits.push({
-              storageId: st.id, storageType: 'dvls', storageName: st.name,
-              entryId: e.id, vaultId: v.id, path: (v.name ? v.name + '/' : '') + (e.path ? e.path + '/' : '') + e.title,
-              title: e.title, username: e.username, url: e.url, tags: e.tags || [],
-            });
-          }
-        }
-        return hits;
+        const entries = await dvlsSearchEntries(st, q);
+        return entries.map((e) => ({
+          storageId: st.id, storageType: 'dvls', storageName: st.name,
+          entryId: e.id, vaultId: e.vaultId, path: (e.vaultName ? e.vaultName + '/' : '') + (e.path ? e.path + '/' : '') + e.title,
+          title: e.title, username: e.username, url: e.url, tags: e.tags || [],
+        }));
       }
       if (st.kind === 'vault') {
         const has = await hasToken(SEC.secretTokenId(st.id)).catch(() => false);
@@ -6426,9 +6643,7 @@ async function fetchSecretValue(ref) {
     return { value: String(val || ''), username: it.username, title: it.title };
   }
   if (st.kind === 'dvls') {
-    const r = await dvlsCall(st, DVLS.entryReq(ref.vaultId, ref.entryId));
-    if (!r.ok) throw new Error('DVLS: ' + (r.error || 'запись не найдена'));
-    const it = DVLS.parseEntry(r.json);
+    const it = await dvlsGetEntrySecret(st, ref);
     const val = field === 'password' ? it.password : field === 'username' ? it.username : field === 'privateKey' ? it.privateKey : (it.custom[field] || '');
     return { value: String(val || ''), username: it.username, title: it.title };
   }
@@ -6649,7 +6864,7 @@ async function secretsDialog(startTab = 'vault') {
     const lockAllB = el('button', 'btn small', '::lock Заблокировать всё');
     lockAllB.onclick = () => { lockAllSecretMemory(); note('Память хранилищ очищена.', 3000); draw(); };
     const srchB = el('button', 'btn small', '::search Быстрый поиск (Ctrl+Shift+K)');
-    srchB.onclick = () => { close(null); quickSecretsSearchDialog(); };
+    srchB.onclick = () => { const sc = box.closest('.od-scrim'); if (sc) sc.remove(); else close(null); quickSecretsSearchDialog(); };
     const rhd = el('div', 'bar'); rhd.append(srchB, lockAllB); hd.appendChild(rhd);
     box.appendChild(hd);
     box.appendChild(el('div', 'od-sub', 'Работает только для вас и внутренних механизмов Ops Deck: AI-агентам доступ к хранилищам, Vault и паролям строго закрыт.'));
@@ -6661,7 +6876,7 @@ async function secretsDialog(startTab = 'vault') {
     box.append(nav, body, ft);
 
     const editStorageModal = async (existing) => {
-      const st = existing ? Object.assign({}, existing) : { kind: 'vault', name: '', url: '', authMethod: 'oidc', oidcMount: 'oidc', oidcPort: 8250, sshMount: 'ssh-client-signer', dbMount: 'database', kvMount: 'secret', kvVersion: 2, autoLockMin: 15, engine: 'kdbxweb', authMode: 'pat' };
+      const st = existing ? Object.assign({}, existing) : { kind: 'vault', name: '', url: '', authMethod: 'oidc', oidcMount: 'oidc', oidcPort: 8250, sshMount: 'ssh-client-signer', dbMount: 'database', kvMount: 'secret', kvVersion: 2, autoLockMin: 15, engine: 'kdbxweb', authMode: 'sso', oidcClientId: 'rdm', oidcScope: 'openid profile email offline_access' };
       return modal((b2, c2) => {
         b2.appendChild(el('div', 'od-title', existing ? 'Изменить хранилище' : 'Подключить хранилище секретов'));
         const kSel = el('select');
@@ -6700,10 +6915,22 @@ async function secretsDialog(startTab = 'vault') {
               const keyIn = labeled(dyn, 'API-ключ Passwork (хранится зашифрованно)', el('input')); keyIn.type = 'password'; refs.secretVal = keyIn;
               const ceL = el('label', 'chk'); const ceC = el('input'); ceC.type = 'checkbox'; ceC.checked = !!st.clientEncryption; ceL.append(ceC, el('span', 't', 'Включено клиентское шифрование Passwork')); dyn.appendChild(ceL); refs.clientEncryption = ceC;
             } else if (k === 'dvls') {
-              const dm = el('select'); for (const [v, t] of [['pat', 'Personal API Key (Bearer)'], ['app', 'Application Identity (App ID + App Secret)']]) { const o = el('option', '', t); o.value = v; dm.appendChild(o); }
-              dm.value = st.authMode || 'pat'; labeled(dyn, 'Режим авторизации DVLS', dm); refs.authMode = dm;
-              const appIn = labeled(dyn, 'Application ID (для Application Identity)', el('input')); appIn.value = st.appId || ''; refs.appId = appIn;
-              const secIn = labeled(dyn, 'Personal API Key или App Secret (хранится зашифрованно)', el('input')); secIn.type = 'password'; refs.secretVal = secIn;
+              const dm = el('select'); for (const [v, t] of [['sso', 'SSO / OIDC (браузер, как в Vault)'], ['pat', 'Personal API Key (если включён)'], ['app', 'Application Identity (App ID + App Secret)']]) { const o = el('option', '', t); o.value = v; dm.appendChild(o); }
+              dm.value = st.authMode || 'sso'; labeled(dyn, 'Способ входа DVLS', dm); refs.authMode = dm;
+              const dvlsSub = el('div'); dvlsSub.style.cssText = 'display:flex;flex-direction:column;gap:8px'; dyn.appendChild(dvlsSub);
+              const paintDvlsMode = () => {
+                dvlsSub.textContent = '';
+                delete refs.dvlsSsoSpec; delete refs.appId; delete refs.secretVal;
+                if (dm.value === 'sso') {
+                  dvlsSub.appendChild(el('div', 'od-sub', 'Вход выполняется через встроенное окно SSO Devolutions Server (Azure AD / ADFS / SAML / домен): токены и API-ключи не требуются.'));
+                } else if (dm.value === 'pat') {
+                  const secIn = labeled(dvlsSub, 'Personal API Key (хранится зашифрованно)', el('input')); secIn.type = 'password'; refs.secretVal = secIn;
+                } else {
+                  const appIn = labeled(dvlsSub, 'Application ID', el('input')); appIn.value = st.appId || ''; refs.appId = appIn;
+                  const secIn = labeled(dvlsSub, 'App Secret (хранится зашифрованно)', el('input')); secIn.type = 'password'; refs.secretVal = secIn;
+                }
+              };
+              dm.onchange = paintDvlsMode; paintDvlsMode();
             }
           }
         };
@@ -6734,7 +6961,12 @@ async function secretsDialog(startTab = 'vault') {
               payload.clientEncryption = refs.clientEncryption.checked;
             } else if (k === 'dvls') {
               payload.authMode = refs.authMode.value;
-              payload.appId = refs.appId.value.trim();
+              if (refs.dvlsSsoSpec) {
+                const [cid, dport] = refs.dvlsSsoSpec.value.split(',').map((x) => x.trim());
+                payload.oidcClientId = cid || 'rdm';
+                payload.oidcPort = Number(dport) || 8255;
+              }
+              if (refs.appId) payload.appId = refs.appId.value.trim();
             }
           }
           const res = existing ? SEC.updateStorage(state, existing.id, payload) : SEC.addStorage(state, payload);
@@ -6770,6 +7002,8 @@ async function secretsDialog(startTab = 'vault') {
           info.append(el('div', '', st.name), el('div', 'od-sub mono', (st.url || st.filePath) + (st.certFp ? ' · CA закреплён' : '')));
           const certB = st.url ? el('button', 'btn small', 'Сертификат CA') : null;
           if (certB) certB.onclick = async () => { if (await trustStorageCert(st)) { note('Сертификат закреплён.', 3000); draw(); } };
+          const clrCertB = (st.certPem || st.certFp) ? el('button', 'btn small', 'Сбросить CA') : null;
+          if (clrCertB) clrCertB.onclick = () => { SEC.updateStorage(state, st.id, { certPem: '', certFp: '' }); save(); note('Закреплённый сертификат сброшен, используется системное хранилище.', 4000); draw(); };
           const edB = el('button', 'btn small', 'Изменить'); edB.onclick = async () => { if (await editStorageModal(st)) draw(); };
           const delB = el('button', 'btn small', 'Удалить');
           delB.onclick = async () => {
@@ -6777,7 +7011,7 @@ async function secretsDialog(startTab = 'vault') {
             await deleteToken(SEC.secretTokenId(st.id)).catch(() => {});
             SEC.removeStorage(state, st.id); save(); draw();
           };
-          r.append(el('span', 'tag', SEC.KINDS[st.kind].badge), info, ...(certB ? [certB] : []), edB, delB);
+          r.append(el('span', 'tag', SEC.KINDS[st.kind].badge), info, ...(certB ? [certB] : []), ...(clrCertB ? [clrCertB] : []), edB, delB);
           body.appendChild(r);
         }
         return;
@@ -6892,7 +7126,49 @@ async function secretsDialog(startTab = 'vault') {
           const card = el('div'); card.style.cssText = 'border:1px solid var(--line2);border-radius:8px;padding:8px;display:flex;flex-direction:column;gap:6px';
           const q = el('input'); q.placeholder = 'Поиск в ' + st.name + '…';
           const sBtn = el('button', 'btn small primary', 'Найти');
-          const top = el('div', 'bar'); top.append(el('span', 'tag', SEC.KINDS[st.kind].badge), el('b', '', st.name), q, sBtn); q.style.flex = '1';
+          const top = el('div', 'bar'); top.style.flexWrap = 'wrap';
+          top.append(el('span', 'tag', SEC.KINDS[st.kind].badge), el('b', '', st.name));
+          if (st.kind === 'dvls') {
+            const stTag = el('span', 'tag', (st.authMode || 'sso') === 'sso' ? 'SSO' : st.authMode.toUpperCase());
+            const paintDvlsState = async () => {
+              if ((st.authMode || 'sso') !== 'sso') return;
+              const raw = await readToken(SEC.secretTokenId(st.id)).catch(() => null);
+              const dec = DVLS.decodeSsoBundle(raw);
+              if (dec && (dec.token || dec.cookieHeader)) {
+                stTag.textContent = 'SSO активен' + (dec.userName ? ' · ' + dec.userName : '');
+                stTag.style.color = 'var(--ok)';
+              } else {
+                stTag.textContent = 'нужен вход SSO';
+                stTag.style.color = 'var(--muted)';
+              }
+            };
+            paintDvlsState();
+            top.appendChild(stTag);
+            if ((st.authMode || 'sso') === 'sso') {
+              const ssoB = el('button', 'btn small primary', 'Войти (SSO)');
+              ssoB.onclick = async () => {
+                try {
+                  const s = await dvlsSsoLogin(st);
+                  note('Вход в DVLS (SSO) выполнен' + (s.userName ? ': ' + s.userName : '') + '.', 4000);
+                  paintDvlsState();
+                } catch (e) { note('DVLS SSO: ' + e.message, 10000); }
+              };
+              const outB = el('button', 'btn small', 'Выйти');
+              outB.onclick = async () => {
+                secretSessions.dvls.delete(st.id);
+                for (const k of [...dvlsTreeCache.keys()]) if (k.startsWith(st.id + '|')) dvlsTreeCache.delete(k);
+                await deleteToken(SEC.secretTokenId(st.id)).catch(() => {});
+                await deleteToken(SEC.secretTokenId(st.id, 'refresh')).catch(() => {});
+                if (desktop && desktop.secrets && desktop.secrets.dvlsWebLogout) await desktop.secrets.dvlsWebLogout({ storageId: st.id }).catch(() => {});
+                note('Сессия DVLS очищена.', 3000); paintDvlsState();
+              };
+              top.append(ssoB, outB);
+            }
+            const webB = el('button', 'btn small', 'Открыть в Ops Deck (SSO)');
+            webB.onclick = () => { const sc = box.closest('.od-scrim'); if (sc) sc.remove(); else close(null); openWebTab(st.url, 'DVLS · ' + st.name, 'dvls-' + st.id); };
+            top.appendChild(webB);
+          }
+          const searchRow = el('div', 'bar'); searchRow.append(q, sBtn); q.style.flex = '1';
           const resBox = el('div'); resBox.style.cssText = 'display:flex;flex-direction:column;gap:3px;max-height:24vh;overflow:auto';
           const run = async () => {
             resBox.textContent = ''; resBox.appendChild(el('div', 'od-sub', 'Ищу…'));
@@ -6903,20 +7179,40 @@ async function secretsDialog(startTab = 'vault') {
                 if (!r.ok) throw new Error(r.error || 'HTTP ' + r.status);
                 items.push(...PWK.parseSearch(r.json).map((x) => ({ ...x, storageId: st.id, storageType: 'passwork', entryId: x.id })));
               } else {
-                const vr = await dvlsCall(st, DVLS.vaultsReq());
-                if (!vr.ok) throw new Error(vr.error || 'HTTP ' + vr.status);
-                for (const v of DVLS.parseVaults(vr.json).slice(0, 6)) {
-                  const er = await dvlsCall(st, DVLS.entriesReq(v.id, q.value.trim()));
-                  if (er.ok) items.push(...DVLS.parseEntries(er.json, v.id).map((x) => ({ ...x, storageId: st.id, storageType: 'dvls', entryId: x.id, vaultId: v.id })));
-                }
+                const found = await dvlsSearchEntries(st, q.value.trim());
+                items.push(...found.map((x) => ({ ...x, storageId: st.id, storageType: 'dvls', entryId: x.id, vaultId: x.vaultId })));
               }
               resBox.textContent = '';
               if (!items.length) resBox.appendChild(el('div', 'od-sub', 'Ничего не найдено.'));
               for (const it of items.slice(0, 50)) {
-                const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:3px 6px';
+                const r = el('div', 'row'); r.style.cssText = 'display:flex;gap:8px;align-items:center;padding:3px 6px;flex-wrap:wrap';
+                const rev = el('span', 'mono'); rev.style.cssText = 'display:none;color:var(--accent);font-size:12px';
+                const eye = el('button', 'btn small', '::eye'); eye.title = 'Показать логин и пароль';
+                eye.onclick = async () => {
+                  if (rev.style.display !== 'none') { rev.style.display = 'none'; rev.textContent = ''; return; }
+                  try {
+                    const g = await fetchSecretValue({ ...it, field: 'password' });
+                    rev.textContent = (g.username ? g.username + ' · ' : '') + (g.value || '(пусто)');
+                    rev.style.display = '';
+                  } catch (e) { note(e.message, 8000); }
+                };
+                const cpU = el('button', 'btn small', 'Логин');
+                cpU.onclick = async () => {
+                  try {
+                    const u = it.username || (await fetchSecretValue({ ...it, field: 'username' })).value;
+                    if (!u) return note('У этой записи нет логина.', 3500);
+                    copyText(u); note('Логин скопирован: ' + u, 3000);
+                  } catch (e) { note(e.message, 8000); }
+                };
                 const cp = el('button', 'btn small', '::copy Пароль');
-                cp.onclick = async () => { try { const g = await fetchSecretValue({ ...it, field: 'password' }); await copySecretText(g.value, 30); } catch (e) { note(e.message, 8000); } };
-                r.append(el('span', 'name', it.title), el('span', 'n mono', it.username || it.path), cp);
+                cp.onclick = async () => {
+                  try {
+                    const g = await fetchSecretValue({ ...it, field: 'password' });
+                    if (!g.value) return note('У этой записи нет пароля/секрета.', 4000);
+                    await copySecretText(g.value, 30);
+                  } catch (e) { note(e.message, 8000); }
+                };
+                r.append(el('span', 'name', it.title), el('span', 'n mono', it.username || it.path), rev, eye, cpU, cp);
                 resBox.appendChild(r);
               }
             } catch (e) {
@@ -6924,7 +7220,7 @@ async function secretsDialog(startTab = 'vault') {
             }
           };
           sBtn.onclick = run; q.onkeydown = (e) => { if (e.key === 'Enter') run(); };
-          card.append(top, resBox); body.appendChild(card);
+          card.append(top, searchRow, resBox); body.appendChild(card);
         }
         return;
       }
@@ -6953,18 +7249,29 @@ async function secretsDialog(startTab = 'vault') {
       body.append(subNav, subBox);
       const curV = () => vaults.find((x) => x.id === vSel.value) || vaults[0];
 
-      const refreshTokenStatus = async () => {
+      const refreshTokenStatus = async (showErrNote = false) => {
         const st = curV();
         const has = await hasToken(SEC.secretTokenId(st.id)).catch(() => false);
-        if (!has) { ttlTag.textContent = 'не авторизован'; return; }
+        if (!has) { ttlTag.textContent = 'не авторизован'; ttlTag.style.color = ''; ttlTag.title = ''; return false; }
         const r = await vaultRequest(st, VLT.lookupSelfReq());
-        if (!r.ok) { ttlTag.textContent = 'токен истёк / недоступен'; return; }
+        if (!r.ok) {
+          const detail = r.error || (r.status ? 'HTTP ' + r.status : 'нет ответа от сервера');
+          ttlTag.textContent = 'ошибка: ' + detail.slice(0, 48);
+          ttlTag.title = detail;
+          ttlTag.style.color = 'var(--err)';
+          if (showErrNote) note('Vault: ' + detail, 10000);
+          return false;
+        }
         const info = VLT.parseTokenInfo(r.json);
         const mins = Math.max(0, Math.round(info.ttlSec / 60));
+        ttlTag.style.color = '';
+        ttlTag.title = info.policies.length ? ('Политики: ' + info.policies.join(', ')) : '';
         ttlTag.textContent = (info.displayName || 'токен активен') + ' · TTL ' + (mins >= 60 ? Math.floor(mins / 60) + 'ч ' + (mins % 60) + 'м' : mins + 'м');
+        return true;
       };
-      oidcB.onclick = async () => { try { await vaultOidcLogin(curV()); note('Вход в Vault (OIDC) выполнен.', 4000); refreshTokenStatus(); drawSub(); } catch (e) { note('OIDC: ' + e.message, 9000); } };
-      tokB.onclick = async () => { const t = await dialog({ title: 'Токен Vault · ' + curV().name, text: 'Сохраняется зашифрованно в ~/.ops-deck/secrets/.', value: '', ok: 'Сохранить', secret: true }); if (!t) return; await saveToken(SEC.secretTokenId(curV().id), t.trim()); refreshTokenStatus(); drawSub(); };
+      vSel.onchange = () => { refreshTokenStatus(); drawSub(); };
+      oidcB.onclick = async () => { try { await vaultOidcLogin(curV()); note('Вход в Vault (OIDC) выполнен.', 4000); await refreshTokenStatus(true); drawSub(); } catch (e) { note('OIDC: ' + e.message, 10000); } };
+      tokB.onclick = async () => { const t = await dialog({ title: 'Токен Vault · ' + curV().name, text: 'Сохраняется зашифрованно в ~/.ops-deck/secrets/.', value: '', ok: 'Сохранить', secret: true }); if (!t) return; await saveToken(SEC.secretTokenId(curV().id), t.trim()); if (await refreshTokenStatus(true)) note('Токен Vault проверен и принят.', 4000); drawSub(); };
       renB.onclick = async () => { const r = await vaultRequest(curV(), VLT.renewSelfReq()); note(r.ok ? 'Токен продлён.' : ('Ошибка: ' + r.error), 5000); refreshTokenStatus(); };
       outB.onclick = async () => { await vaultRequest(curV(), VLT.revokeSelfReq()).catch(() => {}); await deleteToken(SEC.secretTokenId(curV().id)); note('Выход из Vault выполнен.', 3000); refreshTokenStatus(); };
 
@@ -6990,7 +7297,7 @@ async function secretsDialog(startTab = 'vault') {
           subBox.append(loadRoles, rolesBar);
           const keys = await listSshKeys();
           const kSel = el('select');
-          for (const k of keys) { const o = el('option', '', k.name + ' (' + k.path + ')'); o.value = k.path; kSel.appendChild(o); }
+          for (const k of keys) { const o = el('option', '', k.name + (k.hasPub ? ' (.pub)' : ' (нет .pub)') + ' · ' + k.path); o.value = k.path; kSel.appendChild(o); }
           if (!keys.length) { const o = el('option', '', 'Нет ключей в ~/.ssh'); o.value = ''; kSel.appendChild(o); }
           labeled(subBox, 'Пара SSH-ключей (публичный берётся из .pub)', kSel);
           const prIn = labeled(subBox, 'Valid principals (опционально, через запятую)', el('input'), 'Например ubuntu, ops');
@@ -10521,12 +10828,12 @@ function palette() {
     ['Действие', 'Журнал действий AI и доступы', () => actionJournal()],
     ['Действие', 'Отозвать все активные доступы AI', () => revokeAllActiveGrants(true)],
     ['Действие', 'Сравнить два хоста', () => compareHostsDialog()],
-    ['Действие', 'Новый claude в отдельном worktree', () => openClaude('claude', undefined, true)],
+    ['Действие', 'Новый AI в отдельном worktree', () => openClaude(defaultProviderId(), undefined, true)],
     ['Действие', 'Сохранённые команды', () => snippetsDialog()],
     ['Действие', 'Отправить текст во все SSH-вкладки', () => broadcastDialog()],
     ['Действие', 'SSH-туннель (проброс порта)', () => tunnelDialog()],
     ['Действие', 'Копировать файл на хост / с хоста', () => copyFileDialog()],
-    ['Действие', 'Новый claude', () => openClaude('claude', 'claude')],
+    ['Действие', 'Новый AI', () => openClaude(defaultProviderId())],
     ['Действие', 'Провайдеры', () => providersDialog()],
     ['Действие', 'Подготовить VS Code (Remote-SSH, Claude Code)', () => prepareVSCode()],
     ['Действие', 'Разрешения приложения', () => permissionsPanel(false)],
@@ -10554,7 +10861,7 @@ function palette() {
     ['Действие', 'Импорт из SecureCRT', importSecureCrt],
     ['Действие', 'Импорт из PuTTY', importPutty],
     ['Действие', 'Импорт из MobaXterm', importMobaXterm],
-    ['Действие', 'Доступ Claude к хостам', () => grantDialog('')],
+    ['Действие', 'Доступ AI к хостам', () => grantDialog('')],
   ].filter((a) => !q || a[1].toLowerCase().includes(q));
   const hosts = Object.values(state.hosts).filter((h) => !q || (h.alias + ' ' + (h.hostName || '') + ' ' + h.tags.join(' ')).toLowerCase().includes(q)).slice(0, 30)
     .map((h) => ['Хост', h.alias + (h.tags.length ? '  · ' + h.tags.join(', ') : ''), () => openSsh(h.alias)]);
@@ -11298,7 +11605,8 @@ function modal(build, width = 560) {
       host.textContent = ''; host.classList.add('on');
       // The page fills the work area, so a dialog's bottom row (Образы, Закрыть…) sits at the bottom edge, not in the middle.
       const wrap = el('div'); wrap.style.cssText = 'display:flex;flex-direction:column;width:100%;min-height:100%';
-      const box = el('div', 'od-page'); box.style.cssText = 'display:flex;flex-direction:column;gap:var(--gap);width:100%;flex:1'; wrap.appendChild(box); host.appendChild(wrap);
+      const banner = el('div', 'page-anime-banner'); banner.setAttribute('aria-hidden', 'true');
+      const box = el('div', 'od-page'); box.style.cssText = 'display:flex;flex-direction:column;gap:var(--gap);width:100%;flex:1'; wrap.append(banner, box); host.appendChild(wrap);
       const close = (v) => { if (PAGE_MODES[state.ui.mode]) setMode(state.ui.baseMode || 'hosts'); resolve(v); };
       build(box, close);
     });
@@ -12496,7 +12804,7 @@ function approveIntegration({ title, lines, message, remember }) {
         }, 620).finally(release);
       },
     };
-    untrack = trackAsk({ title: 'Claude просит подтверждение: ' + title }, () => finish(null), () => { if (focusUi) focusUi(); });
+    untrack = trackAsk({ title: 'AI просит подтверждение: ' + title }, () => finish(null), () => { if (focusUi) focusUi(); });
     enqueueConfirm(entry);
   });
 }
@@ -12539,7 +12847,7 @@ async function handleIntegrationRequest(req) {
   if (needAsk || plan.commit) {
     asked = true;
     const lines = [integ.name + ' · ' + plan.summary, ...(needAsk ? ['Действие требует вашего подтверждения (' + cls + ').'] : [])];
-    const ans = await approveIntegration({ title: needAsk ? 'Claude просит: ' + plan.summary : 'Коммит от Claude: подтвердите сообщение', lines, message: plan.commit ? (message || '') : undefined, remember: IG.REMEMBERABLE.has(cls) ? rememberLabel : false });
+    const ans = await approveIntegration({ title: needAsk ? 'AI просит: ' + plan.summary : 'Коммит от AI: подтвердите сообщение', lines, message: plan.commit ? (message || '') : undefined, remember: IG.REMEMBERABLE.has(cls) ? rememberLabel : false });
     if (!ans) {
       journal(`INT-USER-REFUSED ${req.action} ${plan.summary}`);
       writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: cat, target: integ.name, action: req.action, verdict: 'deny', status: 'refused', command: plan.summary, detail: 'пользователь отклонил', durationMs: Date.now() - started });
@@ -12583,7 +12891,7 @@ async function handleDockerRequest(req) {
   };
   if (String(req.host || '').startsWith('-')) return deny('недопустимое имя хоста');
   const isLocal = !req.host || req.host === 'local';
-  if (isLocal && cfg().claudeLocalDocker === false) return deny('локальный Docker для Claude выключен в настройках');
+  if (isLocal && cfg().claudeLocalDocker === false) return deny('локальный Docker для AI выключен в настройках');
   const known = isLocal ? '' : resolveHostLoose(req.host); const alias = isLocal ? '' : known || req.host;
   if (!isLocal && !BRK.findGrant(grants(), alias, Date.now()) && !BRK.findGrant(grants(), req.host, Date.now())) return deny('нет доступа к хосту «' + req.host + '»: сначала выдайте его в Ops Deck (host_list)');
   const a = req.args || {}; const host = state.hosts[alias] || { tags: [] }; const prod = (host.tags || []).includes('prod');
@@ -12598,7 +12906,7 @@ async function handleDockerRequest(req) {
     asked = true;
     const always = ['execCmd', 'rm', 'prune', 'composeDown'].includes(kind);
     const line = (alias || 'этот компьютер') + ': ' + DK.shellLine(argv);
-    const ok = await askClaudeOp(req, always || prod ? null : 'docker_mutate', alias, a.container || a.project || '*', 'Claude просит Docker-действие' + (prod ? ' на PROD' : ''), [line, always ? 'Такое действие спрашивается каждый раз.' : prod ? 'Хост с тегом prod: без запоминания.' : ''].filter(Boolean), 'этого контейнера на этом хосте');
+    const ok = await askClaudeOp(req, always || prod ? null : 'docker_mutate', alias, a.container || a.project || '*', 'AI просит Docker-действие' + (prod ? ' на PROD' : ''), [line, always ? 'Такое действие спрашивается каждый раз.' : prod ? 'Хост с тегом prod: без запоминания.' : ''].filter(Boolean), 'этого контейнера на этом хосте');
     if (!ok) {
       writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'docker', target: alias || 'local', action: 'docker.' + req.action, verdict: 'deny', status: 'refused', command: DK.shellLine(argv), detail: 'пользователь отклонил', durationMs: Date.now() - started });
       return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' });
@@ -12633,7 +12941,7 @@ async function handleAnsibleRequest(req) {
   if (act === 'inventory') { if (!invData) return deny('inventory не найден'); return respond(req.id, { status: 'ok', stdout: JSON.stringify({ inventories: scan.invs.map((i) => i.rel), used: inv.rel, graph: AN.graph(invData), groups: Object.fromEntries(Object.keys(invData.groups).map((g) => [g, AN.groupHosts(invData, g)])) }, null, 1) }); }
   if (act === 'file') {
     const rel = String(a.path || ''); if (!rel || /(^|[\\/])\.\.([\\/]|$)|^[\\/]|^[A-Za-z]:/.test(rel)) return deny('недопустимый путь');
-    if (ED.isSecretFile(rel) || /(^|[\\/])(\.vault[^\\/]*|[^\\/]*vault[^\\/]*\.ya?ml|cred|credentials?|\.ssh|[^\\/]*\.(pem|key|pfx|kdbx))([\\/]|$)/i.test(rel)) return deny('файлы с секретами для Claude недоступны');
+    if (ED.isSecretFile(rel) || /(^|[\\/])(\.vault[^\\/]*|[^\\/]*vault[^\\/]*\.ya?ml|cred|credentials?|\.ssh|[^\\/]*\.(pem|key|pfx|kdbx))([\\/]|$)/i.test(rel)) return deny('файлы с секретами для AI недоступны');
     try { return respond(req.id, { status: 'ok', stdout: clip(await desktop.fs.readFile(joinP(repo.path, ...rel.split(/[\\/]/)), 'utf8'), 60000) }); } catch (e) { return deny('файл не читается'); }
   }
   if (act !== 'check' && act !== 'run') return deny('неизвестное действие ansible: ' + act);
@@ -12646,7 +12954,7 @@ async function handleAnsibleRequest(req) {
   const lines = ['Репозиторий: ' + repo.name, 'Команда: ' + AN.shellLine(argv), 'Хосты: ' + (hs.map((h) => h.name).slice(0, 12).join(', ') || (invData ? 'все из inventory' : 'неизвестно (inventory не найден, список определит ansible)')) + (pol.prod.length ? '  · PROD: ' + pol.prod.join(', ') : '')];
   if (act === 'run' && pol.needs.includes('nolimit')) lines.push('БЕЗ --limit: затронет все хосты inventory.');
   const cls = act === 'check' ? 'ansible_check' : pol.prod.length || pol.needs.includes('nolimit') ? null : 'ansible_run';
-  const ok = await askClaudeOp(req, cls, repo.name, pb.rel + '|' + params.limit, act === 'check' ? 'Claude просит проверку Ansible (check)' : 'Claude просит РЕАЛЬНЫЙ запуск Ansible', lines, 'этого плейбука и этих хостов');
+  const ok = await askClaudeOp(req, cls, repo.name, pb.rel + '|' + params.limit, act === 'check' ? 'AI просит проверку Ansible (check)' : 'AI просит РЕАЛЬНЫЙ запуск Ansible', lines, 'этого плейбука и этих хостов');
   if (!ok) {
     writeAuditEntry({ broker: 'ops-deck-broker', ...meta, category: 'ansible', target: repo.name, action: 'ansible.' + act, verdict: 'deny', status: 'refused', command: AN.shellLine(argv), detail: 'пользователь отклонил', durationMs: Date.now() - started });
     return respond(req.id, { status: 'denied', reason: 'пользователь отклонил' });
@@ -12914,7 +13222,7 @@ async function handleUiControlRequest(req) {
             host: '', userName: login, lastRun: state.ui.famLastRun || '',
           });
           const spec = await prepareAnimeLaunch(pid, prov, instructions, sid, files);
-          opened = runClaude(spec.command, spec.args, cwd, (DZ.CHARACTERS[charId] || provName(pid)), openOpts);
+          opened = runClaude(spec.command, spec.args, cwd, (characterDisplayName(charId) || provName(pid)), openOpts);
           if (opened) { opened.personaFiles = files; opened.character = charId; launched = true; }
         } else {
           const spec = await providerSpec(pid);
@@ -12927,7 +13235,7 @@ async function handleUiControlRequest(req) {
         renderTabs();
         syncDock();
         journal('UI-ASSISTANT ' + (charId || pid));
-        return finish('ok', 'Запущена новая сессия ассистента' + (charId ? ' (' + (DZ.CHARACTERS[charId] || charId) + ')' : '') + (wantDock ? ' в боковой панели.' : '.'));
+        return finish('ok', 'Запущена новая сессия ассистента' + (charId ? ' (' + characterDisplayName(charId) + ')' : '') + (wantDock ? ' в боковой панели.' : '.'));
       } finally {
         if (!launched) for (const fp of files) await desktop.fs.rm(fp, { force: true }).catch(() => {});
       }
@@ -13538,8 +13846,8 @@ function grantDialog(prefillPattern) {
     const box = el('div'); box.style.cssText = 'width:640px;max-width:94%;height:fit-content;max-height:86vh;overflow:auto;background:var(--box);border:1px solid var(--line3);border-radius:12px;padding:16px;display:flex;flex-direction:column;gap:10px';
     const render1 = () => {
       box.textContent = '';
-      box.appendChild(el('div', 'od-title', 'Доступ Claude к хостам'));
-      box.appendChild(el('div', '', 'Claude не получает ключей: команды выполняет приложение. Доступ только на хостах из списка ниже; prod-хосты спрашивают подтверждение каждой команды.')).style.cssText = 'color:var(--muted);line-height:1.5';
+      box.appendChild(el('div', 'od-title', 'Доступ AI к хостам'));
+      box.appendChild(el('div', '', 'AI не получает ключей: команды выполняет приложение. Доступ только на хостах из списка ниже; prod-хосты спрашивают подтверждение каждой команды.')).style.cssText = 'color:var(--muted);line-height:1.5';
       const now = Date.now();
       const list = grants().filter((g) => !g.expires || g.expires > now);
       if (!list.length) box.appendChild(el('div', '', 'Пока ничего не выдано.')).style.color = 'var(--muted)';
@@ -13910,14 +14218,16 @@ async function integrationRequest(id, method, path, opts = {}) {
   try {
     await desktop.fs.writeFile(hf, '', 'utf8'); if (!isWin) await runCmd('chmod', ['600', hf]);
     await desktop.fs.writeFile(hf, Object.entries(headers).map(([k, v]) => k + ': ' + v).join('\n') + '\n', 'utf8');
-    const args = ['-sS', '-m', String(opts.timeout || 30), '-X', method, '-H', '@' + hf, '-w', '#HTTP#%{http_code}'];
+    const args = ['-sS', '--compressed', '-m', String(opts.timeout || 30), '-X', method, '-H', '@' + hf, '-w', '#HTTP#%{http_code}'];
+    if (isWin) args.push('--ssl-no-revoke');
     if (opts.body !== undefined) { await desktop.fs.writeFile(bf, JSON.stringify(opts.body), 'utf8'); args.push('--data-binary', '@' + bf); }
     if (i.certPem) { const pf = dir + (isWin ? '\\' : '/') + 'c-' + i.id + '.pem'; await desktop.fs.writeFile(pf, i.certPem, 'utf8'); args.push('--cacert', pf); }
     args.push(base + path);
     const r = await runCmd('curl', args);
     const m = /#HTTP#(\d{3})\s*$/.exec(r.out);
-    if (!m) return { ok: false, status: 0, error: firstLine(r.err) || 'нет ответа', certProblem: /SSL certificate|self[- ]signed|unable to get local issuer|certificate verify/i.test(r.err) };
-    const text = r.out.slice(0, m.index); const status = +m[1]; let json; try { json = JSON.parse(text); } catch (e) { /* not json */ }
+    const status = m ? +m[1] : 0;
+    if (!m || status === 0) return { ok: false, status: 0, error: firstLine(r.err) || 'нет ответа', certProblem: CERT_ERR_RE.test(r.err) };
+    const text = r.out.slice(0, m.index); let json; try { json = JSON.parse(text); } catch (e) { /* not json */ }
     return { ok: status >= 200 && status < 300, status, json, text, error: status >= 400 ? (json && (json.message || json.errorMessages?.[0] || json.error)) || 'HTTP ' + status : undefined };
   } finally { await desktop.fs.rm(hf).catch(() => {}); await desktop.fs.rm(bf).catch(() => {}); }
 }
@@ -14721,10 +15031,10 @@ async function settingsDialog(startSection) {
     ['Внешний вид', 'sun', [['look', 'Тема, скины и оформление', 'тема скин светлая тёмная киберпанк cyberpunk dnd матрица liquid glass vscode telegram discord акцент цвет кнопки углы обои фон масштаб плотность монитор 4k шрифт']]],
     ['Разделы', 'layout', [['modes', 'Разделы и расположение', 'разделы режимы docker ansible репозитории файлы журнал переключатель сверху слева']]],
     ['Терминал и шрифты', 'type', [['term', 'Шрифты консоли и редактора', 'шрифт консоль терминал редактор размер палитра цвета jetbrains cascadia fira контраст']]],
-    ['Claude', 'sparkle', [['claudeopt', 'Запуск и сессии', 'worktree ветка сессия docker локально'], ['providers', 'Провайдеры', 'провайдер токен api endpoint'], ['manager', 'Менеджер Claude', 'mcp skills плагины claude.md'], ['local', 'Локальные модели', 'ollama модель gpu']]],
-    ['Доступ и безопасность', 'shield', [['grants', 'Доступ Claude к хостам', 'доступ брокер хост права'], ['security', 'Защита данных', 'секреты пароли токены редактор логи маска'], ['perms', 'Разрешения приложения', 'разрешения полный доступ уведомления']]],
+    ['AI', 'sparkle', [['claudeopt', 'Запуск и сессии', 'ai claude worktree ветка сессия docker локально'], ['providers', 'Провайдеры', 'ai claude agy codex opencode провайдер токен api endpoint'], ['manager', 'Менеджер Claude', 'mcp skills плагины claude.md'], ['local', 'Локальные модели', 'ollama модель gpu']]],
+    ['Доступ и безопасность', 'shield', [['grants', 'Доступ AI к хостам', 'доступ ai claude брокер хост права'], ['secrets', 'Хранилища и секреты', 'пароли keepass kdbx vault passwork dvls devolutions oidc sso секреты'], ['security', 'Защита данных', 'секреты пароли токены редактор логи маска'], ['perms', 'Разрешения приложения', 'разрешения полный доступ уведомления']]],
     ['Интеграции', 'plug', [['int', 'Подключения', 'jira gitlab github токен'], ['worklog', 'Сводка времени', 'ворклог время tempo']]],
-    ['Уведомления', 'bell', [['notify', 'Уведомления', 'уведомления claude ждёт ответа завершил']]],
+    ['Уведомления', 'bell', [['notify', 'Уведомления', 'уведомления ai claude ждёт ответа завершил']]],
     ['Голос', 'sparkle', [['voice', 'Голос и озвучка', 'голос микрофон whisper piper tts озвучка stt cpu gpu']]],
     ...(desktop.shell ? [['Система', 'monitor', [['system', 'Трей, ссылки и запуск', 'трей значок горячая клавиша автозапуск при входе ссылки opsdeck протокол сон jump list секреты шифрование падения отчёт']]]] : []),
     ['Дополнительно', 'dots', [['general', 'Обновления и первый запуск', 'обновление версия мастер'], ['hosts', 'Импорт и ssh-конфиг', 'импорт ssh config inventory securecrt putty журнал'], ['vscode', 'VS Code', 'vscode remote'], ['components', 'Компоненты', 'git docker ansible установка'], ['about', 'О приложении', 'версия репозиторий']]],
@@ -14939,6 +15249,11 @@ async function settingsDialog(startSection) {
             paintOp({ target: 'f5-tts', label: 'Подготовка установки F5-TTS…', pct: 2 });
             try {
               await api.components({ action: 'install-f5', mode });
+              const curV = VO.normalizeVoiceConfig(cfg().voice);
+              if (curV.ttsEngine === 'system') {
+                cfg().voice = VO.normalizeVoiceConfig({ ...curV, ttsEngine: 'http' });
+                save();
+              }
               note('F5-TTS установлен. Перезапускаю голосовой сервер…', 6000);
               await restartManagedVoiceServer();
             } catch (e) { note(e.message, 12000); }
@@ -15006,7 +15321,7 @@ async function settingsDialog(startSection) {
           label.appendChild(intensity);
           intensity.oninput = () => document.body.style.setProperty('--portrait-alpha', Number(intensity.value) / 100);
           intensity.onchange = () => setD({ characterBackground: Number(intensity.value) });
-          const assistant = el('button', 'btn', '::sparkle ИИ-ассистент · ' + DZ.CHARACTERS[animeCharacter()]);
+          const assistant = el('button', 'btn', '::sparkle ИИ-ассистент · ' + characterDisplayName(animeCharacter()));
           assistant.onclick = () => animeAssistantDialog();
           row.append(assistant, audio, label);
           pane.appendChild(row);
@@ -15048,11 +15363,11 @@ async function settingsDialog(startSection) {
         }
         choice('Масштаб интерфейса', DZ.SCALES.map((v) => [v, v + '%', v === DZ.suggestScale(display.width) ? 'предложено' : '']), curScale(), (v) => setScale(v), 'Для монитора ' + display.id + ': ' + display.width + ' на ' + display.height + ' логических пикселей, масштаб системы ' + Math.round((display.factor || 1) * 100) + '%. Горячие клавиши: Ctrl+Плюс, Ctrl+Минус, Ctrl+0.');
         choice('Плотность', [['auto', 'Авто', 'компактная до FullHD, просторная выше'], ['compact', 'Компактная', 'больше строк на экране'], ['spacious', 'Просторная', 'крупнее отступы']], D().density, (v) => setD({ density: v }));
-        choice('Расположение разделов', [['top', 'Сверху', 'переключатель в верхней панели'], ['rail', 'Колонка слева', 'значки как в VS Code'], ['side', 'В боковой панели', 'Хосты и Claude, остальное в меню']], D().nav, (v) => setD({ nav: v }));
+        choice('Расположение разделов', [['top', 'Сверху', 'переключатель в верхней панели'], ['rail', 'Колонка слева', 'значки как в VS Code'], ['side', 'В боковой панели', 'Хосты и AI, остальное в меню']], D().nav, (v) => setD({ nav: v }));
         choice('Шрифт интерфейса', [['inter', 'Inter', 'встроен в приложение'], ['system', 'Системный', 'Segoe UI или шрифт системы']], D().uiFont, (v) => setD({ uiFont: v }));
       } else if (key === 'modes') {
-        head('Разделы', 'Хосты и Claude есть всегда. Остальное можно включить: раздел появится в переключателе и откроется на всю рабочую область, а Claude останется доступен кнопкой справа.');
-        for (const m of DZ.MODES.filter((x) => !x.fixed)) toggleRow(pane, m.title, { docker: 'Контейнеры, логи, нагрузка, compose', ansible: 'Плейбуки, check, запуск, история', repos: 'Просмотр и правка файлов репозитория', files: 'Компьютер и хост рядом', journal: 'Что запускали вы и Claude' }[m.id], () => DZ.enabledModes(D().modes).some((x) => x.id === m.id), (v) => { const cur2 = new Set(D().modes); if (v) cur2.add(m.id); else cur2.delete(m.id); setD({ modes: [...cur2] }); });
+        head('Разделы', 'Хосты и AI есть всегда. Остальное можно включить: раздел появится в переключателе и откроется на всю рабочую область, а AI останется доступен кнопкой справа.');
+        for (const m of DZ.MODES.filter((x) => !x.fixed)) toggleRow(pane, m.title, { docker: 'Контейнеры, логи, нагрузка, compose', ansible: 'Плейбуки, check, запуск, история', repos: 'Просмотр и правка файлов репозитория', monitoring: 'Prometheus, Alertmanager и массовая проверка хостов', logs: 'Сервисы systemd и просмотрщик логов на хостах', files: 'Компьютер и хост рядом', journal: 'Что запускали вы и AI' }[m.id], () => DZ.enabledModes(D().modes).some((x) => x.id === m.id), (v) => { const cur2 = new Set(D().modes); if (v) cur2.add(m.id); else cur2.delete(m.id); setD({ modes: [...cur2] }); });
       } else if (key === 'term') {
         head('Шрифты консоли и редактора', 'Консоль, редактор и интерфейс настраиваются отдельно. Лигатуры выключены: знаки в командах выглядят так, как их печатали.');
         const fonts = Object.entries(DZ.MONO).map(([v, f]) => [v, f.name, '']);
@@ -15063,7 +15378,7 @@ async function settingsDialog(startSection) {
         pane.appendChild(num('Размер редактора', () => D().edit.size, (v) => setD({ edit: { ...D().edit, size: v } })));
         const pals = [['auto', 'Как у темы', 'Ops Deck']].concat(Object.values(DZ.PALETTES).filter((p) => p.id !== 'opslight' || true).map((p) => [p.id, p.name, '']));
         pane.appendChild(el('div', '', 'Цвета консоли')).style.cssText = 'font-weight:600;margin-top:6px';
-        pane.appendChild(el('div', 'sub', 'Все 16 цветов проверены на контраст не ниже 4.5 к 1 относительно фона консоли, поэтому диффы и подсказки Claude читаются в любой палитре.'));
+        pane.appendChild(el('div', 'sub', 'Все 16 цветов проверены на контраст не ниже 4.5 к 1 относительно фона консоли, поэтому диффы и подсказки AI читаются в любой палитре.'));
         const g = el('div', 'opt-grid');
         for (const [v, t, h] of pals) { const b = el('button', 'opt' + (D().palette === v ? ' on' : '')); b.appendChild(el('span', '', t)); if (h) b.appendChild(el('span', 's', h)); const pal = DZ.paletteFor(v === 'auto' ? termPaletteId() : v); const sw = el('span', 'swatch'); for (const k of ['red', 'green', 'yellow', 'blue', 'magenta', 'cyan']) { const i = el('i'); i.style.background = pal.theme[k]; sw.appendChild(i); } sw.style.background = pal.theme.background; sw.style.padding = '4px'; sw.style.borderRadius = '6px'; b.appendChild(sw); b.onclick = () => { setD({ palette: v }); show(cur); }; g.appendChild(b); }
         pane.appendChild(g);
@@ -15078,9 +15393,9 @@ async function settingsDialog(startSection) {
         toggleRow(pane, 'Редактор: блокировать сохранение с секретами', 'По умолчанию только предупреждение с подтверждением. При включении файл с паролем или токеном не сохранится, пока вы не уберёте секрет (или не допишете «# noqa: secret» к ложному срабатыванию).', () => !!cfg().secretsBlock, (v) => { cfg().secretsBlock = v; });
         toggleRow(pane, 'Скрывать пароли и токены в журнале SSH', 'Рекомендуется держать включённым. Это фильтр, а не гарантия.', () => cfg().logMask !== false, (v) => { cfg().logMask = v; });
       } else if (key === 'notify') {
-        head('Уведомления', 'Только для сессий Claude. Хосты и обычные терминалы не уведомляют.');
-        toggleRow(pane, 'Уведомления Claude', 'Системное уведомление, когда окно не в фокусе, и заметка в приложении, если открыта другая вкладка. В заголовке окна и на кнопке «Сессии» видно число сессий, которые ждут вас.', () => cfg().notify !== false, (v) => { cfg().notify = v; if (v) { try { Notification.requestPermission(); } catch (e) { /* ignore */ } } });
-        toggleRow(pane, 'Сообщать о завершении ответа', 'Выключите, чтобы убрать «Claude закончил и ждёт ввода». Запросы подтверждения и сообщения о закрытии сессии останутся при включённых уведомлениях Claude.', () => cfg().notifyCompletion !== false, (v) => { cfg().notifyCompletion = v; });
+        head('Уведомления', 'Только для сессий AI. Хосты и обычные терминалы не уведомляют.');
+        toggleRow(pane, 'Уведомления AI', 'Системное уведомление, когда окно не в фокусе, и заметка в приложении, если открыта другая вкладка. В заголовке окна и на кнопке «Сессии» видно число сессий, которые ждут вас.', () => cfg().notify !== false, (v) => { cfg().notify = v; if (v) { try { Notification.requestPermission(); } catch (e) { /* ignore */ } } });
+        toggleRow(pane, 'Сообщать о завершении ответа', 'Выключите, чтобы убрать «AI закончил и ждёт ввода». Запросы подтверждения и сообщения о закрытии сессии останутся при включённых уведомлениях AI.', () => cfg().notifyCompletion !== false, (v) => { cfg().notifyCompletion = v; });
       } else if (key === 'voice') {
         const vc = VO.normalizeVoiceConfig(cfg().voice);
         const saveVoice = (next) => { cfg().voice = VO.normalizeVoiceConfig(next); save(); };
@@ -15108,7 +15423,7 @@ async function settingsDialog(startSection) {
         toggleRow(pane, 'Автозапуск локального голосового сервера', 'Запускает voice-server.py автоматически при старте Ops Deck и останавливает при выходе из приложения.', () => vc.autoStartServer !== false, (v) => { saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), autoStartServer: v }); });
         toggleRow(pane, 'Автоматически озвучивать готовые ответы', 'Только чистый текст без ANSI-кодов, блоков кода и длинных логов.', () => vc.ttsAutoSpeak, (v) => { saveVoice({ ...vc, ttsAutoSpeak: v }); });
         toggleRow(pane, 'Озвучивать только Ассистента', 'Обычные AI-чаты не озвучиваются вслух: говорит только боковой Ассистент или вкладка персонажа.', () => vc.ttsAssistantOnly !== false, (v) => { saveVoice({ ...VO.normalizeVoiceConfig(cfg().voice), ttsAssistantOnly: v }); });
-        choice('Профиль производительности', VO.PROFILES.map((p) => [p.id, p.name, p.hint]), '', async (id) => {
+        choice('Профиль производительности', VO.PROFILES.map((p) => [p.id, p.name, p.hint]), VO.detectProfile(vc), async (id) => {
           const next = VO.applyProfile(VO.normalizeVoiceConfig(cfg().voice), id);
           saveVoice(next);
           const profName = (VO.PROFILES.find((x) => x.id === id) || {}).name || id;
@@ -15334,7 +15649,7 @@ async function settingsDialog(startSection) {
         if (desktop && desktop.voiceServer && desktop.voiceServer.components) btnRow([['Модели Whisper и компоненты', () => show('components')]]);
         paintSrv(false);
         pane.appendChild(el('div', '', 'Голоса персонажей Anime')).style.cssText = 'font-weight:600;margin-top:10px';
-        pane.appendChild(el('div', 'sub', 'Для обычных скинов используется выбор «Женский / Мужской» выше. Для персонажей ниже в режиме HTTP автоматически берутся референсы из ~/.ops-deck/voice/refs (F5-TTS).'));
+        pane.appendChild(el('div', 'sub', 'Для обычных скинов используется выбор «Женский / Мужской» выше. Для персонажей ниже в режиме HTTP автоматически берутся встроенные референсы F5-TTS (их можно переопределить своими .wav и .txt в ~/.ops-deck/voice/refs).'));
         const charNames = { default: 'Обычный скин (по умолчанию)', ...(DZ.CHARACTERS || {}) };
         for (const id of VO.CHARACTER_IDS) {
           const row = el('div', 'set-item');
@@ -15414,7 +15729,7 @@ async function settingsDialog(startSection) {
         };
         updPainters.add(paintBtn); paintBtn();
         action('Что нового', 'Изменения последних версий (из CHANGELOG).', 'Открыть', async () => { closeAll(); await whatsNewDialog(WN.parseChangelog(CHANGELOG_MD || '').slice(0, 5), 'Что нового в Ops Deck'); });
-        action('Мастер первого запуска', 'Тема и масштаб, шрифты консоли, разделы, подключения, Claude.', 'Открыть', async () => { closeAll(); await wizard(); });
+        action('Мастер первого запуска', 'Тема и масштаб, шрифты консоли, разделы, подключения, AI.', 'Открыть', async () => { closeAll(); await wizard(); });
       } else if (key === 'perms') {
         head('Разрешения приложения', 'Что приложению разрешено на этом компьютере.');
         const pm = el('div'); pm.style.cssText = 'font-size:12px;color:var(--muted)'; pm.textContent = 'Проверяю…'; pane.appendChild(pm);
@@ -15448,13 +15763,14 @@ async function settingsDialog(startSection) {
         btnRow([['Проверить заново', draw]]); draw();
       } else if (key === 'about') {
         head('О приложении', 'Ops Deck ' + APP_VERSION);
-        const t = el('div'); t.style.cssText = 'font-size:13px;line-height:1.7;color:var(--text)'; t.innerHTML = ''; t.textContent = 'Центр управления: терминалы и SSH, сессии Claude, брокер доступа, провайдеры, интеграции с Jira, GitLab и GitHub.'; pane.appendChild(t);
+        const t = el('div'); t.style.cssText = 'font-size:13px;line-height:1.7;color:var(--text)'; t.innerHTML = ''; t.textContent = 'Центр управления: терминалы и SSH, сессии AI, брокер доступа, провайдеры, интеграции с Jira, GitLab и GitHub.'; pane.appendChild(t);
         const rp = el('div', 'mono', 'https://github.com/Torivald/ops-deck'); rp.style.cssText = 'font-size:12px;color:var(--muted)'; pane.appendChild(rp);
         btnRow([['Копировать адрес репозитория', async () => { if (await copyText('https://github.com/Torivald/ops-deck')) note('Скопировано.'); }]]);
       } else if (key === 'providers') embedded(providersDialog);
       else if (key === 'manager') embedded(() => claudeManager());
       else if (key === 'local') embedded(localModelsDialog);
       else if (key === 'grants') embedded(() => grantDialog(''));
+      else if (key === 'secrets') embedded(() => secretsDialog('storages'));
       else if (key === 'int') embedded(integrationsDialog);
       else if (key === 'hosts') {
         head('Импорт и ssh-конфиг', 'Все источники хостов сливаются в один список: одинаковые адреса и имена объединяются, спорные пары идут в «Проверить совпадения». Ваши ~/.ssh/config, inventory и SecureCRT не меняются.');
@@ -15508,7 +15824,7 @@ async function settingsDialog(startSection) {
         head('VS Code', 'Открытие папок, сессий и хостов (Remote-SSH) в установленном VS Code.');
         action('Подготовить VS Code', 'Установит расширения Remote-SSH и Claude Code, только после подтверждения.', 'Подготовить…', prepareVSCode);
       } else if (key === 'worklog') {
-        head('Сводка времени', 'Как считается время для сводки и ворклогов Jira. Время оценочное: оно показывает работу в консоли Claude.');
+        head('Сводка времени', 'Как считается время для сводки и ворклогов Jira. Время оценочное: оно показывает работу в консоли AI.');
         const num = (label, hint, get, set, min, max) => { const r = el('label'); r.style.cssText = 'display:flex;flex-direction:column;gap:4px;max-width:320px'; r.appendChild(el('span', '', label)); const i = el('input'); i.type = 'number'; i.min = min; i.max = max; i.value = get(); i.onchange = () => { set(Math.min(max, Math.max(min, +i.value || min))); save(); }; r.appendChild(i); const hh = el('span', '', hint); hh.style.cssText = 'font-size:11.5px;color:var(--muted)'; r.appendChild(hh); pane.appendChild(r); };
         num('Пауза, которая считается перерывом (минуты)', 'Промежуток между сообщениями длиннее этого в работу не засчитывается.', () => state.ui.worklogGap || 15, (v) => { state.ui.worklogGap = v; }, 1, 120);
         num('Добавка на начало работы (минуты)', 'Время на обдумывание перед первым сообщением каждого отрезка работы.', () => (state.ui.worklogLead === undefined ? 3 : state.ui.worklogLead), (v) => { state.ui.worklogLead = v; }, 0, 30);
@@ -15538,7 +15854,7 @@ async function settingsDialog(startSection) {
 let repoFilesNow = null; // set by the Repos editor while it is on screen: () => [{ root, rel, dirty }]
 let pendingRepoFiles = null; // files to reopen when the Repos editor builds
 let closeAsking = false;
-const LIVE_KIND = { claude: 'Claude', ssh: 'SSH', tunnel: 'туннель', shell: 'терминал', scp: 'копирование и docker', install: 'установка' };
+const LIVE_KIND = { claude: 'AI', ssh: 'SSH', tunnel: 'туннель', shell: 'терминал', scp: 'копирование и docker', install: 'установка' };
 function sessionSnapshot() {
   const claude = [], ssh = [];
   for (const t of tabs) {
@@ -15572,7 +15888,7 @@ async function closeGuard(why, packageKind) {
     if (live.length > 12) lines.push('• … ещё ' + (live.length - 12));
   }
   if (dirty.length) { lines.push('', 'Несохранённые файлы, правки пропадут:'); for (const f of dirty.slice(0, 8)) lines.push('• ' + f.rel); }
-  if (state.ui.lastSession) lines.push('', 'При следующем запуске Ops Deck предложит восстановить вкладки Claude (с той же перепиской), SSH-хосты и открытые файлы.');
+  if (state.ui.lastSession) lines.push('', 'При следующем запуске Ops Deck предложит восстановить вкладки AI (с той же перепиской), SSH-хосты и открытые файлы.');
   return confirmBox(why === 'update' ? 'Перезапустить Ops Deck для обновления?' : 'Закрыть Ops Deck?', lines, why === 'update' ? 'Перезапустить и обновить' : 'Закрыть');
 }
 async function onCloseRequest() {
@@ -15585,7 +15901,7 @@ async function offerRestore() {
   const snap = state.ui.lastSession; if (!snap) return;
   state.ui.lastSession = null; save();
   const groups = [
-    { key: 'claude', title: 'Вкладки Claude', items: snap.claude || [], label: (c) => (c.name || c.title) + (c.dir ? '  ·  ' + baseOf(c.dir) : ''), full: (c) => (c.name || c.title) + (c.dir ? '\n' + c.dir : '') },
+    { key: 'claude', title: 'Вкладки AI', items: snap.claude || [], label: (c) => (c.name || c.title) + (c.dir ? '  ·  ' + baseOf(c.dir) : ''), full: (c) => (c.name || c.title) + (c.dir ? '\n' + c.dir : '') },
     { key: 'ssh', title: 'Хосты (SSH)', items: (snap.ssh || []).filter((s) => state.hosts[s.alias]), label: (s) => s.alias },
     { key: 'files', title: 'Файлы в «Репозиториях»', items: (snap.files || []).filter((f) => (cfg().workspaces || []).includes(f.root)), label: (f) => f.rel + '  ·  ' + baseOf(f.root), full: (f) => f.root + '\n' + f.rel },
   ].filter((g) => g.items.length);
@@ -15735,10 +16051,10 @@ function updateAttention() {
   if (!hasShell()) return;
   const claudeTabs = tabs.filter((t) => t.kind === 'claude' && t.alive);
   let waiting = 0, working = 0; for (const t of claudeTabs) { const st = WT.sessionState(t).id; if (st === 'ask') waiting++; else if (st === 'busy') working++; }
-  const parts = []; if (asks.size) parts.push('Claude просит подтверждение: ' + asks.size); if (waiting) parts.push('Claude ждёт ответа: ' + waiting);
+  const parts = []; if (asks.size) parts.push('AI просит подтверждение: ' + asks.size); if (waiting) parts.push('AI ждёт ответа: ' + waiting);
   const a = { count: asks.size + waiting, text: parts.join(', ') }; const k = JSON.stringify(a);
   if (k !== lastAttn) { lastAttn = k; desktop.shell.setAttention(a).catch(() => {}); }
-  const why = [working ? 'Claude работает (' + working + ')' : '', ...new Set(busyJobs.values())].filter(Boolean).join(', ');
+  const why = [working ? 'AI работает (' + working + ')' : '', ...new Set(busyJobs.values())].filter(Boolean).join(', ');
   if (why !== lastBusy) { lastBusy = why; desktop.shell.setBusy(why).catch(() => {}); }
 }
 function setTaskProgress(value, mode) { if (hasShell()) desktop.shell.setProgress({ value, mode }).catch(() => {}); }
@@ -15764,10 +16080,10 @@ async function onShellAction(a) {
       setMode('hosts', true); return openSsh(alias);
     }
     if (a.type === 'terminal') return openShell();
-    if (a.type === 'new-claude') return openClaude('claude');
+    if (a.type === 'new-claude') return openClaude(defaultProviderId());
     if (a.type === 'claude') {
       if (!(await desktop.fs.exists(a.dir).catch(() => false))) return note('Ссылка на папку «' + a.dir + '»: такой папки на этом компьютере нет.', 12000);
-      const ok = await confirmBox('Запустить Claude по ссылке?', ['Папка: ' + a.dir, 'Claude получит доступ к файлам этой папки.'], 'Запустить');
+      const ok = await confirmBox('Запустить AI по ссылке?', ['Папка: ' + a.dir, 'AI получит доступ к файлам этой папки.'], 'Запустить');
       if (!ok) return;
       const p = Object.values(state.projects || {}).find((x) => x.dir === a.dir) || { name: baseOf(a.dir) || a.dir, dir: a.dir, extraDirs: [], provider: 'claude' };
       setMode('claude', true); return launchProject(p, null);
@@ -15780,7 +16096,7 @@ async function onShellAction(a) {
     }
     if (a.type === 'request') {
       const q = asks.get(a.id);
-      if (!q) return note('Этот запрос Claude уже закрыт.', 6000);
+      if (!q) return note('Этот запрос AI уже закрыт.', 6000);
       if (a.act === 'deny') { q.deny(); note('Отклонено: ' + q.title, 8000); return; }
       if (q.focus) q.focus(); return;
     }
@@ -15813,8 +16129,8 @@ async function systemSettings(pane) {
   if (!shellInfo) { pane.appendChild(el('div', 'sub', 'Недоступно в этой версии.')); return; }
   const P = () => shellInfo.prefs;
   const box = el('div'); box.style.cssText = 'display:flex;flex-direction:column;gap:12px'; pane.appendChild(box);
-  toggleRow(box, 'Значок в трее', 'Меню значка: новый Claude, терминал, последние хосты, запросы Claude. Красная точка, когда Claude ждёт ответа.', () => P().tray, (v) => setShellPrefs({ tray: v }).then(() => { pane.__reopen && pane.__reopen(); }));
-  toggleRow(box, 'Закрывать в трей', 'Крестик прячет окно, терминалы и Claude продолжают работать. Выйти совсем: «Выйти из Ops Deck» в меню значка.', () => P().closeToTray, (v) => setShellPrefs({ closeToTray: v, tray: v ? true : P().tray }));
+  toggleRow(box, 'Значок в трее', 'Меню значка: новый AI, терминал, последние хосты, запросы AI. Красная точка, когда AI ждёт ответа.', () => P().tray, (v) => setShellPrefs({ tray: v }).then(() => { pane.__reopen && pane.__reopen(); }));
+  toggleRow(box, 'Закрывать в трей', 'Крестик прячет окно, терминалы и AI продолжают работать. Выйти совсем: «Выйти из Ops Deck» в меню значка.', () => P().closeToTray, (v) => setShellPrefs({ closeToTray: v, tray: v ? true : P().tray }));
   toggleRow(box, 'Запускать при входе в систему', 'Ops Deck стартует свёрнутым в трей.', () => P().autostart, (v) => setShellPrefs({ autostart: v, tray: v ? true : P().tray }));
   toggleRow(box, 'Не давать компьютеру уснуть, пока работает Claude или Ansible', 'Экран может погаснуть, но система не уйдёт в сон посреди задачи.' + (shellInfo.keepAwakeNow ? ' Сейчас сон отложен.' : ''), () => P().keepAwake, (v) => setShellPrefs({ keepAwake: v }));
   // global hotkey: press the combination in the field
@@ -15842,7 +16158,7 @@ async function systemSettings(pane) {
   info('Отчёты о падениях', 'Если окно Ops Deck падает, отчёт сохраняется только на этом компьютере: ' + shellInfo.crashes + '. Никуда не отправляется; приложите его к сообщению об ошибке.', 'Открыть папку', () => desktop.shell.openCrashes().catch((e) => note(e.message)));
 }
 async function wizard() {
-  const STEPS = ['Внешний вид', 'Консоль', 'Разделы', 'Подключения', 'Claude'];
+  const STEPS = ['Внешний вид', 'Консоль', 'Разделы', 'Подключения', 'AI'];
   return modal((box, close) => {
     let step = 0;
     const body = el('div'); body.style.cssText = 'display:flex;flex-direction:column;gap:10px;min-height:340px';
@@ -15871,8 +16187,8 @@ async function wizard() {
         opts('Цвета', [['auto', 'Ops Deck', ''], ['dracula', 'Dracula', ''], ['solarized', 'Solarized', ''], ['contrast', 'Контрастная', '']], D().palette, (v) => setD({ palette: v }));
         const t = termTheme(); const smp = el('div', 'mono'); smp.style.cssText = 'background:' + t.background + ';color:' + t.foreground + ';border:1px solid var(--line2);border-radius:var(--r);padding:10px 12px;line-height:1.5;font-family:' + DZ.monoCss(D().term.family) + ';font-size:' + DZ.clampSize(D().term.size) + 'px'; smp.innerHTML = '<span style="color:' + t.green + '">user@host</span>:<span style="color:' + t.blue + '">~</span>$ ls -la<br><span style="color:' + t.red + '">error:</span> <span style="color:' + t.yellow + '">disk 91%</span>  0123456789 O0 l1I'; body.appendChild(smp);
       } else if (step === 2) {
-        body.appendChild(el('div', 'od-sub', 'Хосты и Claude есть всегда. Включите то, чем пользуетесь: разделы появятся в переключателе и откроются на всю рабочую область.'));
-        for (const m of DZ.MODES.filter((x) => !x.fixed)) toggleRow(body, m.title, { docker: 'Контейнеры, логи, нагрузка, compose', ansible: 'Плейбуки, check, запуск, история', repos: 'Просмотр и правка файлов репозитория', files: 'Компьютер и хост рядом', journal: 'Что запускали вы и Claude' }[m.id], () => DZ.enabledModes(D().modes).some((x) => x.id === m.id), (v) => { const c2 = new Set(D().modes); if (v) c2.add(m.id); else c2.delete(m.id); setD({ modes: [...c2] }); });
+        body.appendChild(el('div', 'od-sub', 'Хосты и AI есть всегда. Включите то, чем пользуетесь: разделы появятся в переключателе и откроются на всю рабочую область.'));
+        for (const m of DZ.MODES.filter((x) => !x.fixed)) toggleRow(body, m.title, { docker: 'Контейнеры, логи, нагрузка, compose', ansible: 'Плейбуки, check, запуск, история', repos: 'Просмотр и правка файлов репозитория', monitoring: 'Prometheus, Alertmanager и массовая проверка хостов', logs: 'Сервисы systemd и просмотрщик логов на хостах', files: 'Компьютер и хост рядом', journal: 'Что запускали вы и AI' }[m.id], () => DZ.enabledModes(D().modes).some((x) => x.id === m.id), (v) => { const c2 = new Set(D().modes); if (v) c2.add(m.id); else c2.delete(m.id); setD({ modes: [...c2] }); });
       } else if (step === 3) {
         body.appendChild(el('div', 'od-sub', 'Откуда взять хосты и куда подключаться. Всё необязательно и доступно позже в «Настройки».'));
         const tools = el('div'); tools.textContent = 'Проверяю установленные программы…'; tools.style.cssText = 'line-height:1.7'; body.appendChild(tools);
@@ -15894,10 +16210,10 @@ async function wizard() {
           body.appendChild(r);
         }
       } else {
-        body.appendChild(el('div', 'od-sub', 'Провайдер и доступ Claude к хостам.'));
+        body.appendChild(el('div', 'od-sub', 'Провайдер и доступ AI к хостам.'));
         const row = el('div'); row.classList.add('bar'); const mk = (l, f) => { const b = el('button', 'btn', l); b.onclick = f; row.appendChild(b); };
-        mk('Провайдеры', () => aside(box, providersDialog)); mk('Доступ Claude к хостам', () => aside(box, () => grantDialog(''))); mk('Менеджер Claude', () => aside(box, () => claudeManager())); mk('Локальные модели', () => aside(box, localModelsDialog)); body.appendChild(row);
-        toggleRow(body, 'Уведомления, когда Claude ждёт ответа или закончил', 'Только для сессий Claude.', () => cfg().notify !== false, (v) => { cfg().notify = v; });
+        mk('Провайдеры', () => aside(box, providersDialog)); mk('Доступ AI к хостам', () => aside(box, () => grantDialog(''))); mk('Менеджер Claude', () => aside(box, () => claudeManager())); mk('Локальные модели', () => aside(box, localModelsDialog)); body.appendChild(row);
+        toggleRow(body, 'Уведомления, когда AI ждёт ответа или закончил', 'Только для сессий AI.', () => cfg().notify !== false, (v) => { cfg().notify = v; });
         toggleRow(body, 'Проверять обновления раз в сутки', 'Только запрос к GitHub.', () => cfg().updateCheck, (v) => { cfg().updateCheck = v; });
       }
     }
@@ -15963,8 +16279,7 @@ let sessCount = 0;
 function setSessCount(n) { if (n === sessCount) return; sessCount = n; chrome(); }
 function chrome() {
   const set = (id, icon, label, extra) => { const b = $(id); if (!b) return; b.innerHTML = IC.svg(icon, 15) + (label ? '<span>' + esc(label) + '</span>' : '') + (extra || ''); };
-  const defCli = state && state.providers ? PV.cliOf(providers()[defaultProviderId()]) : 'claude';
-  set('b-claude', 'plus', defCli === 'agy' ? 'Новый Antigravity' : defCli === 'codex' ? 'Новый Codex' : defCli === 'opencode' ? 'Новый OpenCode' : 'Новый Claude'); $('b-claude').title = 'Запустить новую AI-сессию. Стрелка рядом: другой провайдер, проект или отдельный worktree'; $('b-dock').title = 'Показать или скрыть AI рядом с текущим разделом. Сессия остаётся запущенной (Ctrl+Shift+D)'; set('b-claude-more', 'down', ''); set('b-shell', 'terminal', 'Терминал'); $('b-shell').title = 'Новый терминал на этом компьютере';
+  set('b-claude', 'plus', 'Новый AI'); $('b-claude').title = 'Запустить новую AI-сессию (' + provName(defaultProviderId()) + '). Стрелка рядом: другой провайдер, проект или отдельный worktree'; $('b-dock').title = 'Показать или скрыть AI рядом с текущим разделом. Сессия остаётся запущенной (Ctrl+Shift+D)'; set('b-claude-more', 'down', ''); set('b-shell', 'terminal', 'Терминал'); $('b-shell').title = 'Новый терминал на этом компьютере';
   set('b-sessions', 'list', 'Сессии', sessCount ? '<span class="count">' + sessCount + '</span>' : '');
   const gSum = activeGrantsSummary();
   set('b-grants', 'shield', 'Доступы', gSum.total ? '<span class="count">' + gSum.total + '</span>' : '');
@@ -16182,13 +16497,13 @@ async function main() {
     { label: 'Сбросить…', click: resetDialog },
     { label: 'Удалить хосты…', click: () => deleteHostsDialog('') },
     { label: 'SSH-правила (knock, маски, конфиг)…', click: sshRules },
-    { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
+    { label: 'Доступ AI к хостам…', click: () => grantDialog('') },
   ]).catch(() => {});
   const claudeMenuItems = () => ([
     { label: 'Провайдеры…', icon: 'plug', click: providersDialog },
     { label: 'Менеджер Claude (MCP, skills, плагины, CLAUDE.md)…', icon: 'gear', click: () => claudeManager() },
     { label: 'Локальные модели…', icon: 'monitor', click: localModelsDialog },
-    { label: 'Доступ Claude к хостам…', click: () => grantDialog('') },
+    { label: 'Доступ AI к хостам…', click: () => grantDialog('') },
     { type: 'separator' },
     { label: 'Очередь передачи…', icon: 'list', click: handoffQueueDialog },
     { label: 'Расход токенов…', icon: 'star', click: usageDialog },
@@ -16209,13 +16524,13 @@ async function main() {
     { label: 'Репозитории: просмотр и правка', icon: 'branch', click: () => openSection('repos', workspacePick) },
     { label: 'Docker: контейнеры, логи, нагрузка', icon: 'box', click: () => openSection('docker', () => dockerDialog()) },
     { label: 'Мониторинг и массовая проверка хостов', icon: 'monitor', click: () => openSection('monitoring', () => openMonitoringPage()) },
-    { label: 'Сервисы (systemd) и логи…', icon: 'scroll', click: () => openSystemdLogsPage({}) },
+    { label: 'Сервисы (systemd) и логи…', icon: 'scroll', click: () => openSection('logs', () => openSystemdLogsPage({})) },
     { label: 'Ansible: плейбуки, проверка, запуск', icon: 'play', click: () => openSection('ansible', () => ansibleDialog()) },
     { type: 'separator' },
     { label: 'История команд (Ctrl+Shift+R)…', icon: 'search', click: () => cmdHistoryDialog(activeTab) },
     { label: 'Хранилища и секреты (KeePass, Vault, Passwork, DVLS)…', icon: 'key', click: () => secretsDialog() },
     { label: 'Быстрый поиск секретов (Ctrl+Shift+K)…', icon: 'lock', click: () => quickSecretsSearchDialog() },
-    { label: 'Журнал действий (вы и Claude)', icon: 'scroll', click: () => openSection('journal', () => actionJournal()) },
+    { label: 'Журнал действий (вы и AI)', icon: 'scroll', click: () => openSection('journal', () => actionJournal()) },
   ]);
   // Scripts: the commands that fit the active tab, grouped by folder; each opens «вставить / выполнить».
   const scriptMenuItems = () => {
@@ -16236,7 +16551,7 @@ async function main() {
     { label: 'Генератор отчётов по инциденту (Jira / HTML)…', click: () => incidentReportDialog() },
     { label: 'Динамика бэклога Jira…', click: backlogDialog },
   ]);
-  $('b-menu').onclick = () => desktop.Menu.popup([{ label: 'Хосты и SSH', icon: 'server', submenu: sshMenuItems() }, { label: 'Инструменты', icon: 'layout', submenu: toolMenuItems() }, { label: 'Claude', icon: 'sparkle', submenu: claudeMenuItems() }, { label: 'Интеграции', icon: 'plug', submenu: intMenuItems() }, { type: 'separator' }, ...(desktop.debug && desktop.debug.on ? [{ label: 'Отладка: открыть папку с логами', icon: 'alert', click: () => desktop.debug.openFolder() }, { type: 'separator' }] : []), { label: 'Настройки…', icon: 'gear', click: () => settingsDialog() }]).catch(() => {});
+  $('b-menu').onclick = () => desktop.Menu.popup([{ label: 'Хосты и SSH', icon: 'server', submenu: sshMenuItems() }, { label: 'Инструменты', icon: 'layout', submenu: toolMenuItems() }, { label: 'AI', icon: 'sparkle', submenu: claudeMenuItems() }, { label: 'Интеграции', icon: 'plug', submenu: intMenuItems() }, { type: 'separator' }, ...(desktop.debug && desktop.debug.on ? [{ label: 'Отладка: открыть папку с логами', icon: 'alert', click: () => desktop.debug.openFolder() }, { type: 'separator' }] : []), { label: 'Настройки…', icon: 'gear', click: () => settingsDialog() }]).catch(() => {});
   $('b-scripts').onclick = () => desktop.Menu.popup(scriptMenuItems()).catch(() => {});
   $('b-settings').onclick = () => settingsDialog();
   $('b-dock').onclick = toggleDock;

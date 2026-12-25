@@ -179,11 +179,12 @@ const BACKGROUNDS = [
 /* ---------- modes (what the switch shows) ---------- */
 const MODES = [
   { id: 'hosts', title: 'Хосты', short: 'Хосты', icon: 'server', fixed: true },
-  { id: 'claude', title: 'Claude', short: 'Claude', icon: 'sparkle', fixed: true },
+  { id: 'claude', title: 'AI', short: 'AI', icon: 'sparkle', fixed: true },
   { id: 'docker', title: 'Docker', short: 'Docker', icon: 'box' },
   { id: 'ansible', title: 'Ansible', short: 'Ansible', icon: 'play' },
   { id: 'repos', title: 'Репозитории', short: 'Репо', icon: 'branch' },
   { id: 'monitoring', title: 'Мониторинг', short: 'Монит.', icon: 'monitor' },
+  { id: 'logs', title: 'Сервисы и логи', short: 'Логи', icon: 'terminal' },
   { id: 'files', title: 'Файлы', short: 'Файлы', icon: 'files' },
   { id: 'journal', title: 'Журнал', short: 'Журнал', icon: 'scroll' },
 ];

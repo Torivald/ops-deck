@@ -110,6 +110,8 @@ const desktop = {
     kdbxGet: (o) => call('secrets:kdbxGet', o),
     kdbxCreateEntry: (o) => call('secrets:kdbxCreateEntry', o),
     oidcWait: (o) => call('secrets:oidcWait', o),
+    dvlsWebLogin: (o) => call('secrets:dvlsWebLogin', o),
+    dvlsWebLogout: (o) => call('secrets:dvlsWebLogout', o),
   },
   voiceServer: {
     status: (o) => call('voice:status', o),

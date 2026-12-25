@@ -7,11 +7,16 @@ const enc = encodeURIComponent;
 function normalizeUrl(url) {
   const s = String(url || '').trim().replace(/\/+$/, '');
   if (!s) return '';
-  return /^https?:\/\//i.test(s) ? s : 'https://' + s;
+  const full = /^https?:\/\//i.test(s) ? s : 'https://' + s;
+  return full.replace(/\/ui(?:\/.*)?$/i, '').replace(/\/v1$/i, '');
 }
 
 function cleanMount(m, def) {
   return String(m || def || '').trim().replace(/^\/+|\/+$/g, '') || def;
+}
+
+function encodeMount(m, def) {
+  return cleanMount(m, def).split('/').map(enc).join('/');
 }
 
 function cleanPath(p) {
@@ -35,18 +40,21 @@ function headers(token, namespace) {
 // ---- Auth: OIDC & Token ----
 function oidcAuthUrlReq(opts) {
   const o = opts || {};
-  const mount = cleanMount(o.mount, 'oidc');
+  const mount = encodeMount(o.mount, 'oidc');
   const redirectUri = String(o.redirectUri || ('http://localhost:' + (o.port || 8250) + '/oidc/callback'));
   const body = { redirect_uri: redirectUri };
   if (o.role) body.role = String(o.role).trim();
-  return { method: 'POST', path: '/auth/' + enc(mount) + '/oidc/auth_url', body };
+  if (o.clientNonce) body.client_nonce = String(o.clientNonce).trim();
+  return { method: 'POST', path: '/auth/' + mount + '/oidc/auth_url', body };
 }
 
 function oidcCallbackReq(opts) {
   const o = opts || {};
-  const mount = cleanMount(o.mount, 'oidc');
-  const qs = 'state=' + enc(o.state || '') + '&nonce=' + enc(o.nonce || '') + '&code=' + enc(o.code || '');
-  return { method: 'GET', path: '/auth/' + enc(mount) + '/oidc/callback?' + qs };
+  const mount = encodeMount(o.mount, 'oidc');
+  const params = ['state=' + enc(o.state || ''), 'code=' + enc(o.code || '')];
+  const cn = String(o.clientNonce || o.nonce || '').trim();
+  if (cn) params.push('nonce=' + enc(cn));
+  return { method: 'GET', path: '/auth/' + mount + '/oidc/callback?' + params.join('&') };
 }
 
 function lookupSelfReq() { return { method: 'GET', path: '/auth/token/lookup-self' }; }

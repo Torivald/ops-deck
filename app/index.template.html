@@ -379,14 +379,44 @@ body[data-bgfx=scanlines]::after{content:'';display:block!important;position:fix
 .anime-settings summary{font-weight:600;cursor:pointer}
 .anime-characters{display:flex;flex-wrap:wrap;gap:6px;margin:10px 0}
 .anime-characters .on{background:var(--sel);border-color:var(--selline)}
-.illustrated #tabbar{
- min-height:44px;
- background-image:linear-gradient(90deg,var(--panel),transparent 27% 89%,var(--panel)),var(--manga);
- background-position:right center,right var(--anime-frame);
- background-repeat:no-repeat;
- background-size:min(44%,var(--anime-strip)) 100%,min(44%,var(--anime-strip)) auto
+#anime-banner,.page-anime-banner{display:none}
+.illustrated #anime-banner{
+ display:block;
+ height:104px;
+ flex:0 0 auto;
+ border-radius:var(--r-l);
+ border:1px solid color-mix(in srgb,var(--accent) 34%,var(--line2));
+ background:
+  linear-gradient(180deg,transparent 62%,color-mix(in srgb,var(--panel) 80%,transparent)),
+  var(--manga) center var(--anime-frame) / cover no-repeat;
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.08);
+ overflow:hidden
 }
-.illustrated #tabpin{background:color-mix(in srgb,var(--panel) 88%,transparent)}
+.illustrated:not([data-nav=side]) .page-anime-banner{
+ display:block;
+ height:92px;
+ flex:0 0 auto;
+ margin-bottom:var(--gap);
+ border-radius:var(--r-l);
+ border:1px solid color-mix(in srgb,var(--accent) 30%,var(--line2));
+ background-image:
+  linear-gradient(90deg,var(--panel) 0%,transparent 18% 82%,var(--panel) 100%),
+  var(--manga);
+ background-position:center center,center var(--anime-frame);
+ background-repeat:no-repeat;
+ background-size:min(460px,100%) 100%,min(460px,100%) auto;
+ background-color:var(--panel);
+ box-shadow:inset 0 1px 0 rgba(255,255,255,.06);
+ overflow:hidden
+}
+.illustrated[data-theme=pukey-2]:not([data-nav=side]) .page-anime-banner{
+ background-image:
+  linear-gradient(90deg,var(--panel) 0%,transparent 16% 84%,var(--panel) 100%),
+  var(--manga);
+ background-position:center center,center var(--anime-frame);
+ background-size:min(640px,100%) 100%,min(640px,100%) auto;
+ background-color:var(--panel)
+}
 .illustrated .tab:not(.on){background:color-mix(in srgb,var(--panel) 92%,transparent)}
 .illustrated .term::before{
  content:"";position:absolute;inset:0;pointer-events:none;opacity:var(--portrait-alpha,.09);
@@ -396,7 +426,7 @@ body[data-bgfx=scanlines]::after{content:'';display:block!important;position:fix
 .illustrated .term[data-kind=claude]::before,.illustrated #dockbody .term::before{
  background-size:cover;background-position:center 33%;mask-image:linear-gradient(120deg,transparent 10%,black)
 }
-.illustrated[data-theme=pukey-2] .term::before{background-size:cover;background-position:center 25%}
+.illustrated[data-theme=pukey-2] .term::before{background-size:cover;background-position:center 25%;mask-image:linear-gradient(120deg,transparent 10%,black)}
 .illustrated .term .xterm-viewport{background-color:transparent!important}
 .illustrated .term .xterm-rows{text-shadow:none}
 .illustrated #empty::before{content:"";width:min(22vh,32%,196px);max-width:100%;flex:none;margin-bottom:10px}
@@ -454,9 +484,9 @@ body:is([data-theme=makima-1],[data-theme=makima-3]) #top{border-bottom:3px doub
   <span class="gap"></span>
   <button class="btn" id="b-sessions" title="Все сессии и их статус на одном экране"></button>
   <button class="btn" id="b-grants" title="Активные разрешения AI-брокера и журнал аудита"></button>
-  <button class="btn" id="b-dock" title="Claude рядом с любым разделом (Ctrl+Shift+D)"></button>
+  <button class="btn" id="b-dock" title="AI рядом с любым разделом (Ctrl+Shift+D)"></button>
   <button class="btn" id="b-scripts" title="Сохранённые команды и скрипты для текущей вкладки"></button>
-  <button class="btn" id="b-menu" title="Хосты и SSH, инструменты, Claude и интеграции"></button>
+  <button class="btn" id="b-menu" title="Хосты и SSH, инструменты, AI и интеграции"></button>
   <button class="btn ghost" id="b-k" title="Поиск и команды (Ctrl+K)"></button>
   <button class="btn ghost icon" id="b-settings" title="Настройки" aria-label="Настройки"></button>
  </div>
@@ -464,6 +494,7 @@ body:is([data-theme=makima-1],[data-theme=makima-3]) #top{border-bottom:3px doub
   <aside id="rail" aria-label="Разделы"></aside>
   <div id="side">
    <div id="sidemodes" class="seg"></div>
+   <div id="anime-banner" aria-hidden="true"></div>
    <div id="hostpane" style="display:contents">
    <input id="q" placeholder="Быстрый поиск хоста  ( / )" aria-label="Быстрый поиск по хостам">
    <div id="chips"></div>
@@ -483,7 +514,7 @@ body:is([data-theme=makima-1],[data-theme=makima-3]) #top{border-bottom:3px doub
     <div id="slist" style="flex:1;overflow:auto;min-height:0"></div>
    </div>
   </div>
-  <div id="work"><div id="tabbar"><div id="tabs"></div><div id="tabpin"><button class="btn small ghost" id="b-model" style="display:none" title="Сменить модель для текущей AI-вкладки"></button><button class="btn small ghost" id="b-handoff" style="display:none" title="Продолжить эту сессию в другом AI (Claude или Antigravity)"></button><button class="btn ghost icon" id="b-mic" title="Голосовой ввод (Ctrl+Shift+M)" aria-label="Голосовой ввод"></button><button class="btn ghost icon" id="b-speak" title="Озвучить последний ответ AI" aria-label="Озвучить ответ"></button><button class="btn ghost icon" id="b-shot" title="Вставить скриншот из буфера (или Ctrl+V в терминале)" aria-label="Скриншот из буфера"></button><button class="btn ghost icon" id="b-file" title="Прикрепить файл (или перетащите в терминал)" aria-label="Прикрепить файл"></button></div></div><div id="stage"><div id="terms"><div id="empty"><div class="big">Откройте хост слева или запустите claude</div><div>Двойной клик по хосту открывает SSH. Ctrl+K ищет по всему.</div></div><div id="page"></div></div><div id="dock"><div id="dockbar"></div><div id="dockbody"></div></div></div></div>
+  <div id="work"><div id="tabbar"><div id="tabs"></div><div id="tabpin"><button class="btn small ghost" id="b-model" style="display:none" title="Сменить модель для текущей AI-вкладки"></button><button class="btn small ghost" id="b-handoff" style="display:none" title="Продолжить эту сессию в другом AI (Claude или Antigravity)"></button><button class="btn ghost icon" id="b-mic" title="Голосовой ввод (Ctrl+Shift+M)" aria-label="Голосовой ввод"></button><button class="btn ghost icon" id="b-speak" title="Озвучить последний ответ AI" aria-label="Озвучить ответ"></button><button class="btn ghost icon" id="b-shot" title="Вставить скриншот из буфера (или Ctrl+V в терминале)" aria-label="Скриншот из буфера"></button><button class="btn ghost icon" id="b-file" title="Прикрепить файл (или перетащите в терминал)" aria-label="Прикрепить файл"></button></div></div><div id="stage"><div id="terms"><div id="empty"><div class="big">Откройте хост слева или запустите AI</div><div>Двойной клик по хосту открывает SSH. Ctrl+K ищет по всему.</div></div><div id="page"></div></div><div id="dock"><div id="dockbar"></div><div id="dockbody"></div></div></div></div>
  </div>
  <div id="status"><span id="st1"></span><span style="flex:1"></span><span id="st2">Ops Deck</span></div>
 </div>

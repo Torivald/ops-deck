@@ -133,6 +133,16 @@ function applyProfile(cfg, profileId) {
   return normalizeVoiceConfig({ ...base, ...p.patch });
 }
 
+function detectProfile(cfg) {
+  const c = normalizeVoiceConfig(cfg);
+  const hit = PROFILES.find((p) =>
+    c.sttEngine === p.patch.sttEngine &&
+    c.sttModel === p.patch.sttModel &&
+    c.ttsEngine === p.patch.ttsEngine
+  );
+  return hit ? hit.id : '';
+}
+
 function resolveTtsBackend(cfg, tabCli) {
   const mode = normalizeVoiceConfig(cfg).ttsCloudMode;
   if (mode === 'gemini' || mode === 'openai' || mode === 'local') return mode;
@@ -384,6 +394,7 @@ module.exports = {
   whisperState,
   matchWakeWord,
   applyProfile,
+  detectProfile,
   resolveTtsBackend,
   defaultVoiceConfig,
   normalizeVoiceConfig,

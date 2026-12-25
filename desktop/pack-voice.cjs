@@ -2,7 +2,7 @@
 // electron-builder beforePack: NSIS, portable and Linux builds must not
 // silently produce an installer without the isolated voice Python runtime.
 const { execFileSync } = require('node:child_process');
-const { copyFileSync, existsSync } = require('node:fs');
+const { copyFileSync, cpSync, existsSync } = require('node:fs');
 const path = require('node:path');
 
 module.exports = async function packVoice({ electronPlatformName }) {
@@ -18,6 +18,8 @@ module.exports = async function packVoice({ electronPlatformName }) {
   } else {
     copyFileSync(path.join(__dirname, '../scripts/voice-server.py'), path.join(runtime, 'voice-server.py'));
     copyFileSync(path.join(__dirname, '../scripts/install-f5-tts.py'), path.join(runtime, 'install-f5-tts.py'));
+    const refsSrc = path.join(__dirname, '../scripts/voice-refs');
+    if (existsSync(refsSrc)) cpSync(refsSrc, path.join(runtime, 'refs'), { recursive: true });
   }
   run(runtimePy, [path.join(__dirname, '../scripts/test-voice-runtime.py')]);
 };

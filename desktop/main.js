@@ -1,7 +1,7 @@
 'use strict';
 // Ops Deck desktop shell: a window that loads the Ops Deck page and gives it the `desktop` API
 // (files, terminals, commands, menus) that Claude's installed-app runtime provides to the artifact version.
-const { app, BrowserWindow, ipcMain, Menu, Notification, nativeImage, dialog, screen, clipboard, shell } = require('electron');
+const { app, BrowserWindow, ipcMain, Menu, Notification, nativeImage, dialog, screen, clipboard, shell, session } = require('electron');
 const path = require('path');
 const KH = require('./kdbx-helper');
 const { createVoiceManager } = require('./voice-manager');
@@ -260,6 +260,194 @@ ipcMain.handle('secrets:oidcWait', (_e, o) => wrap(() => KH.oidcWait({
       shell.openExternal(String(o.authUrl)).catch(() => {});
     }
   },
+})));
+ipcMain.handle('secrets:dvlsWebLogout', (_e, o) => wrap(async () => {
+  const safeId = String((o && o.storageId) || 'default').replace(/[^a-z0-9._-]+/gi, '-').slice(0, 60);
+  const ses = session.fromPartition('persist:dvls-' + safeId);
+  await ses.clearStorageData({ storages: ['cookies', 'localstorage', 'sessionstorage'] }).catch(() => {});
+  return true;
+}));
+ipcMain.handle('secrets:dvlsWebLogin', (_e, o) => wrap(() => new Promise((resolve, reject) => {
+  const rawUrl = String((o && o.url) || '').trim();
+  if (!/^https?:\/\//i.test(rawUrl)) return reject(new Error('некорректный URL Devolutions Server'));
+  let parsedUrl;
+  try { parsedUrl = new URL(rawUrl); } catch (er) { return reject(new Error('некорректный URL Devolutions Server')); }
+  const origin = parsedUrl.origin;
+  const safeId = String((o && o.storageId) || 'default').replace(/[^a-z0-9._-]+/gi, '-').slice(0, 60);
+  const ses = session.fromPartition('persist:dvls-' + safeId);
+
+  let settled = false;
+  let capturedToken = '';
+  let capturedCsrf = '';
+  let capturedSessionKey = '';
+  let capturedUser = '';
+  let capturedRepos = [];
+  let seenAuthedApi = false;
+  let pollTimer = null;
+  let settleTimer = null;
+  let timeoutTimer = null;
+
+  const loginWin = new BrowserWindow({
+    width: 1020,
+    height: 760,
+    parent: win || undefined,
+    title: String((o && o.title) || 'Вход в Devolutions Server (SSO)'),
+    autoHideMenuBar: true,
+    icon: path.join(__dirname, 'build', 'icon.png'),
+    webPreferences: {
+      partition: 'persist:dvls-' + safeId,
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true,
+    },
+  });
+
+  const cleanup = () => {
+    if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+    if (settleTimer) { clearTimeout(settleTimer); settleTimer = null; }
+    if (timeoutTimer) { clearTimeout(timeoutTimer); timeoutTimer = null; }
+    try { ses.webRequest.onBeforeSendHeaders(null); } catch (er) { /* ignore */ }
+    try { ses.webRequest.onHeadersReceived(null); } catch (er) { /* ignore */ }
+  };
+  const doneOk = async () => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    let cookieHeader = '';
+    try {
+      const cookies = await ses.cookies.get({ url: rawUrl });
+      cookieHeader = (cookies || []).filter((c) => c && c.name).map((c) => c.name + '=' + c.value).join('; ');
+    } catch (er) { /* ignore */ }
+    try { if (!loginWin.isDestroyed()) loginWin.close(); } catch (er) { /* ignore */ }
+    resolve({
+      tokenId: capturedToken,
+      csrfToken: capturedCsrf,
+      cookieHeader,
+      sessionKey: capturedSessionKey,
+      userName: capturedUser,
+      repositories: capturedRepos,
+    });
+  };
+  const doneErr = (msg) => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    try { if (!loginWin.isDestroyed()) loginWin.close(); } catch (er) { /* ignore */ }
+    reject(new Error(msg));
+  };
+  const hasLoginSignal = () => Boolean(
+    capturedToken
+    || (capturedCsrf && (capturedSessionKey || seenAuthedApi))
+    || (capturedSessionKey && seenAuthedApi)
+  );
+  const scheduleFinish = () => {
+    if (settled || settleTimer || !hasLoginSignal()) return;
+    settleTimer = setTimeout(() => {
+      inspectStorage().finally(() => { if (hasLoginSignal()) doneOk(); });
+    }, 800);
+  };
+
+  const inspectStorage = async () => {
+    if (settled || loginWin.isDestroyed()) return;
+    try {
+      const cur = loginWin.webContents.getURL() || '';
+      if (!cur.startsWith(origin)) return;
+      const data = await loginWin.webContents.executeJavaScript(`(() => {
+        const out = { tokenId: '', csrfToken: '', sessionKey: '', userName: '', repositories: [] };
+        const scan = (st) => {
+          if (!st) return;
+          for (let i = 0; i < st.length; i++) {
+            const k = st.key(i);
+            const v = st.getItem(k);
+            if (!v) continue;
+            if (/tokenid|access_token/i.test(k) && v.length > 12 && !v.startsWith('{') && !out.tokenId) out.tokenId = v.replace(/^"|"$/g, '');
+            if (/csrf|antiforgery/i.test(k) && v.length > 8 && !v.startsWith('{') && !out.csrfToken) out.csrfToken = v.replace(/^"|"$/g, '');
+            if (v.startsWith('{') && v.length < 500000) {
+              try {
+                const j = JSON.parse(v);
+                if (j && typeof j === 'object') {
+                  if (j.tokenId && typeof j.tokenId === 'string' && !out.tokenId) out.tokenId = j.tokenId;
+                  if (j._tokenId && typeof j._tokenId === 'string' && !out.tokenId) out.tokenId = j._tokenId;
+                  if (j.access_token && typeof j.access_token === 'string' && !out.tokenId) out.tokenId = j.access_token;
+                  const sk = j._sessionKey || j.sessionKey;
+                  if (sk && typeof sk === 'string' && !out.sessionKey) out.sessionKey = sk;
+                  const ue = j._userEntity || j.userEntity;
+                  if (ue && (ue.name || ue.userName) && !out.userName) out.userName = String(ue.name || ue.userName);
+                  const reps = j._repositories || j.repositories;
+                  if (Array.isArray(reps) && reps.length && !out.repositories.length) {
+                    out.repositories = reps.map((r) => ({ id: String(r.id || r.idString || r.repositoryId || r.ID || ''), name: String(r.name || r.Name || '') })).filter((r) => r.id);
+                  }
+                }
+              } catch (e) {}
+            }
+          }
+        };
+        try { scan(window.localStorage); } catch (e) {}
+        try { scan(window.sessionStorage); } catch (e) {}
+        return out;
+      })()`, true);
+      if (data && data.tokenId && !capturedToken) capturedToken = String(data.tokenId);
+      if (data && data.csrfToken && !capturedCsrf) capturedCsrf = String(data.csrfToken);
+      if (data && data.sessionKey) capturedSessionKey = String(data.sessionKey);
+      if (data && data.userName) capturedUser = String(data.userName);
+      if (data && Array.isArray(data.repositories) && data.repositories.length) capturedRepos = data.repositories;
+      if (capturedSessionKey && (capturedToken || capturedCsrf) && seenAuthedApi) { doneOk(); return; }
+      if (hasLoginSignal()) scheduleFinish();
+    } catch (er) { /* page navigating */ }
+  };
+
+  ses.webRequest.onHeadersReceived({ urls: [origin + '/*'] }, (details, callback) => {
+    try {
+      const hdrs = details.responseHeaders || {};
+      for (const [hk, hv] of Object.entries(hdrs)) {
+        if (hk.toLowerCase() === 'x-csrf-token') {
+          const val = Array.isArray(hv) ? String(hv[0] || '') : String(hv || '');
+          if (val.length >= 8 && val !== 'null' && val !== 'undefined') capturedCsrf = val;
+        }
+      }
+      if (hasLoginSignal()) scheduleFinish();
+    } catch (er) { /* ignore */ }
+    callback({ responseHeaders: details.responseHeaders });
+  });
+
+  ses.webRequest.onBeforeSendHeaders({ urls: [origin + '/*'] }, (details, callback) => {
+    try {
+      const reqUrl = String(details.url || '');
+      if (/\/api\/(?:v3\/vaults|v1\/vault|connections\/partial\/|security\/current-user-repositories)/i.test(reqUrl)) {
+        seenAuthedApi = true;
+      }
+      const hdrs = details.requestHeaders || {};
+      for (const [hk, hv] of Object.entries(hdrs)) {
+        const lk = hk.toLowerCase();
+        const val = Array.isArray(hv) ? String(hv[0] || '') : String(hv || '');
+        if (!val || val === 'null' || val === 'undefined') continue;
+        if (lk === 'x-csrf-token' && val.length >= 8) {
+          capturedCsrf = val;
+        } else if (lk === 'tokenid' && val.length >= 16) {
+          capturedToken = val;
+        } else if (lk === 'authorization' && /^Bearer\s+\S{16,}/i.test(val) && !capturedToken) {
+          capturedToken = val.replace(/^Bearer\s+/i, '').trim();
+        }
+      }
+      if (hasLoginSignal()) {
+        inspectStorage();
+        scheduleFinish();
+      }
+    } catch (er) { /* ignore */ }
+    callback({ requestHeaders: details.requestHeaders });
+  });
+
+  loginWin.webContents.setWindowOpenHandler(({ url: popUrl }) => {
+    if (/^https?:\/\//i.test(popUrl)) return { action: 'allow' };
+    return { action: 'deny' };
+  });
+  loginWin.on('closed', () => {
+    if (!settled) doneErr('Вход в Devolutions Server отменён');
+  });
+
+  pollTimer = setInterval(inspectStorage, 700);
+  timeoutTimer = setTimeout(() => doneErr('Истекло время ожидания входа в Devolutions Server (3 мин).'), 180000);
+  loginWin.loadURL(rawUrl).catch((er) => doneErr('Не удалось открыть ' + rawUrl + ': ' + ((er && er.message) || er)));
 })));
 const voiceMgr = createVoiceManager({
   baseDir: __dirname,

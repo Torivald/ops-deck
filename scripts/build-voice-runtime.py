@@ -83,6 +83,9 @@ def build():
         linux_python()
     shutil.copyfile(HERE / "voice-server.py", OUT / "voice-server.py")
     shutil.copyfile(HERE / "install-f5-tts.py", OUT / "install-f5-tts.py")
+    refs_src = HERE / "voice-refs"
+    if refs_src.is_dir():
+        shutil.copytree(refs_src, OUT / "refs", dirs_exist_ok=True)
     print("Private voice runtime:", OUT)
 
 

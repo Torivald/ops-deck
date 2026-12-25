@@ -25,6 +25,10 @@ test('fs round trip incl. binary, readdir entries, stat, rm', async () => {
 test('childProcess reports failure instead of throwing', async () => {
   const ok = await A.childProcess.execFile(process.execPath, ['-e', 'console.log("hi")']);
   assert.strictEqual(ok.stdout.trim(), 'hi'); assert.strictEqual(ok.code, 0);
+  const envMerge = await A.childProcess.execFile(process.execPath, ['-e', 'console.log(process.env.OPSDECK_EXTRA_TEST + "|" + Boolean(process.env.PATH || process.env.Path))'], { env: { OPSDECK_EXTRA_TEST: 'yes' } });
+  assert.strictEqual(envMerge.stdout.trim(), 'yes|true'); assert.strictEqual(envMerge.code, 0);
+  const direct = A.resolveDirectPathFile(path.basename(process.execPath, '.exe'), { PATH: process.execPath });
+  assert.strictEqual(direct, process.execPath);
   const bad = await A.childProcess.execFile('definitely-not-a-command-xyz', []);
   assert.ok(bad.error && bad.code !== 0);
   const sh = await A.childProcess.exec(`"${process.execPath}" -e "process.stderr.write('e');process.exit(3)"`);

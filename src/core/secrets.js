@@ -84,9 +84,13 @@ function normalizeStorage(raw) {
     });
   }
   // dvls
+  const dvlsMode = ['sso', 'pat', 'app'].includes(raw.authMode) ? raw.authMode : 'sso';
   return Object.assign(base, {
     url: normUrl(raw.url),
-    authMode: raw.authMode === 'app' ? 'app' : 'pat',
+    authMode: dvlsMode,
+    oidcClientId: String(raw.oidcClientId || 'rdm').trim() || 'rdm',
+    oidcPort: Math.max(1024, Math.min(65535, Number(raw.oidcPort) || 8255)),
+    oidcScope: String(raw.oidcScope || 'openid profile email offline_access').trim() || 'openid profile email offline_access',
     appId: String(raw.appId || '').trim(),
     certPem: String(raw.certPem || ''),
     certFp: String(raw.certFp || ''),

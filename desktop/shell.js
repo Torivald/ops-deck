@@ -77,7 +77,7 @@ function trayMenu() {
   const items = [
     { label: 'Показать Ops Deck', click: showWindow },
     { type: 'separator' },
-    { label: 'Новый Claude…', click: () => dispatch({ type: 'new-claude' }) },
+    { label: 'Новый AI…', click: () => dispatch({ type: 'new-claude' }) },
     { label: 'Терминал', click: () => dispatch({ type: 'terminal' }) },
   ];
   if (hosts.length) items.push({ label: 'Хосты', submenu: hosts.map((h) => ({ label: h.title && h.title !== h.alias ? h.title + ' (' + h.alias + ')' : h.alias, click: () => dispatch({ type: 'ssh', alias: h.alias }) })) });
@@ -119,13 +119,13 @@ function refreshJumpList() {
   const hosts = (recent.hosts || []).slice(0, 6);
   if (process.platform === 'win32' && !isTest()) {
     try {
-      const list = [{ type: 'tasks', items: [exeTask('Новый Claude…', 'Открыть диалог «Новый Claude»', 'new-claude'), exeTask('Терминал', 'Локальный терминал', 'terminal')] }];
+      const list = [{ type: 'tasks', items: [exeTask('Новый AI…', 'Открыть диалог «Новый AI»', 'new-claude'), exeTask('Терминал', 'Локальный терминал', 'terminal')] }];
       if (hosts.length) list.unshift({ type: 'custom', name: 'Хосты', items: hosts.map((h) => exeTask(h.alias, 'SSH: ' + (h.title || h.alias), 'ssh/' + encodeURIComponent(h.alias))) });
       const r = app.setJumpList(list); if (r !== 'ok') dlog('shell', 'jump list: ' + r);
     } catch (e) { dlog('shell', 'jump list: ' + e.message); }
   }
   if (process.platform === 'darwin' && app.dock) {
-    const items = [{ label: 'Новый Claude…', click: () => dispatch({ type: 'new-claude' }) }, { label: 'Терминал', click: () => dispatch({ type: 'terminal' }) }];
+    const items = [{ label: 'Новый AI…', click: () => dispatch({ type: 'new-claude' }) }, { label: 'Терминал', click: () => dispatch({ type: 'terminal' }) }];
     if (hosts.length) items.push({ type: 'separator' }, ...hosts.map((h) => ({ label: h.alias, click: () => dispatch({ type: 'ssh', alias: h.alias }) })));
     try { app.dock.setMenu(Menu.buildFromTemplate(items)); } catch (e) { /* old macOS */ }
   }
@@ -284,7 +284,7 @@ function attachWindow(win, { onCloseToTray, onReload }) {
     if (!d || d.reason === 'clean-exit') return;
     pageReady = false;
     dlog('crash', 'страница упала: ' + d.reason);
-    dialog.showMessageBox(win, { type: 'error', title: 'Ops Deck', message: 'Окно Ops Deck перестало работать: ' + (CRASH_WHY[d.reason] || d.reason) + '.', detail: 'При перезагрузке открытые вкладки закроются (терминалы, SSH, Claude). Сессии Claude можно продолжить в «Сессиях». Отчёт о падении сохранён в ' + crashDir() + '.', buttons: ['Перезагрузить', 'Закрыть'], defaultId: 0 })
+    dialog.showMessageBox(win, { type: 'error', title: 'Ops Deck', message: 'Окно Ops Deck перестало работать: ' + (CRASH_WHY[d.reason] || d.reason) + '.', detail: 'При перезагрузке открытые вкладки закроются (терминалы, SSH, AI). Сессии AI можно продолжить в «Сессиях». Отчёт о падении сохранён в ' + crashDir() + '.', buttons: ['Перезагрузить', 'Закрыть'], defaultId: 0 })
       .then((r) => { if (onReload) onReload(); if (r.response === 0) win.reload(); else win.destroy(); }).catch(() => {});
   });
   win.on('focus', () => { try { win.flashFrame(false); } catch (e) { /* ignore */ } });
